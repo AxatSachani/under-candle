@@ -1,0 +1,117 @@
+
+# ==========================================
+# Environment variables and secrets
+# ==========================================
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+secrets/
+credentials/
+
+# ==========================================
+# Python / FastAPI
+# ==========================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+wheels/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.venv/
+venv/
+ENV/
+pip-wheel-metadata/
+
+# ==========================================
+# Next.js / Node.js
+# ==========================================
+node_modules/
+.next/
+out/
+build/
+dist/
+.turbo/
+.vercel/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# ==========================================
+# Runtime data / logs
+# ==========================================
+logs/
+*.log
+*.pid
+*.seed
+*.pid.lock
+tmp/
+temp/
+.cache/
+
+# ==========================================
+# Market data / local databases
+# ==========================================
+data/
+storage/
+backups/
+exports/
+*.db
+*.sqlite
+*.sqlite3
+*.parquet
+*.csv
+*.jsonl
+*.ndjson
+
+# ==========================================
+# Docker / local infrastructure
+# ==========================================
+.docker/
+docker-data/
+clickhouse-data/
+redis-data/
+
+# ==========================================
+# Testing / coverage
+# ==========================================
+coverage/
+.nyc_output/
+test-results/
+playwright-report/
+playwright/.cache/
+
+# ==========================================
+# IDEs and editors
+# ==========================================
+.idea/
+.vscode/
+!.vscode/extensions.json
+!.vscode/settings.example.json
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ==========================================
+# OS / miscellaneous
+# ==========================================
+*.bak
+*.tmp
+*.orig
+*.rej
