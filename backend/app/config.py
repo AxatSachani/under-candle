@@ -16,5 +16,7 @@ class Settings(BaseSettings):
     clickhouse_user: str = "default"
     clickhouse_password: str = ""
     clickhouse_database: str = "orderflow"
+    # Comma-separated browser origins allowed to call the API.
+    cors_origins: str = "http://localhost:3000"
 
 settings = Settings()

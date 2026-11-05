@@ -33,6 +33,7 @@ htmlcov/
 .tox/
 .nox/
 .venv/
+.venv*/
 venv/
 ENV/
 pip-wheel-metadata/

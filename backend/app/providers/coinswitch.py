@@ -21,10 +21,20 @@ class CoinSwitchFeed:
         )
         self.last_error = None
         self.received = 0
-        self.persisted = 0
+        self.accepted = 0
+        self.rejected = 0
+        self.ignored_symbol = 0
+        self.errors = 0
+        self.connected = False
+        self.connects = 0
+        self.disconnects = 0
+        self.last_message_at: datetime | None = None
+        self.last_trade_time: datetime | None = None
 
         @self.client.event(namespace=settings.coinswitch_namespace)
         async def connect():
+            self.connected = True
+            self.connects += 1
             logger.info("CoinSwitch connected | namespace=%s | symbol=%s", settings.coinswitch_namespace, settings.symbol)
             await self.client.emit(
                 EVENT, {"event": "subscribe", "pair": settings.symbol},
@@ -34,6 +44,7 @@ class CoinSwitchFeed:
 
         @self.client.on(EVENT, namespace=settings.coinswitch_namespace)
         async def on_trades(message):
+            self.last_message_at = datetime.now(timezone.utc)
             if not isinstance(message, dict):
                 logger.warning("Unexpected trade event payload: %r", message)
                 return
@@ -51,26 +62,42 @@ class CoinSwitchFeed:
 
         @self.client.event(namespace=settings.coinswitch_namespace)
         async def connect_error(data):
+            self.connected = False
             self.last_error = str(data)
             logger.error("CoinSwitch connection error: %s", data)
 
         @self.client.event(namespace=settings.coinswitch_namespace)
         async def disconnect():
-            logger.warning("CoinSwitch disconnected")
+            self.connected = False
+            self.disconnects += 1
+            # Trades executed while disconnected are not recovered: the feed has no
+            # trade IDs or sequence numbers, and REST backfill is not wired in.
+            logger.warning("CoinSwitch disconnected (%d so far); trades until reconnect are not recovered", self.disconnects)
 
     async def handle(self, message):
         items = message.get("data", []) if isinstance(message, dict) else []
         if isinstance(items, dict):
             items = [items]
         for item in items:
+            self.received += 1
             try:
                 ts = int(item["E"])
                 price, qty = Decimal(str(item["p"])), Decimal(str(item["q"]))
                 symbol = str(item["s"]).upper()
                 exchange = str(item.get("e", settings.exchange)).upper()
-                maker = bool(item["m"])
-                if symbol != settings.symbol.upper() or price <= 0 or qty <= 0:
-                    continue
+                maker = item["m"]
+                if not isinstance(maker, bool) and maker in (0, 1):
+                    maker = bool(maker)
+            except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                self._reject(item, f"unparseable trade: {exc!r}")
+                continue
+            if symbol != settings.symbol.upper():
+                self.ignored_symbol += 1
+                continue
+            if not isinstance(maker, bool) or not price.is_finite() or not qty.is_finite() or price <= 0 or qty <= 0:
+                self._reject(item, "invalid price, quantity or buyer-maker flag")
+                continue
+            try:
                 # buyer-is-maker => seller aggressor; otherwise buyer aggressor.
                 side = "SELL" if maker else "BUY"
                 now = datetime.now(timezone.utc)
@@ -81,11 +108,34 @@ class CoinSwitchFeed:
                     aggressor_side=side, buyer_is_maker=maker,
                     raw_payload=orjson.dumps(item).decode()
                 )
-                self.received += 1
                 await self.storage.save_trade(trade)
-                self.persisted += 1
+                self.accepted += 1
+                self.last_trade_time = trade.event_time
             except Exception as exc:
+                self.errors += 1
                 self.last_error = f"trade handling error: {exc}"
+                logger.exception("Failed to store CoinSwitch trade: %s", item)
+
+    def _reject(self, item: object, reason: str) -> None:
+        self.rejected += 1
+        self.last_error = reason
+        if self.rejected == 1 or self.rejected % 100 == 0:
+            logger.warning("Rejected CoinSwitch trade (%d so far): %s | %r", self.rejected, reason, item)
+
+    def status(self) -> dict[str, object]:
+        return {
+            "connected": self.connected,
+            "connects": self.connects,
+            "disconnects": self.disconnects,
+            "received": self.received,
+            "accepted": self.accepted,
+            "rejected": self.rejected,
+            "ignored_symbol": self.ignored_symbol,
+            "errors": self.errors,
+            "last_message_at": self.last_message_at.isoformat() if self.last_message_at else None,
+            "last_trade_time": self.last_trade_time.isoformat() if self.last_trade_time else None,
+            "last_error": self.last_error,
+        }
 
     async def run(self):
         logger.info("CoinSwitchFeed.run() has started")
@@ -108,5 +158,13 @@ class CoinSwitchFeed:
                 await asyncio.sleep(3)
 
     async def stop(self):
-        if self.client.connected:
-            await self.client.disconnect()
+        try:
+            if self.client.connected:
+                await self.client.disconnect()
+        except asyncio.CancelledError:
+            # disconnect() awaits engine.io's read loop, which is already cancelled when
+            # run() was cancelled first. Only propagate if this task itself is cancelled.
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+            logger.info("CoinSwitch client already closed during shutdown")

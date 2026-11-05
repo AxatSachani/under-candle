@@ -3,6 +3,7 @@ import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from .api import router
 from .config import settings
 from .storage import Storage
@@ -36,18 +37,23 @@ async def lifespan(app: FastAPI):
                 await task
             except asyncio.CancelledError:
                 logger.info("Ingestion task cancelled")
-        await app.state.feed.stop()
-        await app.state.storage.close()
+        try:
+            await app.state.feed.stop()
+        finally:
+            # Always flush queued trades to ClickHouse, even if the feed failed to stop cleanly.
+            await app.state.storage.close()
 
 
 app = FastAPI(title="Order Flow Intelligence API", version="0.2.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=[origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Footprint responses are large, highly repetitive JSON.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.include_router(router)
 
 

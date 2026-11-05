@@ -1,50 +1,74 @@
-# Order Flow Intelligence — Phase 2 (Phase 1 + Footprint Engine V2)
+# Order Flow Intelligence Platform
 
-CoinSwitch Futures BTCUSDT public trade ingestion, ClickHouse tick storage, Redis live fanout, FastAPI footprint API, and Next.js Canvas terminal with two footprint views: Hybrid and Cluster.
+This repository is an analytics platform for executed market trades. It currently ingests CoinSwitch Futures BTCUSDT public trade data and displays an initial footprint chart. It does not place trades.
 
-## Start
+The authoritative scope, architecture, roadmap, current implementation status, and phase completion criteria are in [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md). The original five-phase sequence is preserved there. Work must finish and verify all Phase 2 footprint calculations before Phase 3 begins.
+
+## Quick start
+
 ```bash
 cp .env.example .env
 docker compose up --build
 ```
+
 Frontend: http://localhost:3000 · API docs: http://localhost:8000/docs
 
+### Without Docker
+
+Needs Redis (`brew install redis`) and ClickHouse on `localhost:8123` (`brew install --cask clickhouse`, then load `backend/sql/001_market_data.sql`).
+
+```bash
+# Backend (Python 3.12)
+cd backend
+python3.12 -m venv .venv312 && .venv312/bin/pip install -r requirements-dev.txt
+REDIS_URL=redis://localhost:6379/0 CLICKHOUSE_HOST=localhost COINSWITCH_WS_URL=wss://ws.coinswitch.co/ \
+  .venv312/bin/uvicorn app.main:app --port 8000
+
+# Frontend
+cd frontend
+npm ci
+NEXT_PUBLIC_API_URL=http://localhost:8000 npm run dev
+```
+
+Run only one ingesting backend per ClickHouse database; two would store every trade twice. A second, read-only backend can run with `INGEST_ENABLED=false`. `CORS_ORIGINS` (comma-separated) sets the browser origins allowed to call the API; the default is `http://localhost:3000`.
+
+### Tests
+
+```bash
+cd backend && .venv312/bin/python -m pytest -q
+cd frontend && npm test && npm run typecheck && npm run build
+```
+
+## Footprint terminal
+
+- **Cluster**: bid × ask quantity at each price row, coloured by size relative to the candle. Diagonal imbalances (≥ 3:1) are bold; stacked imbalances (3+ levels) get an edge marker; the candle POC is boxed.
+- **Hybrid**: per-level volume bars split into sell/buy, with the level delta printed; the candle's 70% value area is shaded.
+- **Both**: a continuous price ladder at the selected row size; an OHLC candle strip for each column; a profile of the current UTC day (built only from the loaded bars); last-price marker; per-candle Volume / Delta / CVD / Trades; a crosshair tooltip.
+- **Navigation**: drag to pan, wheel for price, Shift+wheel for time, ⌘/Ctrl+wheel for row zoom, Alt+wheel for candle width, double-click to follow the latest price.
+- **Data loading**: the full history (50/100/200 bars) loads on change and reloads every 15 s. The newest two candles are fetched every 2 s and merged in. API responses are gzip-compressed.
+
 ## Data semantics
-CoinSwitch's documented futures trade payload contains `E` (Unix ms), `p` (price), `q` (base quantity), `s` (symbol), `e` (exchange), and `m` (true when buyer is maker).
-- `m=true`: seller is taker => aggressive SELL / BID volume.
-- `m=false`: buyer is taker => aggressive BUY / ASK volume.
 
-This is actual executed-trade data, not candle-direction inference. It is still not the same as resting order-book liquidity.
+CoinSwitch's documented futures trade payload contains `E` (Unix milliseconds), `p` (price), `q` (base quantity), `s` (symbol), `e` (exchange), and `m` (true when buyer is maker).
 
-The documented payload has no stable trade ID or sequence number. This starter therefore does not claim exactly-once deduplication or gap-free reconnect recovery. The REST recent-trades endpoint is documented as signed/authenticated and rate-limited; automated backfill is not wired in yet.
+- `m=true`: seller is taker, so classify as aggressive SELL / BID volume.
+- `m=false`: buyer is taker, so classify as aggressive BUY / ASK volume.
 
-`PRICE_TICK=0.1` is only a development default. Verify the instrument's actual tick size from CoinSwitch instrument metadata before trusting price aggregation.
-
-## Footprint Engine V2
-- Two selectable views: **Hybrid** (proportional bid/ask volume, candle delta, POC, and same-price 3:1 imbalance markers) and **Cluster** (bid/ask quantities side-by-side per price level).
-- Default display aggregation: **$0.50**; selectable $1, $2, and $5 increments.
-- Display aggregation is applied in the footprint query only. Raw event prices and quantities remain unchanged in ClickHouse.
-- The price ladder is vertically scrollable when many aggregated price levels are present.
-- The API returns a continuous candle time axis, including empty candles.
+This is executed-trade data, not candle-direction inference or resting order-book liquidity. The documented payload has no stable trade ID or sequence number, so the current pipeline does not claim exactly-once ingestion or gap-free reconnect recovery. `PRICE_TICK=0.1` is a development default; verify instrument metadata before relying on tick-size-dependent calculations.
 
 ## Services
-- FastAPI + Python Socket.IO async client
-- ClickHouse append-only raw trade store
+
+- FastAPI and Python Socket.IO async client
 - Redis Pub/Sub live fanout
-- Next.js + Canvas footprint view
+- ClickHouse append-only raw trade store
+- Next.js, TypeScript, and Canvas footprint terminal
+- Docker Compose deployment configuration
 
-PostgreSQL and order execution are deliberately excluded from Phase 1.
+PostgreSQL and order execution are outside the project scope.
 
-## Validation before trading
-1. Verify `m=true => SELL`, `m=false => BUY`.
-2. Reconcile stored quantity against received trade quantity.
-3. Verify the BTCUSDT instrument tick size.
-4. Compare feed totals against CoinSwitch.
-5. Test reconnect behavior and record data gaps.
-6. Do not use analytics as execution signals until data completeness is measured.
+## Provider documentation
 
-## Official docs
-- https://api-trading.coinswitch.co/futures/websockets/connection
-- https://api-trading.coinswitch.co/futures/websockets/trades
-- https://api-trading.coinswitch.co/futures/websockets/order-book
-- https://api-trading.coinswitch.co/futures/reference/get-trades
+- [CoinSwitch WebSocket connection](https://api-trading.coinswitch.co/futures/websockets/connection)
+- [CoinSwitch trades stream](https://api-trading.coinswitch.co/futures/websockets/trades)
+- [CoinSwitch order book](https://api-trading.coinswitch.co/futures/websockets/order-book)
+- [CoinSwitch recent trades reference](https://api-trading.coinswitch.co/futures/reference/get-trades)
