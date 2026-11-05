@@ -6,8 +6,10 @@ import {
   indexBars,
   indexProfile,
   isFootprintResponse,
+  isMarketStatus,
   mergeBars,
   priceIndexOf,
+  rowSizeLabel,
 } from "../app/components/footprint-data.ts";
 import type { FootprintBar, FootprintRow } from "../app/components/footprint-types.ts";
 
@@ -51,13 +53,14 @@ test("formatQuantity trims decimals by magnitude", () => {
 });
 
 test("every supported aggregation maps bucket prices to distinct integer rows", () => {
-  for (const step of [0.25, 0.5, 1, 2, 5, 10, 25]) {
+  for (const step of [0.1, 0.2, 0.5, 1, 2, 5, 10, 25]) {
     const base = 76_000;
     const indexes = Array.from({ length: 50 }, (_, offset) => priceIndexOf(base + offset * step, step));
     assert.equal(new Set(indexes).size, 50, `step ${step}`);
     assert.deepEqual(indexes, indexes.map((_, offset) => indexes[0] + offset), `step ${step} rows are contiguous`);
   }
-  assert.equal(priceIndexOf(76130.25, 0.25), 304521);
+  assert.equal(priceIndexOf(76130.2, 0.1), 761302);
+  assert.equal(priceIndexOf(76130.4, 0.2), 380652);
 });
 
 test("indexBars keeps empty candles, parses OHLC and accumulates CVD", () => {
@@ -123,4 +126,17 @@ test("historicalRange aligns the end to a bar boundary and spans the requested c
   assert.ok(end.getTime() <= new Date("2026-11-05T17:07").getTime());
   assert.equal(new Date(range.end).getTime() - new Date(range.start).getTime(), 12 * 300 * 1000);
   assert.throws(() => historicalRange("not a date", 300, 12));
+});
+
+test("isMarketStatus requires a row-size list that contains the default", () => {
+  assert.equal(isMarketStatus({ price_tick: "0.1", display_aggregations: ["0.1", "1"], display_aggregation_default: "1" }), true);
+  assert.equal(isMarketStatus({ price_tick: "0.1", display_aggregations: [], display_aggregation_default: "1" }), false);
+  assert.equal(isMarketStatus({ price_tick: "0.1", display_aggregations: ["0.5"], display_aggregation_default: "1" }), false);
+  assert.equal(isMarketStatus(null), false);
+});
+
+test("rowSizeLabel shows dollars with two decimals", () => {
+  assert.equal(rowSizeLabel("0.1"), "$0.10");
+  assert.equal(rowSizeLabel("0.2"), "$0.20");
+  assert.equal(rowSizeLabel("25"), "$25.00");
 });

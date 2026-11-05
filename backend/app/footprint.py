@@ -11,7 +11,13 @@ from zoneinfo import ZoneInfo
 
 Side = Literal["BUY", "SELL"]
 
-DISPLAY_AGGREGATIONS = (
+# Candidate display row sizes. Only those that are a whole multiple of the instrument
+# tick are offered (see supported_aggregations): a row size like 0.25 on a 0.10 tick
+# would alternate 3- and 2-tick rows, inflating every other row's volume and biasing
+# POC and diagonal imbalance.
+CANDIDATE_AGGREGATIONS = (
+    Decimal("0.10"),
+    Decimal("0.20"),
     Decimal("0.25"),
     Decimal("0.50"),
     Decimal("1.00"),
@@ -69,6 +75,20 @@ class SessionProfile:
     vah_units: int | None
     val_units: int | None
     volume: Decimal
+
+
+def supported_aggregations(price_tick: Decimal) -> tuple[Decimal, ...]:
+    """Candidate row sizes that hold a whole number of ticks, so every row spans equal price."""
+    if price_tick <= 0:
+        raise ValueError("price_tick must be positive")
+    tick_units = aggregation_to_units(price_tick)
+    supported = tuple(
+        aggregation for aggregation in CANDIDATE_AGGREGATIONS
+        if aggregation_to_units(aggregation) % tick_units == 0
+    )
+    if DEFAULT_DISPLAY_AGGREGATION not in supported:
+        raise ValueError(f"default aggregation {DEFAULT_DISPLAY_AGGREGATION} is not a multiple of tick {price_tick}")
+    return supported
 
 
 def aggregation_to_units(aggregation: Decimal) -> int:

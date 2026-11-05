@@ -43,8 +43,10 @@ cd frontend && npm test && npm run typecheck && npm run build
 
 - **Cluster**: bid × ask quantity at each price row, coloured by size relative to the candle. Diagonal imbalances (≥ 3:1) are bold; stacked imbalances (3+ levels) get an edge marker; the candle POC is boxed.
 - **Hybrid**: per-level volume bars split into sell/buy, with the level delta printed; the candle's 70% value area is shaded.
-- **Both**: a continuous price ladder at the selected row size; an OHLC candle strip for each column; a profile of the current UTC day (built only from the loaded bars); last-price marker; per-candle Volume / Delta / CVD / Trades; a crosshair tooltip.
+- **Row sizes**: $0.10 (exact tick), $0.20, $0.50, $1, $2, $5, $10 and $25, with $1 as the default. Only whole multiples of `PRICE_TICK` are allowed, so every row spans the same number of ticks; the API rejects other values with 422, and the UI loads the list from `/api/v1/market/status`.
+- **Both**: a continuous price ladder at the selected row size; an OHLC candle strip for each column; a session volume profile covering the whole UTC session (from 00:00 UTC to the range end), with POC/VAH/VAL; last-price marker; per-candle Volume / Delta / CVD / Trades; a crosshair tooltip.
 - **Navigation**: drag to pan, wheel for price, Shift+wheel for time, ⌘/Ctrl+wheel for row zoom, Alt+wheel for candle width, double-click to follow the latest price.
+- **History**: pick an end time and Load to rebuild any past range from stored trades (no polling); **Live** returns to the live view.
 - **Data loading**: the full history (50/100/200 bars) loads on change and reloads every 15 s. The newest two candles are fetched every 2 s and merged in. API responses are gzip-compressed.
 
 ## Data semantics

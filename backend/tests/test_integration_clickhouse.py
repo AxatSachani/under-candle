@@ -12,7 +12,7 @@ from decimal import Decimal
 import pytest
 
 import app.api as api
-from app.footprint import DISPLAY_AGGREGATIONS, aggregation_to_units, bucket_price_units, price_to_units, session_start_for
+from app.footprint import aggregation_to_units, bucket_price_units, price_to_units, session_start_for
 
 pytestmark = pytest.mark.skipif(os.environ.get("ORDERFLOW_INTEGRATION") != "1", reason="set ORDERFLOW_INTEGRATION=1")
 
@@ -81,7 +81,7 @@ def window():
     return start, end, trades
 
 
-@pytest.mark.parametrize("aggregation", DISPLAY_AGGREGATIONS, ids=str)
+@pytest.mark.parametrize("aggregation", api.DISPLAY_AGGREGATIONS, ids=str)
 def test_footprint_matches_raw_trades(window, aggregation: Decimal) -> None:
     start, end, trades = window
     step_units = aggregation_to_units(aggregation)

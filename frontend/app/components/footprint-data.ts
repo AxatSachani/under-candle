@@ -137,3 +137,25 @@ export function historicalRange(localEnd: string, intervalSeconds: number, candl
     end: new Date(alignedEnd).toISOString(),
   };
 }
+
+export type MarketStatus = {
+  price_tick: string;
+  display_aggregations: string[];
+  display_aggregation_default: string;
+};
+
+export function isMarketStatus(value: unknown): value is MarketStatus {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<MarketStatus>;
+  return (
+    typeof candidate.price_tick === "string" &&
+    typeof candidate.display_aggregation_default === "string" &&
+    Array.isArray(candidate.display_aggregations) &&
+    candidate.display_aggregations.length > 0 &&
+    candidate.display_aggregations.every((item) => typeof item === "string") &&
+    candidate.display_aggregations.includes(candidate.display_aggregation_default)
+  );
+}
+
+/** "0.1" → "$0.10", "25" → "$25.00". */
+export const rowSizeLabel = (value: string): string => `$${Number(value).toFixed(2)}`;

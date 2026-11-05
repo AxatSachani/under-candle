@@ -139,7 +139,7 @@ New: `backend/app/footprint.py`, `backend/tests/{test_api,test_coinswitch,test_f
 
 From source inspection, this work appears to address:
 
-- **Aggregation options:** `0.25, 0.50, 1.00, 2.00, 5.00, 10.00, 25.00` are defined in one place (`footprint.DISPLAY_AGGREGATIONS`), and the default is `1.00`.
+- **Aggregation options:** the allowed row sizes come from `footprint.supported_aggregations(PRICE_TICK)`. It keeps only candidates that are whole multiples of the tick; with the $0.10 tick these are `0.10, 0.20, 0.50, 1, 2, 5, 10, 25`. The default is `1.00`. `/api/v1/market/status` publishes the list and the UI reads it from there, so the two cannot drift.
 - **Price buckets:** use integer units (Decimal × 1e8) with floor division, which is correct for negative prices.
 - **Validation:** invalid aggregation, interval, range, ratio, and session timezone return HTTP 422.
 - **Candle window:** `resolve_range` produces `candles` aligned bars that include the current bar. Optional `start`/`end` enables historical reconstruction, capped at 2,000 bars.
@@ -177,6 +177,7 @@ Footprint terminal rework (2026-11-05, browser-checked against real stored CoinS
 - **UI:** a bid × ask Cluster view, a volume/delta Hybrid view, the OHLC strip, a UTC-day profile with POC/VAH/VAL, a Volume/Delta/CVD/Trades table, and a crosshair tooltip. The full history reloads every 15 s, and the newest 2 bars are polled every 2 s (about 6 KB, about 70 ms).
 - **Measured in Chrome (production build, 1890×667 CSS px, DPR 2):** the backing store stays at 3780×1334 in all cases. 100 bars at $1: redraws keep up with 60 fps, about 30 MB JS heap. 200 bars at $0.25: still 60 fps, about 97 MB heap.
 - **API latency (gzip):** 200 bars at $0.25 takes about 1.8 s / 536 KB. 200 bars at $25 takes about 0.13 s / 32 KB.
+- **$0.25 row size removed (user decision, 2026-11-05):** on a $0.10 tick, $0.25 rows alternate 3 and 2 ticks. Measured on 167,961 stored trades, the 3-tick rows held 65% of the volume and the 2-tick rows 35%, which biases POC and diagonal imbalance. It was replaced by $0.10 (the exact tick) and $0.20. Any non-multiple of the tick returns HTTP 422. Performance figures above that mention $0.25 were measured before the change. $0.10 at 100 bars takes about 2.1 s / 655 KB gzipped.
 - **Scope note:** the pan/zoom chart and the CVD row overlap the Phase 3 list. They were added at the user's request, so the chart would be readable.
 
 Still not done, or not verified, for this working tree:
@@ -189,7 +190,7 @@ Still not done, or not verified, for this working tree:
   - Open/close ties within the same millisecond have no documented order.
   - Each API request opens its own ClickHouse client.
   - aiohttp logs "Unclosed client session" when the feed is cancelled.
-- **Tick size:** the instrument tick size is still unverified (`PRICE_TICK=0.1`). Row sizes ≥ $0.25 make this low-risk.
+- **Tick size:** `PRICE_TICK=0.1` is not verified through CoinSwitch's authenticated `instrument_info` endpoint. The data supports it: none of 167,961 stored trades has a second decimal place. The row-size list depends on this value, so re-check it when an API key is available.
 - **Commit:** nothing has been committed yet.
 
 - **Phase 3, 4, and 5:** not started. Do not represent any of their features as complete.

@@ -10,6 +10,7 @@ from app.footprint import (
     build_bar,
     build_sessions,
     calculate_value_area,
+    supported_aggregations,
     enrich_levels,
 )
 
@@ -94,3 +95,20 @@ def test_session_profile_uses_configured_utc_session_boundary() -> None:
 def test_invalid_aggregation_units_are_rejected(aggregation: str) -> None:
     with pytest.raises(ValueError):
         aggregation_to_units(Decimal(aggregation))
+
+
+def test_supported_aggregations_keep_only_whole_tick_multiples() -> None:
+    assert supported_aggregations(Decimal("0.1")) == tuple(
+        Decimal(value) for value in ("0.10", "0.20", "0.50", "1.00", "2.00", "5.00", "10.00", "25.00")
+    )
+    # A finer tick makes 0.25 an even row size again.
+    assert Decimal("0.25") in supported_aggregations(Decimal("0.01"))
+    # Every supported row holds the same number of ticks.
+    tick_units = aggregation_to_units(Decimal("0.1"))
+    for aggregation in supported_aggregations(Decimal("0.1")):
+        assert aggregation_to_units(aggregation) % tick_units == 0
+
+
+def test_tick_that_excludes_the_default_row_size_is_rejected() -> None:
+    with pytest.raises(ValueError):
+        supported_aggregations(Decimal("0.3"))

@@ -2,13 +2,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { FootprintCanvas } from "./components/footprint-canvas";
-import { formatQuantity, historicalRange, isFootprintResponse, mergeBars } from "./components/footprint-data";
+import { formatQuantity, historicalRange, isFootprintResponse, isMarketStatus, mergeBars, rowSizeLabel } from "./components/footprint-data";
 import type { FootprintResponse, FootprintView } from "./components/footprint-types";
 
 type Trade = { price: string; quantity: string; aggressor_side: "BUY" | "SELL"; event_time?: string };
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const AGGREGATIONS = ["0.25", "0.50", "1.00", "2.00", "5.00", "10.00", "25.00"] as const;
 const INTERVALS = ["1m", "3m", "5m", "15m", "30m", "1h"] as const;
 const INTERVAL_SECONDS: Record<(typeof INTERVALS)[number], number> = { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600 };
 const HISTORY = ["50", "100", "200"] as const;
@@ -36,7 +35,11 @@ export default function Home() {
   const [streamStatus, setStreamStatus] = useState<"connecting" | "live" | "offline">("connecting");
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [interval, setIntervalValue] = useState<(typeof INTERVALS)[number]>("5m");
-  const [aggregation, setAggregation] = useState<(typeof AGGREGATIONS)[number]>("1.00");
+  // Row sizes come from the API (whole multiples of the instrument tick), so the UI cannot
+  // offer a size the backend rejects. "1" is the backend's default and always supported.
+  const [aggregation, setAggregation] = useState("1");
+  const [rowSizes, setRowSizes] = useState<string[]>([]);
+  const [priceTick, setPriceTick] = useState<string | null>(null);
   const [history, setHistory] = useState<(typeof HISTORY)[number]>("100");
   const [view, setView] = useState<FootprintView>("cluster");
   const [trade, setTrade] = useState<Trade | null>(null);
@@ -122,6 +125,28 @@ export default function Home() {
   }, [aggregation, history, interval, rangeEnd]);
 
   useEffect(() => {
+    let active = true;
+    const loadStatus = async () => {
+      try {
+        const response = await fetch(`${API}/api/v1/market/status`, { cache: "no-store" });
+        if (!response.ok) throw new Error(`Market status returned HTTP ${response.status}`);
+        const status: unknown = await response.json();
+        if (!isMarketStatus(status)) throw new Error("Market status returned an unexpected response");
+        if (!active) return;
+        setRowSizes(status.display_aggregations);
+        setPriceTick(status.price_tick);
+        setAggregation((current) => (status.display_aggregations.includes(current) ? current : status.display_aggregation_default));
+      } catch (error) {
+        if (active) setApiError(error instanceof Error ? error.message : "Market status unavailable");
+      }
+    };
+    void loadStatus();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     let socket: WebSocket | null = null;
     let retry = 0;
     let stopped = false;
@@ -200,8 +225,14 @@ export default function Home() {
             ))}
           </div>
           <label>Row size
-            <select aria-label="Display aggregation" value={aggregation} onChange={(event) => setAggregation(event.target.value as typeof aggregation)}>
-              {AGGREGATIONS.map((value) => <option key={value} value={value}>${value}</option>)}
+            <select
+              aria-label="Display aggregation"
+              title={priceTick ? `Whole multiples of the ${rowSizeLabel(priceTick)} price tick` : undefined}
+              value={aggregation}
+              disabled={!rowSizes.length}
+              onChange={(event) => setAggregation(event.target.value)}
+            >
+              {(rowSizes.length ? rowSizes : [aggregation]).map((value) => <option key={value} value={value}>{rowSizeLabel(value)}</option>)}
             </select>
           </label>
           <label>History
@@ -268,7 +299,7 @@ export default function Home() {
           )}
           <span><i className="swatch stack" />Stacked imbalance (3+)</span>
           <span><i className="swatch poc" />POC</span>
-          <span className="units">Quantities in BTC · ${aggregation} price rows · times local</span>
+          <span className="units">Quantities in BTC · {rowSizeLabel(aggregation)} price rows{priceTick ? ` (tick ${rowSizeLabel(priceTick)})` : ""} · times local</span>
         </div>
         {data === null && !apiError ? <div className="loading">Loading footprint…</div> : null}
         <FootprintCanvas bars={bars} view={view} step={step} profile={profile} />

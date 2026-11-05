@@ -16,17 +16,20 @@ from .footprint import (
     DEFAULT_IMBALANCE_RATIO,
     DEFAULT_STACKED_MINIMUM,
     DEFAULT_VALUE_AREA_PERCENT,
-    DISPLAY_AGGREGATIONS,
     FootprintBar,
     PriceLevel,
     aggregation_to_units,
     build_bar,
     build_profile,
     session_start_for,
+    supported_aggregations,
     units_to_price,
 )
 
 router = APIRouter()
+PRICE_TICK = Decimal(settings.price_tick)
+# Fails at import (i.e. at startup) if PRICE_TICK is invalid or the default row size is not a tick multiple.
+DISPLAY_AGGREGATIONS = supported_aggregations(PRICE_TICK)
 INTERVALS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600}
 
 
@@ -57,7 +60,13 @@ def parse_aggregation(value: str) -> Decimal:
         raise HTTPException(status_code=422, detail="aggregation must be a decimal") from exc
     if aggregation not in DISPLAY_AGGREGATIONS:
         allowed = [decimal_string(item) for item in DISPLAY_AGGREGATIONS]
-        raise HTTPException(status_code=422, detail={"message": "Unsupported aggregation", "allowed": allowed})
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": f"Unsupported aggregation; row sizes must be whole multiples of the price tick {decimal_string(PRICE_TICK)}",
+                "allowed": allowed,
+            },
+        )
     return aggregation
 
 
@@ -283,6 +292,7 @@ async def market_status() -> dict[str, object]:
         "trade_side_source": "buyer_is_maker",
         "display_aggregation_default": decimal_string(DEFAULT_DISPLAY_AGGREGATION),
         "display_aggregations": [decimal_string(item) for item in DISPLAY_AGGREGATIONS],
+        "display_aggregation_rule": "whole multiples of price_tick",
     }
 
 
