@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from itertools import groupby
@@ -117,19 +117,60 @@ def bucket_price_units(price_units: int, aggregation_units: int) -> int:
     return price_units // aggregation_units * aggregation_units
 
 
-def _mark_stacked(levels: list[PriceLevel], attribute: str, output_attribute: str, minimum: int) -> list[PriceLevel]:
-    start: int | None = None
-    updated = levels[:]
-    for index, level in enumerate(levels + [PriceLevel(0, Decimal(0), Decimal(0))]):
-        active = bool(getattr(level, attribute)) if index < len(levels) else False
-        if active and start is None:
-            start = index
-        if not active and start is not None:
-            if index - start >= minimum:
-                for stacked_index in range(start, index):
-                    updated[stacked_index] = replace(updated[stacked_index], **{output_attribute: True})
-            start = None
-    return updated
+def _stacked_flags(flags: list[bool], minimum: int) -> list[bool]:
+    """True for every member of a run of at least `minimum` consecutive True flags."""
+    stacked = [False] * len(flags)
+    run_start: int | None = None
+    for index, active in enumerate(flags + [False]):
+        if active and run_start is None:
+            run_start = index
+        elif not active and run_start is not None:
+            if index - run_start >= minimum:
+                stacked[run_start:index] = [True] * (index - run_start)
+            run_start = None
+    return stacked
+
+
+def _enrich(
+    levels: Iterable[PriceLevel],
+    *,
+    price_step_units: int,
+    imbalance_ratio: Decimal,
+    stacked_minimum: int,
+    value_area_percent: Decimal | None,
+) -> tuple[tuple[PriceLevel, ...], int | None, int | None, int | None]:
+    """Sorted levels with imbalance, stacked and (optionally) POC flags, each built once."""
+    if imbalance_ratio <= 0:
+        raise ValueError("imbalance_ratio must be positive")
+    if stacked_minimum < 2:
+        raise ValueError("stacked_minimum must be at least two")
+    if price_step_units <= 0:
+        raise ValueError("price_step_units must be positive")
+    ordered = sorted(levels, key=lambda level: level.price_units)
+    by_price = {level.price_units: level for level in ordered}
+    buy: list[bool] = []
+    sell: list[bool] = []
+    for level in ordered:
+        lower = by_price.get(level.price_units - price_step_units)
+        upper = by_price.get(level.price_units + price_step_units)
+        buy.append(lower is not None and lower.bid > 0 and level.ask >= lower.bid * imbalance_ratio)
+        sell.append(upper is not None and upper.ask > 0 and level.bid >= upper.ask * imbalance_ratio)
+    buy_stacked = _stacked_flags(buy, stacked_minimum)
+    sell_stacked = _stacked_flags(sell, stacked_minimum)
+    poc = vah = val = None
+    if value_area_percent is not None:
+        # The value area depends only on volumes, which the flags do not change.
+        poc, vah, val = calculate_value_area(tuple(ordered), value_area_percent)
+    enriched = tuple(
+        PriceLevel(
+            level.price_units, level.bid, level.ask,
+            buy_imbalance=buy[index], sell_imbalance=sell[index],
+            buy_stacked=buy_stacked[index], sell_stacked=sell_stacked[index],
+            is_poc=poc is not None and level.price_units == poc,
+        )
+        for index, level in enumerate(ordered)
+    )
+    return enriched, poc, vah, val
 
 
 def enrich_levels(
@@ -144,26 +185,11 @@ def enrich_levels(
     A buy imbalance at price P compares ask(P) to bid(P-step). A sell imbalance
     compares bid(P) to ask(P+step). Missing counterpart rows cannot form an imbalance.
     """
-    if imbalance_ratio <= 0:
-        raise ValueError("imbalance_ratio must be positive")
-    if stacked_minimum < 2:
-        raise ValueError("stacked_minimum must be at least two")
-
-    if price_step_units <= 0:
-        raise ValueError("price_step_units must be positive")
-    ordered = sorted(levels, key=lambda level: level.price_units)
-    by_price = {level.price_units: level for level in ordered}
-    enriched: list[PriceLevel] = []
-    for level in ordered:
-        lower = by_price.get(level.price_units - price_step_units)
-        upper = by_price.get(level.price_units + price_step_units)
-        buy = lower is not None and lower.bid > 0 and level.ask >= lower.bid * imbalance_ratio
-        sell = upper is not None and upper.ask > 0 and level.bid >= upper.ask * imbalance_ratio
-        enriched.append(replace(level, buy_imbalance=buy, sell_imbalance=sell))
-
-    enriched = _mark_stacked(enriched, "buy_imbalance", "buy_stacked", stacked_minimum)
-    enriched = _mark_stacked(enriched, "sell_imbalance", "sell_stacked", stacked_minimum)
-    return tuple(enriched)
+    enriched, _, _, _ = _enrich(
+        levels, price_step_units=price_step_units, imbalance_ratio=imbalance_ratio,
+        stacked_minimum=stacked_minimum, value_area_percent=None,
+    )
+    return enriched
 
 
 def _poc_index(levels: tuple[PriceLevel, ...]) -> int | None:
@@ -214,14 +240,10 @@ def build_bar(
     stacked_minimum: int = DEFAULT_STACKED_MINIMUM,
     value_area_percent: Decimal = DEFAULT_VALUE_AREA_PERCENT,
 ) -> FootprintBar:
-    enriched = enrich_levels(
-        levels,
-        price_step_units=price_step_units,
-        imbalance_ratio=imbalance_ratio,
-        stacked_minimum=stacked_minimum,
+    marked, poc, vah, val = _enrich(
+        levels, price_step_units=price_step_units, imbalance_ratio=imbalance_ratio,
+        stacked_minimum=stacked_minimum, value_area_percent=value_area_percent,
     )
-    poc, vah, val = calculate_value_area(enriched, value_area_percent)
-    marked = tuple(replace(level, is_poc=level.price_units == poc) for level in enriched)
     volume = sum((level.volume for level in marked), Decimal("0"))
     delta = sum((level.delta for level in marked), Decimal("0"))
     return FootprintBar(start, marked, poc, vah, val, volume, delta)
@@ -252,14 +274,10 @@ def build_profile(
     value_area_percent: Decimal = DEFAULT_VALUE_AREA_PERCENT,
 ) -> SessionProfile:
     """Volume profile with POC and value area for price rows already summed over [start, end)."""
-    enriched = enrich_levels(
-        levels,
-        price_step_units=price_step_units,
-        imbalance_ratio=imbalance_ratio,
-        stacked_minimum=stacked_minimum,
+    marked, poc, vah, val = _enrich(
+        levels, price_step_units=price_step_units, imbalance_ratio=imbalance_ratio,
+        stacked_minimum=stacked_minimum, value_area_percent=value_area_percent,
     )
-    poc, vah, val = calculate_value_area(enriched, value_area_percent)
-    marked = tuple(replace(level, is_poc=level.price_units == poc) for level in enriched)
     return SessionProfile(
         start=start,
         end=end,

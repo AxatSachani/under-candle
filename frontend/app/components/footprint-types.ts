@@ -18,6 +18,9 @@ export type FootprintBar = {
   low: string | null;
   close: string | null;
   trades: number;
+  /** Cumulative ask − bid delta from session start through the end of this bar. */
+  session_cvd?: string | null;
+  session_start?: string;
   rows: FootprintRow[];
   volume: string;
   delta: string;
@@ -48,3 +51,43 @@ export type FootprintResponse = {
 };
 
 export type FootprintView = "hybrid" | "cluster";
+
+export type BookLevel = [price: string, quantity: string];
+
+export type BookSnapshot = {
+  type: "book";
+  event_time: string;
+  symbol: string;
+  bids: BookLevel[];
+  asks: BookLevel[];
+};
+
+export type TapeTrade = {
+  type?: "trade";
+  event_time: string;
+  price: string;
+  quantity: string;
+  aggressor_side: "BUY" | "SELL";
+};
+
+export type HeatmapResponse = {
+  interval: string;
+  display_aggregation: string;
+  slice_seconds: number;
+  slices: { time: string; snapshots: number }[];
+  /** [slice index, price row, mean resting bid, mean resting ask] */
+  cells: [number, string, string, string][];
+};
+
+/** Fills sharing an event time and aggressor side, summed (the feed has no order IDs). */
+export type LargeOrder = {
+  event_time: string;
+  aggressor_side: "BUY" | "SELL";
+  quantity: string;
+  vwap: string;
+  low: string;
+  high: string;
+  fills: number;
+};
+
+export type FeedGap = { start: string; end: string; seconds: number };

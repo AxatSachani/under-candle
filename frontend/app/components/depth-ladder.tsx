@@ -1,0 +1,84 @@
+"use client";
+
+import { memo, useMemo } from "react";
+import { bookRows, bookToLadder, formatQuantity, wallThreshold, type IndexedProfile } from "./footprint-data";
+import type { BookSnapshot } from "./footprint-types";
+
+const MAX_ROWS = 41;
+
+/**
+ * Bid/ask footprint ladder: resting liquidity from the latest order book snapshot next to
+ * the volume traded at each price row in the current session.
+ */
+export const DepthLadder = memo(function DepthLadder({
+  book,
+  step,
+  session,
+  lastPrice,
+}: {
+  book: BookSnapshot | null;
+  step: number;
+  session: IndexedProfile | null;
+  lastPrice: number | null;
+}) {
+  const rows = useMemo(() => (book ? bookToLadder(book, step, MAX_ROWS) : []), [book, step]);
+  // Rows far above the typical resting size in this book are marked as walls.
+  const wall = useMemo(
+    () => (book ? wallThreshold([...bookRows(book, step).values()].map((row) => Math.max(row.bid, row.ask))) : Infinity),
+    [book, step],
+  );
+  const decimals = step < 1 ? 2 : 0;
+  const priceFormat = useMemo(
+    () => new Intl.NumberFormat("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals }),
+    [decimals],
+  );
+  const restingMax = Math.max(0, ...rows.map((row) => Math.max(row.bid, row.ask)));
+  const tradedMax = Math.max(
+    0,
+    ...rows.map((row) => {
+      const traded = session?.rows.get(row.index);
+      return traded ? Math.max(traded.bid, traded.ask) : 0;
+    }),
+  );
+  const lastIndex = lastPrice === null ? null : Math.floor(Math.round(lastPrice * 1e8) / Math.round(step * 1e8));
+  const bestBid = book?.bids[0]?.[0];
+  const bestAsk = book?.asks[0]?.[0];
+  const spread = bestBid && bestAsk ? Number(bestAsk) - Number(bestBid) : null;
+
+  return (
+    <section className="side-panel ladder" aria-label="Bid ask footprint ladder">
+      <header>
+        <h2>Depth ladder</h2>
+        <span>{book ? `spread ${spread?.toFixed(2)} · ${new Date(book.event_time).toLocaleTimeString([], { hour12: false })}` : "waiting for book…"}</span>
+      </header>
+      <div className="ladder-head" aria-hidden="true">
+        <span>Sold</span><span>Bid</span><span>Price</span><span>Ask</span><span>Bought</span>
+      </div>
+      <div className="ladder-body" role="table">
+        {rows.map((row) => {
+          const traded = session?.rows.get(row.index);
+          const isLast = row.index === lastIndex;
+          return (
+            <div key={row.index} role="row" className={`ladder-row${isLast ? " last" : ""}${row.ask > 0 && row.bid === 0 ? " ask-side" : row.bid > 0 && row.ask === 0 ? " bid-side" : ""}`}>
+              <span className="traded sell" style={bar(traded?.bid ?? 0, tradedMax, "right", "239, 68, 88")}>{traded?.bid ? formatQuantity(traded.bid) : ""}</span>
+              <span className={`resting bid${row.bid >= wall ? " wall" : ""}`} title={row.bid >= wall ? "Liquidity wall: ≥ 3× the average resting row" : undefined} style={bar(row.bid, restingMax, "right", "56, 132, 255")}>{row.bid ? formatQuantity(row.bid) : ""}</span>
+              <span className="price">{priceFormat.format(row.price)}</span>
+              <span className={`resting ask${row.ask >= wall ? " wall" : ""}`} title={row.ask >= wall ? "Liquidity wall: ≥ 3× the average resting row" : undefined} style={bar(row.ask, restingMax, "left", "255, 150, 60")}>{row.ask ? formatQuantity(row.ask) : ""}</span>
+              <span className="traded buy" style={bar(traded?.ask ?? 0, tradedMax, "left", "22, 199, 132")}>{traded?.ask ? formatQuantity(traded.ask) : ""}</span>
+            </div>
+          );
+        })}
+        {!rows.length && <p className="empty">No order book snapshot yet.</p>}
+      </div>
+      <footer>Resting: latest snapshot (top 25 levels per side); outlined = wall (≥ 3× average row). Sold/Bought: traded this UTC session.</footer>
+    </section>
+  );
+});
+
+function bar(value: number, max: number, from: "left" | "right", rgb: string): React.CSSProperties {
+  if (!value || !max) return {};
+  const share = Math.max(4, Math.round((value / max) * 100));
+  return {
+    background: `linear-gradient(to ${from === "left" ? "right" : "left"}, rgba(${rgb}, 0.38) ${share}%, transparent ${share}%)`,
+  };
+}

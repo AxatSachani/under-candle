@@ -118,3 +118,122 @@ def test_session_profile_covers_the_whole_session(window) -> None:
     assert datetime.fromisoformat(profile["start"]) == session_start
     session_trades = raw_trades(session_start, end)
     assert Decimal(profile["volume"]) == sum((qty for _, _, qty, _ in session_trades), Decimal("0"))
+
+
+def test_session_cvd_matches_raw_delta_from_session_start(window) -> None:
+    start, end, _ = window
+    result = call_footprint(Decimal("1.00"), start, end)
+    for bar in result["bars"]:
+        bar_end = datetime.fromisoformat(bar["time"]) + timedelta(seconds=SECONDS)
+        session_start = session_start_for(datetime.fromisoformat(bar["time"]), "UTC", 0)
+        session_trades = raw_trades(session_start, bar_end)
+        expected = sum((qty if side == "BUY" else -qty for _, _, qty, side in session_trades), Decimal("0"))
+        assert Decimal(bar["session_cvd"]) == expected
+
+
+def raw_books(start: datetime, end: datetime) -> list[tuple[datetime, list, list, list, list]]:
+    ch = api.client()
+    try:
+        result = ch.query(
+            """
+            SELECT event_time, bid_prices, bid_quantities, ask_prices, ask_quantities FROM orderbook_snapshots
+            WHERE symbol={symbol:String} AND exchange={exchange:String}
+              AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}
+            """,
+            parameters={"symbol": api.settings.symbol, "exchange": api.settings.exchange, "start": start, "end": end},
+        )
+        return [
+            (t if t.tzinfo else t.replace(tzinfo=timezone.utc), bp, bq, ap, aq)
+            for t, bp, bq, ap, aq in result.result_rows
+        ]
+    finally:
+        ch.close()
+
+
+@pytest.mark.parametrize("aggregation", [Decimal("0.10"), Decimal("1.00"), Decimal("5.00")], ids=str)
+def test_heatmap_matches_raw_order_book_snapshots(aggregation: Decimal) -> None:
+    now = int(datetime.now(timezone.utc).timestamp())
+    end = datetime.fromtimestamp(now // 60 * 60, timezone.utc)  # last closed minute
+    start = end - timedelta(minutes=2)
+    books = raw_books(start, end)
+    if not books:
+        pytest.skip("no stored order book snapshots in the last closed minutes")
+    slices, slice_seconds = 6, 10
+    result = asyncio.run(
+        api.heatmap(symbol=api.settings.symbol, interval="1m", candles=2, aggregation=str(aggregation),
+                    slices=slices, start=start, end=end)
+    )
+    step_units = aggregation_to_units(aggregation)
+    expected: dict[tuple[int, str], list[Decimal]] = {}
+    counts: dict[int, int] = {}
+    for event_time, bid_prices, bid_quantities, ask_prices, ask_quantities in books:
+        index = int((event_time - start).total_seconds() // slice_seconds)
+        counts[index] = counts.get(index, 0) + 1
+        for side, prices, quantities in ((0, bid_prices, bid_quantities), (1, ask_prices, ask_quantities)):
+            for price, quantity in zip(prices, quantities):
+                row = bucket_price_units(price_to_units(Decimal(str(price))), step_units)
+                key = (index, api.units_string(row))
+                expected.setdefault(key, [Decimal("0"), Decimal("0")])[side] += Decimal(str(quantity))
+    assert [item["snapshots"] for item in result["slices"]] == [counts.get(i, 0) for i in range(len(result["slices"]))]
+    quantum = Decimal("0.00000001")
+    actual = {(index, price): (Decimal(bid), Decimal(ask)) for index, price, bid, ask in result["cells"]}
+    assert set(actual) == set(expected)
+    for key, (bid_sum, ask_sum) in expected.items():
+        n = counts[key[0]]
+        assert actual[key] == ((bid_sum / n).quantize(quantum), (ask_sum / n).quantize(quantum))
+
+
+def test_large_orders_match_raw_fills_grouped_by_time_and_side(window) -> None:
+    start, end, trades = window
+    result = asyncio.run(
+        api.large_orders(symbol=api.settings.symbol, interval=INTERVAL, candles=CANDLES, start=start, end=end,
+                         min_quantity="0.05", limit=10000)
+    )
+    groups: dict[tuple[datetime, str], list[tuple[Decimal, Decimal]]] = {}
+    for event_time, price, quantity, side in trades:
+        groups.setdefault((event_time, side), []).append((price, quantity))
+    expected = {
+        (event_time.isoformat(), side): (sum(q for _, q in fills), len(fills), min(p for p, _ in fills), max(p for p, _ in fills))
+        for (event_time, side), fills in groups.items()
+        if sum(q for _, q in fills) >= Decimal("0.05")
+    }
+    actual = {
+        (order["event_time"], order["aggressor_side"]): (Decimal(order["quantity"]), order["fills"], Decimal(order["low"]), Decimal(order["high"]))
+        for order in result["orders"]
+    }
+    assert actual == expected
+    for order in result["orders"]:
+        assert Decimal(order["low"]) <= Decimal(order["vwap"]) <= Decimal(order["high"])
+
+
+def test_feed_gaps_match_silences_in_raw_order_book_stream() -> None:
+    end = datetime.now(timezone.utc).replace(microsecond=0)
+    start = end - timedelta(hours=6)
+    result = asyncio.run(
+        api.feed_gaps(symbol=api.settings.symbol, interval="1h", candles=6, start=start, end=end, min_gap_seconds=10)
+    )
+    times = sorted({book[0] for book in raw_books(datetime.fromisoformat(result["range"]["start"]), datetime.fromisoformat(result["range"]["end"]))})
+    if len(times) < 2:
+        pytest.skip("not enough stored order book snapshots")
+    expected = [
+        (previous.isoformat(), following.isoformat())
+        for previous, following in zip(times, times[1:])
+        if (following - previous).total_seconds() >= 10
+    ]
+    assert [(gap["start"], gap["end"]) for gap in result["gaps"]] == expected
+
+
+@pytest.mark.parametrize("slice_seconds,aggregation", [(10, "0.10"), (60, "1.00"), (300, "5.00")])
+def test_heatmap_rollup_equals_raw_snapshot_scan(slice_seconds: int, aggregation: str) -> None:
+    now = int(datetime.now(timezone.utc).timestamp())
+    # Closed 10 s buckets only, so a live insert cannot land between the two queries.
+    end = datetime.fromtimestamp((now - 20) // 300 * 300, timezone.utc)
+    start = end - timedelta(hours=2)
+    units = aggregation_to_units(Decimal(aggregation))
+    kwargs = {"symbol": api.settings.symbol, "slice_seconds": slice_seconds, "start": start, "end": end, "aggregation_units": units}
+    raw_counts, raw_cells = api.query_heatmap_raw(**kwargs)
+    if not raw_counts:
+        pytest.skip("no stored order book snapshots in the window")
+    rollup_counts, rollup_cells = api.query_heatmap_rollup(**kwargs)
+    assert rollup_counts == raw_counts
+    assert sorted(rollup_cells) == sorted(raw_cells)

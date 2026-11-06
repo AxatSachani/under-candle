@@ -18,6 +18,7 @@ class Trade:
 
     def wire(self):
         return {
+            "type": "trade",
             "event_time": self.event_time.isoformat(),
             "received_at": self.received_at.isoformat(),
             "exchange": self.exchange,
@@ -27,4 +28,27 @@ class Trade:
             "quote_quantity": str(self.quote_quantity),
             "aggressor_side": self.aggressor_side,
             "buyer_is_maker": self.buyer_is_maker,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class OrderBookSnapshot:
+    """A full order book snapshot; each one replaces the previous (no incremental diffs)."""
+
+    event_time: datetime
+    received_at: datetime
+    exchange: str
+    symbol: str
+    bids: tuple[tuple[Decimal, Decimal], ...]  # (price, quantity), best (highest) first
+    asks: tuple[tuple[Decimal, Decimal], ...]  # (price, quantity), best (lowest) first
+    raw_payload: str
+
+    def wire(self):
+        return {
+            "type": "book",
+            "event_time": self.event_time.isoformat(),
+            "exchange": self.exchange,
+            "symbol": self.symbol,
+            "bids": [[str(price), str(quantity)] for price, quantity in self.bids],
+            "asks": [[str(price), str(quantity)] for price, quantity in self.asks],
         }

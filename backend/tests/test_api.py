@@ -79,6 +79,13 @@ def test_footprint_response_serializes_decimals_and_calculation_flags(monkeypatc
             ]
 
         monkeypatch.setattr(api, "query_price_profile", fake_profile)
+        delta_calls = []
+
+        def fake_delta(**kwargs):
+            delta_calls.append(kwargs)
+            return Decimal("-2.5")
+
+        monkeypatch.setattr(api, "query_delta", fake_delta)
         result = await api.footprint(
             symbol="BTCUSDT",
             interval="1m",
@@ -103,9 +110,94 @@ def test_footprint_response_serializes_decimals_and_calculation_flags(monkeypatc
         assert profile["covered_end"] == "2026-01-01T00:01:00+00:00"
         assert profile["complete"] is False
         assert profile_calls[0]["start"] == datetime(2026, 1, 1, tzinfo=timezone.utc)
+        # Session CVD = delta from session start to the first bar (-2.5) + the bar's delta (10 - 6).
+        assert delta_calls[0]["start"] == datetime(2026, 1, 1, tzinfo=timezone.utc)
+        assert result["bars"][0]["session_cvd"] == "1.5"
+        assert result["bars"][0]["session_start"] == "2026-01-01T00:00:00+00:00"
         bar = result["bars"][0]
         assert (bar["open"], bar["high"], bar["low"], bar["close"], bar["trades"]) == (
             "100.5", "101.9", "100.1", "101.2", 4
         )
 
     asyncio.run(run())
+
+
+def test_heatmap_averages_resting_quantity_over_snapshots_in_each_slice(monkeypatch) -> None:
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    second_slice = datetime(2026, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
+
+    def fake_heatmap(**kwargs):
+        assert kwargs["slice_seconds"] == 30
+        # Means are computed in ClickHouse; the endpoint maps slices to indexes and rows to prices.
+        counts = {start: 4, second_slice: 2}
+        cells = [(start, 10_000_000_000, "1.5", "0.25"), (second_slice, 10_100_000_000, "0", "1.5")]
+        return counts, cells
+
+    monkeypatch.setattr(api, "query_heatmap", fake_heatmap)
+    result = asyncio.run(
+        api.heatmap(
+            symbol="BTCUSDT", interval="1m", candles=1, aggregation="1.00", slices=2,
+            start=start, end=datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc),
+        )
+    )
+    assert [item["snapshots"] for item in result["slices"]] == [4, 2]
+    assert result["cells"] == [[0, "100", "1.5", "0.25"], [1, "101", "0", "1.5"]]
+
+
+def test_heatmap_slices_must_divide_the_interval() -> None:
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(api.heatmap(symbol="BTCUSDT", interval="1m", candles=1, aggregation="1.00", slices=7, start=None, end=None))
+    assert raised.value.status_code == 422
+
+
+def test_latest_orderbook_prefers_in_memory_snapshot_and_404s_when_none(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from app.models import OrderBookSnapshot
+
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    snapshot = OrderBookSnapshot(
+        event_time=now, received_at=now, exchange="EXCHANGE_2", symbol="BTCUSDT",
+        bids=((Decimal("100.1"), Decimal("2")),), asks=((Decimal("100.2"), Decimal("3")),), raw_payload="{}",
+    )
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(storage=SimpleNamespace(latest_book=snapshot))))
+    result = asyncio.run(api.latest_orderbook(request, symbol="BTCUSDT"))
+    assert result["book"]["bids"] == [["100.1", "2"]]
+
+    monkeypatch.setattr(api, "query_latest_book", lambda **_: None)
+    empty = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(storage=SimpleNamespace(latest_book=None))))
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(api.latest_orderbook(empty, symbol="BTCUSDT"))
+    assert raised.value.status_code == 404
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "NaN"])
+def test_large_orders_rejects_invalid_thresholds(value: str) -> None:
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(api.large_orders(symbol="BTCUSDT", interval="5m", candles=2, start=None, end=None, min_quantity=value, limit=10))
+    assert raised.value.status_code == 422
+
+
+def test_feed_gaps_reports_coverage_and_durations(monkeypatch) -> None:
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        api,
+        "query_feed_gaps",
+        lambda **_: (start, [(datetime(2026, 1, 1, 0, 0, 5, tzinfo=timezone.utc), datetime(2026, 1, 1, 0, 1, 5, 500_000, tzinfo=timezone.utc))]),
+    )
+    result = asyncio.run(
+        api.feed_gaps(symbol="BTCUSDT", interval="1m", candles=2, start=start, end=datetime(2026, 1, 1, 0, 2, tzinfo=timezone.utc), min_gap_seconds=10)
+    )
+    assert result["coverage_start"] == "2026-01-01T00:00:00+00:00"
+    assert result["gaps"] == [{"start": "2026-01-01T00:00:05+00:00", "end": "2026-01-01T00:01:05.500000+00:00", "seconds": 60.5}]
+
+
+def test_heatmap_uses_rollup_only_for_ten_second_aligned_requests(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(api, "query_heatmap_rollup", lambda **kwargs: calls.append("rollup") or ({}, []))
+    monkeypatch.setattr(api, "query_heatmap_raw", lambda **kwargs: calls.append("raw") or ({}, []))
+    aligned = {"symbol": "BTCUSDT", "aggregation_units": 1, "start": datetime(2026, 1, 1, tzinfo=timezone.utc), "end": datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)}
+    api.query_heatmap(slice_seconds=30, **aligned)
+    api.query_heatmap(slice_seconds=15, **aligned)
+    api.query_heatmap(slice_seconds=30, **{**aligned, "start": datetime(2026, 1, 1, 0, 0, 5, tzinfo=timezone.utc)})
+    assert calls == ["rollup", "raw", "raw"]

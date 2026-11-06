@@ -10,12 +10,18 @@ class FakeClickHouse:
     def __init__(self, failures: int) -> None:
         self.failures = failures
         self.batches: list[list] = []
+        self.commands: list[str] = []
 
     def insert(self, table, batch, column_names) -> None:
         if self.failures:
             self.failures -= 1
             raise ConnectionError("clickhouse down")
         self.batches.append(list(batch))
+
+    def command(self, statement):
+        self.commands.append(statement)
+        # Rollup backfill checks: report an empty snapshots table so nothing is copied.
+        return 0 if statement.strip().startswith("SELECT count()") else None
 
     def close(self) -> None:
         pass
@@ -100,3 +106,57 @@ def test_shutdown_reports_trades_it_could_not_persist(monkeypatch) -> None:
         assert storage.status()["last_insert_error"] == "clickhouse down"
 
     asyncio.run(run())
+
+
+def snapshot():
+    from app.models import OrderBookSnapshot
+
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    return OrderBookSnapshot(
+        event_time=now, received_at=now, exchange="EXCHANGE_2", symbol="BTCUSDT",
+        bids=((Decimal("76090.1"), Decimal("0.596")),), asks=((Decimal("76090.2"), Decimal("4.912")),),
+        raw_payload="{}",
+    )
+
+
+def test_migrations_run_and_book_snapshots_are_stored_with_exact_levels(monkeypatch) -> None:
+    async def run() -> None:
+        storage, clickhouse, redis = make_storage(monkeypatch)
+        await storage.start()
+        await storage.save_book(snapshot())
+        await storage.close()
+        assert any("orderbook_snapshots" in statement for statement in clickhouse.commands)
+        assert any("orderflow.trades" in statement for statement in clickhouse.commands)
+        row = clickhouse.batches[0][0]
+        assert row[4] == [Decimal("76090.1")] and row[7] == [Decimal("4.912")]
+        assert storage.status()["orderbook"]["inserted"] == 1
+        assert '"type":"book"' in redis.published[0]
+
+    asyncio.run(run())
+
+
+def test_full_book_queue_drops_and_counts_snapshots_without_blocking(monkeypatch) -> None:
+    async def run() -> None:
+        storage, _, _ = make_storage(monkeypatch)
+        # Writers not started, so the queue only fills.
+        for _ in range(storage_module.BOOK_QUEUE_SIZE + 3):
+            await storage.save_book(snapshot())
+        assert storage.status()["orderbook"]["dropped"] == 3
+        assert storage.latest_book is not None
+
+    asyncio.run(run())
+
+
+def test_each_table_writer_uses_its_own_clickhouse_client(monkeypatch) -> None:
+    # clickhouse-connect rejects concurrent queries within one client session.
+    created = []
+
+    def get_client(**_):
+        created.append(FakeClickHouse(0))
+        return created[-1]
+
+    monkeypatch.setattr(storage_module.clickhouse_connect, "get_client", get_client)
+    monkeypatch.setattr(storage_module.Redis, "from_url", lambda *_, **__: FakeRedis(False))
+    storage = storage_module.Storage()
+    clients = {id(storage.ch), id(storage.trades.client), id(storage.books.client)}
+    assert len(clients) == 3

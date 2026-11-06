@@ -49,6 +49,21 @@ cd frontend && npm test && npm run typecheck && npm run build
 - **History**: pick an end time and Load to rebuild any past range from stored trades (no polling); **Live** returns to the live view.
 - **Data loading**: the full history (50/100/200 bars) loads on change and reloads every 15 s. The newest two candles are fetched every 2 s and merged in. API responses are gzip-compressed.
 
+## Order flow terminal (Phase 3)
+
+- **Depth ladder**: resting bid/ask quantity from the latest order book snapshot at each row, next to the volume sold/bought there in the current UTC session.
+- **Market depth**: cumulative resting quantity from the touch outward.
+- **Heatmap** (toggle): the average resting liquidity per time slice and price row, drawn behind the footprint. It covers only the levels CoinSwitch publishes (top 25 per side, about ±$8) and only from when book ingestion started.
+- **Session CVD**: cumulative ask − bid delta from the session start (00:00 UTC), shown as a pane under the chart; it resets at each session.
+- **Time & sales**: the newest 300 prints, with large prints (≥ a chosen size) highlighted. **Group fills** shows fills with the same timestamp and side as one aggressive order.
+- **Heatmap colours**: bids are blue and asks are orange. **Brightness** sets which percentile of the visible liquidity shows at full intensity. With the heatmap on, footprint cells are not shaded, so resting liquidity reads as the background.
+- **Live book**: the latest snapshot appears at the right edge of the chart, with bids anchored left and asks right. **Walls** (rows ≥ 3× the average resting row) are outlined, also in the ladder.
+- **Big trades**: aggressive orders at least N BTC (fills grouped by timestamp and side) are drawn as bubbles at their VWAP.
+- **Feed offline**: periods with no order book snapshot for ≥ 10 s are shaded and labelled, so outages are not mistaken for a quiet market.
+- Settings (interval, row size, history, view, heatmap, brightness, big-trade size) are remembered in the browser.
+
+API: `GET /api/v1/orderbook/latest`, `GET /api/v1/trades/recent`, `GET /api/v1/trades/large`, `GET /api/v1/heatmap`, `GET /api/v1/feed/gaps`, `GET /api/v1/feed/status`. `WS /ws/market` sends typed `trade` and `book` messages. Order book snapshots are stored in `orderbook_snapshots` (about 150 MB/day); the backend creates it, along with the 10 s heatmap rollups, on startup.
+
 ## Data semantics
 
 CoinSwitch's documented futures trade payload contains `E` (Unix milliseconds), `p` (price), `q` (base quantity), `s` (symbol), `e` (exchange), and `m` (true when buyer is maker).

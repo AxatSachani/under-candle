@@ -5,12 +5,31 @@ import orjson
 import socketio
 import logging
 from ..config import settings
-from ..models import Trade
+from ..models import OrderBookSnapshot, Trade
 from ..storage import Storage
 
 logger = logging.getLogger("coinswitch.feed")
 
 EVENT = "FETCH_TRADES_CS_PRO"
+BOOK_EVENT = "FETCH_ORDER_BOOK_CS_PRO"
+
+def book_problem(
+    bids: tuple[tuple[Decimal, Decimal], ...], asks: tuple[tuple[Decimal, Decimal], ...]
+) -> str | None:
+    """Why a snapshot is unusable, or None. Bids must be strictly descending, asks strictly
+    ascending, all values finite and positive, and the book must not be crossed."""
+    for side, levels in (("bid", bids), ("ask", asks)):
+        for price, quantity in levels:
+            if not price.is_finite() or not quantity.is_finite() or price <= 0 or quantity <= 0:
+                return f"non-positive or non-finite {side} level {price} x {quantity}"
+    if any(lower[0] <= higher[0] for lower, higher in zip(bids, bids[1:])):
+        return "bids not strictly descending"
+    if any(higher[0] <= lower[0] for lower, higher in zip(asks, asks[1:])):
+        return "asks not strictly ascending"
+    if bids and asks and bids[0][0] >= asks[0][0]:
+        return f"crossed book: best bid {bids[0][0]} >= best ask {asks[0][0]}"
+    return None
+
 
 class CoinSwitchFeed:
     def __init__(self, storage: Storage):
@@ -30,6 +49,12 @@ class CoinSwitchFeed:
         self.disconnects = 0
         self.last_message_at: datetime | None = None
         self.last_trade_time: datetime | None = None
+        self.books_received = 0
+        self.books_accepted = 0
+        self.books_rejected = 0
+        self.books_out_of_order = 0
+        self.books_errors = 0
+        self.last_book_time: datetime | None = None
 
         @self.client.event(namespace=settings.coinswitch_namespace)
         async def connect():
@@ -41,6 +66,11 @@ class CoinSwitchFeed:
                 namespace=settings.coinswitch_namespace
             )
             logger.info("Trade subscription sent | symbol=%s", settings.symbol)
+            await self.client.emit(
+                BOOK_EVENT, {"event": "subscribe", "pair": settings.symbol},
+                namespace=settings.coinswitch_namespace
+            )
+            logger.info("Order book subscription sent | symbol=%s", settings.symbol)
 
         @self.client.on(EVENT, namespace=settings.coinswitch_namespace)
         async def on_trades(message):
@@ -59,6 +89,11 @@ class CoinSwitchFeed:
                 await self.handle({"data": items})
             else:
                 logger.info("Subscription/status event: %s", message)
+
+        @self.client.on(BOOK_EVENT, namespace=settings.coinswitch_namespace)
+        async def on_book(message):
+            self.last_message_at = datetime.now(timezone.utc)
+            await self.handle_book(message)
 
         @self.client.event(namespace=settings.coinswitch_namespace)
         async def connect_error(data):
@@ -116,6 +151,63 @@ class CoinSwitchFeed:
                 self.last_error = f"trade handling error: {exc}"
                 logger.exception("Failed to store CoinSwitch trade: %s", item)
 
+    async def handle_book(self, message: object) -> None:
+        """Validate and store one full order book snapshot.
+
+        CoinSwitch sends the snapshot at the top level (`timestamp`, `bids`, `asks`, `s`),
+        although the docs show it wrapped in `data`; both shapes are accepted.
+        """
+        if isinstance(message, dict) and isinstance(message.get("data"), dict):
+            message = message["data"]
+        if not isinstance(message, dict) or "bids" not in message or "asks" not in message:
+            # Subscription acknowledgements, e.g. {"success": "true", "message": "Subscribed to ..."}.
+            logger.info("Order book status event: %s", message)
+            return
+        self.books_received += 1
+        try:
+            event_time = datetime.fromtimestamp(int(message["timestamp"]) / 1000, timezone.utc)
+            symbol = str(message.get("s", message.get("symbol", ""))).upper()
+            bids = tuple((Decimal(str(price)), Decimal(str(quantity))) for price, quantity in message["bids"])
+            asks = tuple((Decimal(str(price)), Decimal(str(quantity))) for price, quantity in message["asks"])
+        except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+            self._reject_book(message, f"unparseable book: {exc!r}")
+            return
+        if symbol != settings.symbol.upper():
+            self._reject_book(message, f"unexpected symbol {symbol!r}")
+            return
+        problem = book_problem(bids, asks)
+        if problem:
+            self._reject_book(message, problem)
+            return
+        if self.last_book_time is not None and event_time < self.last_book_time:
+            # Each snapshot replaces the last; an older one would move the book backwards.
+            self.books_out_of_order += 1
+            return
+        try:
+            await self.storage.save_book(
+                OrderBookSnapshot(
+                    event_time=event_time,
+                    received_at=datetime.now(timezone.utc),
+                    exchange=settings.exchange,
+                    symbol=symbol,
+                    bids=bids,
+                    asks=asks,
+                    raw_payload=orjson.dumps(message).decode(),
+                )
+            )
+            self.books_accepted += 1
+            self.last_book_time = event_time
+        except Exception as exc:
+            self.books_errors += 1
+            self.last_error = f"order book handling error: {exc}"
+            logger.exception("Failed to store CoinSwitch order book snapshot")
+
+    def _reject_book(self, message: object, reason: str) -> None:
+        self.books_rejected += 1
+        self.last_error = reason
+        if self.books_rejected == 1 or self.books_rejected % 100 == 0:
+            logger.warning("Rejected order book snapshot (%d so far): %s | %.300r", self.books_rejected, reason, message)
+
     def _reject(self, item: object, reason: str) -> None:
         self.rejected += 1
         self.last_error = reason
@@ -135,6 +227,14 @@ class CoinSwitchFeed:
             "last_message_at": self.last_message_at.isoformat() if self.last_message_at else None,
             "last_trade_time": self.last_trade_time.isoformat() if self.last_trade_time else None,
             "last_error": self.last_error,
+            "orderbook": {
+                "received": self.books_received,
+                "accepted": self.books_accepted,
+                "rejected": self.books_rejected,
+                "out_of_order": self.books_out_of_order,
+                "errors": self.books_errors,
+                "last_book_time": self.last_book_time.isoformat() if self.last_book_time else None,
+            },
         }
 
     async def run(self):

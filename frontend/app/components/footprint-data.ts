@@ -1,4 +1,14 @@
-import type { FootprintBar, FootprintResponse, FootprintRow, SessionProfile } from "./footprint-types";
+import type {
+  BookSnapshot,
+  FeedGap,
+  FootprintBar,
+  FootprintResponse,
+  FootprintRow,
+  HeatmapResponse,
+  LargeOrder,
+  SessionProfile,
+  TapeTrade,
+} from "./footprint-types";
 
 export type ParsedRow = {
   bid: number;
@@ -20,7 +30,9 @@ export type IndexedBar = {
   close: number | null;
   volume: number;
   delta: number;
+  /** Session-anchored CVD from the API when present; otherwise cumulative over the loaded bars. */
   cvd: number;
+  sessionStart: string | null;
   pocIndex: number | null;
   vahIndex: number | null;
   valIndex: number | null;
@@ -77,6 +89,7 @@ export function indexBars(bars: FootprintBar[], step: number): IndexedBar[] {
     const { parsed, maxSide, maxVolume } = parseRows(bar.rows, step);
     const delta = toNumber(bar.delta) ?? 0;
     cvd += delta;
+    const sessionCvd = toNumber(bar.session_cvd ?? null);
     return {
       bar,
       time: new Date(bar.time),
@@ -89,7 +102,8 @@ export function indexBars(bars: FootprintBar[], step: number): IndexedBar[] {
       close: toNumber(bar.close),
       volume: toNumber(bar.volume) ?? 0,
       delta,
-      cvd,
+      cvd: sessionCvd ?? cvd,
+      sessionStart: bar.session_start ?? null,
       pocIndex: optionalIndex(bar.poc, step),
       vahIndex: optionalIndex(bar.vah, step),
       valIndex: optionalIndex(bar.val, step),
@@ -159,3 +173,226 @@ export function isMarketStatus(value: unknown): value is MarketStatus {
 
 /** "0.1" → "$0.10", "25" → "$25.00". */
 export const rowSizeLabel = (value: string): string => `$${Number(value).toFixed(2)}`;
+
+
+export function isBookSnapshot(value: unknown): value is BookSnapshot {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<BookSnapshot>;
+  return candidate.type === "book" && Array.isArray(candidate.bids) && Array.isArray(candidate.asks) && typeof candidate.event_time === "string";
+}
+
+export function isTapeTrade(value: unknown): value is TapeTrade {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<TapeTrade>;
+  return (
+    typeof candidate.price === "string" &&
+    typeof candidate.quantity === "string" &&
+    typeof candidate.event_time === "string" &&
+    (candidate.aggressor_side === "BUY" || candidate.aggressor_side === "SELL")
+  );
+}
+
+export function isHeatmapResponse(value: unknown): value is HeatmapResponse {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<HeatmapResponse>;
+  return Array.isArray(candidate.slices) && Array.isArray(candidate.cells) && typeof candidate.slice_seconds === "number";
+}
+
+const tradeKey = (trade: TapeTrade) => `${trade.event_time}|${trade.price}|${trade.quantity}|${trade.aggressor_side}`;
+
+/**
+ * Newest-first tape: `seed` from the REST snapshot, `live` from the WebSocket (oldest first).
+ * Trades have no IDs, so a live trade that is identical (time, price, size, side) to one in the
+ * seed, and not newer than it, is treated as the same print — each seed copy matches once.
+ */
+export function mergeTape(seed: TapeTrade[], live: TapeTrade[], limit: number): TapeTrade[] {
+  const unmatched = new Map<string, number>();
+  for (const trade of seed) unmatched.set(tradeKey(trade), (unmatched.get(tradeKey(trade)) ?? 0) + 1);
+  const newestSeed = seed.length ? Date.parse(seed[0].event_time) : -Infinity;
+  const fresh: TapeTrade[] = [];
+  for (const trade of live) {
+    const key = tradeKey(trade);
+    const remaining = unmatched.get(key) ?? 0;
+    if (remaining > 0 && Date.parse(trade.event_time) <= newestSeed) {
+      unmatched.set(key, remaining - 1);
+      continue;
+    }
+    fresh.push(trade);
+  }
+  return [...fresh.reverse(), ...seed].slice(0, limit);
+}
+
+export type LadderRow = {
+  index: number;
+  price: number;
+  bid: number;
+  ask: number;
+};
+
+/** Display row of a raw (un-bucketed) price: floor on exact 1e-8 units, matching the API. */
+export const rowIndexOfRawPrice = (price: number, step: number): number =>
+  Math.floor(Math.round(price * 1e8) / Math.round(step * 1e8));
+
+/** Book levels summed into display rows of `step`. */
+export function bookRows(book: BookSnapshot, step: number): Map<number, LadderRow> {
+  const rows = new Map<number, LadderRow>();
+  const add = (levels: BookSnapshot["bids"], side: "bid" | "ask") => {
+    for (const [priceText, quantityText] of levels) {
+      const price = Number(priceText);
+      const quantity = Number(quantityText);
+      if (!Number.isFinite(price) || !Number.isFinite(quantity)) continue;
+      const index = rowIndexOfRawPrice(price, step);
+      const row = rows.get(index) ?? { index, price: index * step, bid: 0, ask: 0 };
+      row[side] += quantity;
+      rows.set(index, row);
+    }
+  };
+  add(book.bids, "bid");
+  add(book.asks, "ask");
+  return rows;
+}
+
+/**
+ * Group book levels into display rows of `step` (floor, like the API). Returns rows from the
+ * highest ask down to the lowest bid, at most `maxRows` centred on the touch.
+ */
+export function bookToLadder(book: BookSnapshot, step: number, maxRows: number): LadderRow[] {
+  const ordered = [...bookRows(book, step).values()].sort((left, right) => right.index - left.index);
+  if (ordered.length <= maxRows) return ordered;
+  const bestBid = book.bids.length ? rowIndexOfRawPrice(Number(book.bids[0][0]), step) : ordered[0].index;
+  const touch = ordered.findIndex((row) => row.index <= bestBid);
+  const start = Math.max(0, Math.min(ordered.length - maxRows, touch - Math.floor(maxRows / 2)));
+  return ordered.slice(start, start + maxRows);
+}
+
+/**
+ * Size from which a resting row counts as a liquidity "wall": `multiple` × the mean of the
+ * non-empty rows. Most levels hold dust (0.001 BTC), so a median-based rule flags half the
+ * book; the mean is pulled up by the large orders and only clearly outsized rows clear it.
+ * Returns Infinity when there are too few rows to judge.
+ */
+export function wallThreshold(quantities: number[], multiple = 3): number {
+  const values = quantities.filter((value) => value > 0);
+  if (values.length < 5) return Infinity;
+  return (values.reduce((total, value) => total + value, 0) / values.length) * multiple;
+}
+
+/** Value at percentile `p` (0..1) of the given numbers; 0 for an empty list. */
+export function percentile(values: number[], p: number): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((left, right) => left - right);
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))];
+}
+
+export type IndexedHeatmap = {
+  sliceSeconds: number;
+  /** Candle start (ms) → per-slice maps of price row → mean resting {bid, ask}. */
+  candles: Map<number, Map<number, { bid: number; ask: number }>[]>;
+  slicesPerCandle: number;
+  max: number;
+};
+
+export function indexHeatmap(response: HeatmapResponse, step: number, intervalSeconds: number): IndexedHeatmap {
+  const slicesPerCandle = Math.max(1, Math.round(intervalSeconds / response.slice_seconds));
+  const intervalMs = intervalSeconds * 1000;
+  const candles = new Map<number, Map<number, { bid: number; ask: number }>[]>();
+  const sliceTimes = response.slices.map((slice) => Date.parse(slice.time));
+  let max = 0;
+  for (const [sliceIndex, priceText, bidText, askText] of response.cells) {
+    const time = sliceTimes[sliceIndex];
+    if (time === undefined) continue;
+    const candleTime = Math.floor(time / intervalMs) * intervalMs;
+    const sub = Math.floor((time - candleTime) / (response.slice_seconds * 1000));
+    let slices = candles.get(candleTime);
+    if (!slices) {
+      slices = Array.from({ length: slicesPerCandle }, () => new Map());
+      candles.set(candleTime, slices);
+    }
+    const bid = Number(bidText);
+    const ask = Number(askText);
+    slices[sub]?.set(priceIndexOf(Number(priceText), step), { bid, ask });
+    max = Math.max(max, bid + ask);
+  }
+  return { sliceSeconds: response.slice_seconds, candles, slicesPerCandle, max };
+}
+
+/** Replace slices of the same time, keep everything else (heatmap live merge). */
+export function mergeHeatmap(current: HeatmapResponse, incoming: HeatmapResponse): HeatmapResponse {
+  const times = [...new Set([...current.slices.map((slice) => slice.time), ...incoming.slices.map((slice) => slice.time)])].sort(
+    (left, right) => Date.parse(left) - Date.parse(right),
+  );
+  const indexOf = new Map(times.map((time, index) => [time, index] as const));
+  const replaced = new Set(incoming.slices.map((slice) => slice.time));
+  const snapshots = new Map(current.slices.map((slice) => [slice.time, slice.snapshots] as const));
+  for (const slice of incoming.slices) snapshots.set(slice.time, slice.snapshots);
+  const cells: HeatmapResponse["cells"] = [];
+  for (const [index, price, bid, ask] of current.cells) {
+    const time = current.slices[index]?.time;
+    if (time && !replaced.has(time)) cells.push([indexOf.get(time) as number, price, bid, ask]);
+  }
+  for (const [index, price, bid, ask] of incoming.cells) {
+    const time = incoming.slices[index]?.time;
+    if (time) cells.push([indexOf.get(time) as number, price, bid, ask]);
+  }
+  return { ...incoming, slices: times.map((time) => ({ time, snapshots: snapshots.get(time) ?? 0 })), cells };
+}
+
+export type GroupedPrint = TapeTrade & { fills: number };
+
+/**
+ * Collapse consecutive tape prints with the same timestamp and side into one aggressive order
+ * (summed size, volume-weighted price). Same rule as the API's large-order grouping.
+ */
+export function groupTape(trades: TapeTrade[]): GroupedPrint[] {
+  const grouped: GroupedPrint[] = [];
+  let notional = 0;
+  for (const trade of trades) {
+    const quantity = Number(trade.quantity);
+    const price = Number(trade.price);
+    const previous = grouped[grouped.length - 1];
+    if (previous && previous.event_time === trade.event_time && previous.aggressor_side === trade.aggressor_side) {
+      const total = Number(previous.quantity) + quantity;
+      notional += price * quantity;
+      previous.quantity = String(Number(total.toFixed(8)));
+      previous.price = (notional / total).toFixed(2);
+      previous.fills += 1;
+    } else {
+      notional = price * quantity;
+      grouped.push({ ...trade, fills: 1 });
+    }
+  }
+  return grouped;
+}
+
+/** Merge large orders by (time, side), newest first. */
+export function mergeLargeOrders(current: LargeOrder[], incoming: LargeOrder[]): LargeOrder[] {
+  const byKey = new Map(current.map((order) => [`${order.event_time}|${order.aggressor_side}`, order] as const));
+  for (const order of incoming) byKey.set(`${order.event_time}|${order.aggressor_side}`, order);
+  return [...byKey.values()].sort((left, right) => Date.parse(right.event_time) - Date.parse(left.event_time));
+}
+
+export type DisplayGap = { start: number; end: number; offlineSeconds: number; outages: number };
+
+/**
+ * Join feed outages separated by brief reconnects (≤ bridgeSeconds) into one display block,
+ * e.g. a sleeping machine that wakes for a few seconds every 15 minutes. Display only: the
+ * offline total still counts just the outage time.
+ */
+export function mergeGapsForDisplay(gaps: FeedGap[], bridgeSeconds = 180): DisplayGap[] {
+  const sorted = gaps
+    .map((gap) => ({ start: Date.parse(gap.start), end: Date.parse(gap.end), seconds: gap.seconds }))
+    .filter((gap) => Number.isFinite(gap.start) && Number.isFinite(gap.end))
+    .sort((left, right) => left.start - right.start);
+  const merged: DisplayGap[] = [];
+  for (const gap of sorted) {
+    const previous = merged[merged.length - 1];
+    if (previous && gap.start - previous.end <= bridgeSeconds * 1000) {
+      previous.end = Math.max(previous.end, gap.end);
+      previous.offlineSeconds += gap.seconds;
+      previous.outages += 1;
+    } else {
+      merged.push({ start: gap.start, end: gap.end, offlineSeconds: gap.seconds, outages: 1 });
+    }
+  }
+  return merged;
+}

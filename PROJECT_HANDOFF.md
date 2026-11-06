@@ -193,7 +193,82 @@ Still not done, or not verified, for this working tree:
 - **Tick size:** `PRICE_TICK=0.1` is not verified through CoinSwitch's authenticated `instrument_info` endpoint. The data supports it: none of 167,961 stored trades has a second decimal place. The row-size list depends on this value, so re-check it when an API key is available.
 - **Commit:** nothing has been committed yet.
 
-- **Phase 3, 4, and 5:** not started. Do not represent any of their features as complete.
+### 6.3 Phase 3 — in progress on `codex/phase-3-trading-ui` (2026-11-06, uncommitted)
+
+Phase 2 is committed: `5ffae68`, plus `040345a` for row sizes as tick multiples.
+
+**Order book feed (probed live, receive-only, then ingested):**
+- **Format:** `FETCH_ORDER_BOOK_CS_PRO` is public and sends full snapshots, not diffs, about 5 per second. Each has 25 levels per side and no sequence IDs.
+- **Payload shape:** top-level `timestamp/bids/asks/s`; the docs show a `data` wrapper, and both shapes are accepted.
+- **Quality:** over 297 probed snapshots, 0 were crossed and every one was sorted correctly. The spread was $0.10, which independently confirms the tick.
+- **Coverage:** 25 levels span only about ±$8 around the price.
+
+**Implemented:**
+- **Book ingestion:** the feed subscribes to trades and books on one socket. Snapshots are validated: sorted, positive, not crossed, right symbol, not older than the last one. Invalid ones are counted as rejected or out of order. They are stored in `orderbook_snapshots` (exact Decimal arrays plus a ZSTD raw payload; `sql/002_orderbook.sql`) and published to Redis `book:EXCHANGE_2:BTCUSDT`.
+- **Queues:** books use a bounded queue that drops and counts when full. Trades are never dropped.
+- **Startup migrations:** startup applies `backend/sql/*.sql`; every statement is `CREATE ... IF NOT EXISTS`.
+- **Bug found live and fixed:** both writers shared one ClickHouse client, and concurrent inserts failed with "concurrent queries within the same session". Each writer now owns its client; a regression test was added, and a 60 s live run had 0 insert failures.
+- **API:**
+  - `GET /api/v1/orderbook/latest`
+  - `GET /api/v1/trades/recent`
+  - `GET /api/v1/heatmap`: mean resting quantity per time slice × price row, with absent levels counted as 0
+  - per-bar `session_cvd` and `session_start` in the footprint response
+  - typed `/ws/market` messages: `trade` and `book`
+- **UI (Phase 3 roadmap):**
+  - **Bid/ask footprint ladder:** resting bid/ask from the live book plus session sold/bought at each row.
+  - **Zoomable chart:** delivered in Phase 2.
+  - **Heatmap:** resting-liquidity overlay, toggleable, refreshed live every 2 s.
+  - **CVD:** session-anchored pane that breaks at session resets.
+  - **Time & sales:** REST seed plus live prints de-duplicated against it, with a large-print threshold.
+  - **Market depth:** cumulative depth chart.
+
+**Verified:**
+- 37 backend unit tests.
+- 13 integration tests against real stored data: the heatmap matches a recomputation from raw snapshots exactly at $0.10, $1 and $5; session CVD matches the raw delta from session start for every bar.
+- 16 frontend data tests, the TypeScript check and the production build (99.9 kB first-load JS).
+- Live: 1,424 trades and 2,545 books received and inserted, with 0 failures, 0 drops and 0 disconnects.
+- Chrome with the heatmap on: rendering keeps up with the 60 fps refresh (p95 42 ms per two frames), 59 MB heap, bounded canvas, no console errors.
+
+**Limits and open items:**
+- **Heatmap depth:** it only covers the published 25 levels (about ±$8) and only starts from when book ingestion began. Earlier candles have no heatmap.
+- **Book storage:** about 340 B per snapshot compressed, roughly 150 MB/day or 4.4 GB/month. There is no TTL; retention is a user decision.
+- **Heatmap payload:** heavy at fine settings. 1m × 200 bars at $0.10 is projected at about 3 MB gzipped once a full window of book data exists; measured today with 9 minutes of data it was 106 KB / 0.38 s.
+- **Component tests:** there are none yet for the new React components; only the pure data helpers are unit-tested.
+- **Long runs:** only short live runs (minutes) have been observed.
+
+**UX review round (2026-11-06), done from a user's point of view in Chrome:**
+- **Heatmap made readable:**
+  - Separate scales for bids (blue) and asks (orange).
+  - Intensity is relative to a percentile of visible cells, with a Brightness slider (99.5th–80th), so one huge order no longer washes out the rest.
+  - Cell shading is off in heatmap mode, and numbers get a dark outline.
+  - A live-book strip next to the candles updates about 5 times a second.
+- **Liquidity walls:** rows at least 3× the average resting row are outlined in the ladder and the live book. The earlier median rule flagged half the book, because most levels hold 0.001 BTC.
+- **Feed outages:** `GET /api/v1/feed/gaps` detects silences of 10 s or more in the ~5/s book stream. The chart shades them and joins brief reconnects into one labelled block, e.g. "FEED OFFLINE · 8h 37m in 41 outages".
+- **Large aggressive orders:** `GET /api/v1/trades/large` returns fills grouped by timestamp and side, with VWAP, range and fill count. They are drawn as bubbles with a "Big trades ≥ N BTC" control, and the tape gets a "Group fills" mode.
+- **Live price:** the price line follows the trade stream instead of the 2 s-polled candle close.
+- **Saved settings:** interval, row size, history, view, heatmap, brightness and big-trade size persist in localStorage.
+- **Performance:**
+  - A 10 s order-book rollup (`sql/003_orderbook_rollup.sql`) uses materialized views, plus a one-time backfill at startup before ingestion starts.
+  - Heatmap averages are computed in ClickHouse with `roundBankers`, which matches Python's half-even rounding.
+  - The footprint builds each price level once.
+  - The full refresh runs every 60 s; the live poll every 2 s.
+  - Through Docker: heatmap 15m × 100 went from 2.5 s to 0.36 s, and the footprint 15m × 100 to about 1.1–1.4 s.
+  - The UI shows the footprint before the heatmap arrives.
+- **Tests:** 43 backend unit tests and 18 integration tests against real data, covering: rollup = raw scan; heatmap = raw recomputation; large orders = raw grouping; gaps = raw stream silences; session CVD. 22 frontend data tests.
+
+**Incidents found during the review:**
+- **Duplicate ingestion, 2026-11-06 03:45:08–04:59:05 UTC:** the Docker backend (built from this repo) and a manually started local uvicorn both ingested into the same ClickHouse. 5,918 trades (11,836 rows) and the book snapshots in that window are stored twice.
+  - Volume, delta, CVD and profiles for that window are doubled.
+  - Heatmap averages are unaffected, because quantities and snapshot counts both doubled.
+  - It was stopped by shutting down the local backend; the Docker stack is now the only ingester.
+  - **Cleaned up with user approval (2026-11-06):** 674 trade pairs and 1,346 book pairs had identical `received_at`, so "delete the later copy" would have removed both copies. Instead, the window (03:40–05:10 UTC) was replaced by a verified de-duplicated copy that keeps the first-received row of each identical group: trades went from 13,288 to 7,370 rows, books from 49,523 to 27,173. The 10 s rollups for the window were rebuilt from the corrected raw data.
+  - **Result:** 0 duplicates remain in either table, rollup snapshots equal raw snapshots, and all integration tests pass.
+  - **Undo:** the original rows are kept in `orderflow.trades_backup_dup_20261106` and `orderflow.orderbook_snapshots_backup_dup_20261106`.
+- **Mac sleep:** the host machine slept from about 19:00 to 03:00 UTC, so the feed was mostly offline (8h 37m in 41 outages). Continuous data needs an always-on host or sleep disabled.
+
+**Deployment:** everything runs from Docker compose project `order-flow-intelligence1`, built from this repo: frontend :3000, backend :8000, ClickHouse :8123, Redis. Rebuild a service with `docker compose -p order-flow-intelligence1 up -d --build --no-deps <service>`. Run only one ingesting backend per ClickHouse.
+
+- **Phase 4 and 5:** not started.
 
 ## 7. Phase 2 implementation requirements
 

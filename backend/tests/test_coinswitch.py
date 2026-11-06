@@ -89,3 +89,66 @@ def test_stop_after_cancelled_run_does_not_raise() -> None:
         await feed.stop()
 
     asyncio.run(run())
+
+
+class BookStorage:
+    def __init__(self) -> None:
+        self.books = []
+
+    async def save_book(self, book) -> None:
+        self.books.append(book)
+
+
+def book(timestamp=1_793_902_961_032, bids=None, asks=None, symbol="BTCUSDT"):
+    return {
+        "timestamp": timestamp,
+        "bids": bids if bids is not None else [["76090.10", "0.596"], ["76089.60", "0.686"]],
+        "asks": asks if asks is not None else [["76090.20", "4.912"], ["76090.80", "3.844"]],
+        "s": symbol,
+    }
+
+
+def test_order_book_snapshot_is_parsed_exactly_in_both_payload_shapes() -> None:
+    async def run() -> None:
+        storage = BookStorage()
+        feed = CoinSwitchFeed(storage)
+        await feed.handle_book({"success": "true", "message": "Subscribed to FETCH_ORDER_BOOK_CS_PRO_EXCHANGE_2_BTCUSDT"})
+        await feed.handle_book(book())
+        await feed.handle_book({"data": {**book(timestamp=1_793_902_961_232), "symbol": "BTCUSDT"}})
+        assert len(storage.books) == 2
+        first = storage.books[0]
+        assert first.bids[0] == (Decimal("76090.10"), Decimal("0.596"))
+        assert first.asks[1] == (Decimal("76090.80"), Decimal("3.844"))
+        assert first.event_time.year == 2026
+        assert feed.status()["orderbook"]["received"] == 2
+        assert feed.status()["orderbook"]["accepted"] == 2
+
+    asyncio.run(run())
+
+
+def test_invalid_order_books_are_rejected_and_counted() -> None:
+    async def run() -> None:
+        storage = BookStorage()
+        feed = CoinSwitchFeed(storage)
+        await feed.handle_book(book(bids=[["76091", "1"]], asks=[["76090", "1"]]))  # crossed
+        await feed.handle_book(book(bids=[["76080", "1"], ["76085", "1"]]))  # bids ascending
+        await feed.handle_book(book(asks=[["76095", "1"], ["76094", "1"]]))  # asks descending
+        await feed.handle_book(book(bids=[["76080", "0"]]))  # zero quantity
+        await feed.handle_book(book(symbol="ETHUSDT"))
+        await feed.handle_book({"timestamp": "x", "bids": [], "asks": []})
+        assert storage.books == []
+        assert feed.status()["orderbook"]["rejected"] == 6
+
+    asyncio.run(run())
+
+
+def test_older_order_book_snapshot_does_not_replace_a_newer_one() -> None:
+    async def run() -> None:
+        storage = BookStorage()
+        feed = CoinSwitchFeed(storage)
+        await feed.handle_book(book(timestamp=2_000))
+        await feed.handle_book(book(timestamp=1_000))
+        assert len(storage.books) == 1
+        assert feed.status()["orderbook"]["out_of_order"] == 1
+
+    asyncio.run(run())
