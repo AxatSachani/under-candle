@@ -268,7 +268,51 @@ Phase 2 is committed: `5ffae68`, plus `040345a` for row sizes as tick multiples.
 
 **Deployment:** everything runs from Docker compose project `order-flow-intelligence1`, built from this repo: frontend :3000, backend :8000, ClickHouse :8123, Redis. Rebuild a service with `docker compose -p order-flow-intelligence1 up -d --build --no-deps <service>`. Run only one ingesting backend per ClickHouse.
 
-- **Phase 4 and 5:** not started.
+### 6.4 Phase 4 — Order Flow Intelligence (branch `codex/phase-4-intelligence`, 2026-11-06)
+
+Phase 3 is committed as `43885ec`. Phase 4 signals are **descriptive analytics, not forecasts or trade advice**. Measuring how often they are followed by a move is Phase 5 (backtesting and statistics) and has not been done.
+
+**Rules** (`backend/app/signals.py`; defaults in `SignalParameters`):
+- **Eligibility:** a candle is analysed only if it has ≥ 3 price rows, ≥ 5 traded candles in its 20-candle lookback, and volume ≥ 50% of that lookback's median.
+- **Absorption:** in the 25% of the range at an extreme, the busiest aggressive row is ≥ 2.5× the candle's mean row volume, with ≥ 60% of the row on the aggressive side. The candle closes ≥ 40% of its range away from that extreme, and the extreme is a new 10-candle low (bullish) or high (bearish).
+- **Exhaustion:** at a new 10-candle extreme, the extreme row's aggressive volume is ≤ 10% of the candle's busiest row, and it declines across the last 3 rows into the extreme.
+- **Trapped traders:** a stacked-imbalance zone (3+ rows) sits in the outer half of a candle's range, and within the next 3 candles price closes through it. Reported on the first such close, with the origin candle.
+- **Liquidity sweep:** the candle runs beyond the 20-candle high or low, then closes back inside.
+- **Delta divergence:** a new 20-candle high with delta ≤ −10% of the candle's volume (low: ≥ +10%). Also flags whether session CVD diverges against the prior extreme (same session only).
+- **Cooldown:** the same kind and direction is not repeated within 3 candles.
+- **Multi-timeframe:** 1m→5m, 3m→15m, 5m→15m, 15m→1h, 30m→1h. The flow is classed as "with" or "against" the signal, using the last *completed* higher bar and the current higher bar *before* the signal candle. The signal candle is excluded: an earlier version included it, which let divergences confirm themselves.
+- **Book evidence:** for absorption and sweeps, the resting quantity at the level from the 10 s rollups, and whether it was a wall (≥ 3× the mean row), where book data exists.
+
+**Properties, all tested:**
+- No look-ahead: a property test on 120 random candles shows detection on any prefix equals the full run.
+- Signals on closed candles are identical whatever window is requested; this is checked on real data with 20 vs 60 candles.
+- Evidence equals the footprint rows, delta and high/low exactly, on real data.
+- Signals on the candle still forming are marked `provisional` and can change or disappear.
+
+**Calibration on real data:** the first thresholds gave 55 signals per 100 candles, i.e. noise. Requiring a new extreme for absorption and exhaustion, the 10% delta rule and the cooldown brought this to 24–33 per window (5m × 100, 1m × 200, 15m × 100).
+
+**API and UI:**
+- `GET /api/v1/signals` returns rules, evidence, book context, multi-timeframe context and parameters. It takes 0.5–1.6 s per 100 candles and 0.13 s for the live poll.
+- Chart badges A/E/T/S/D (bullish below the level, bearish above; white ring = with the higher-timeframe flow; dashed = provisional), plus zone bands and an evidence tooltip.
+- A Signals sidebar tab with type filters and click-to-centre. Settings are remembered.
+- **Signal UX redesign** (the user found the first 16 px in-cell badges hard to see):
+  - **Markers:** arrow pills sit outside the candle, bullish below the low and bearish above the high, so they never cover footprint numbers. They are solid green or red with a dark halo, show the full name when there is room, and stack when several share a candle.
+  - **Location:** the exact row or zone is outlined inside the candle.
+  - **Level lines:** dashed lines for absorption, sweep and trap levels (the newest 12) run right until price trades back through the level. Untested levels are tagged at the plot edge.
+  - **Signals row:** a summary-table row of coloured letters per candle, visible whatever the price scroll, with a hover list.
+  - **Off-screen chips:** "◀ n signals ▶" at the plot edges jump to the nearest hidden signal.
+  - **Selection:** clicking a marker or a list row selects it, dims the others and scrolls the list.
+  - **Legend:** shortened so it fits on one line; the full meanings are in tooltips.
+
+**Tests:** 56 backend unit tests (14 for signals), 20 integration tests against real data, 23 frontend data tests. The TypeScript check and the production build in the Docker image pass.
+
+**Limits:**
+- Thresholds are fixed defaults and cannot be changed from the UI.
+- Signals depend on the selected row size and interval.
+- 1h has no higher timeframe.
+- Book evidence only exists from 2026-11-05 18:29 UTC.
+
+- **Phase 5:** not started.
 
 ## 7. Phase 2 implementation requirements
 

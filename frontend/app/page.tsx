@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DepthChart } from "./components/depth-chart";
 import { DepthLadder } from "./components/depth-ladder";
 import { FootprintCanvas } from "./components/footprint-canvas";
@@ -13,19 +13,34 @@ import {
   isFootprintResponse,
   isHeatmapResponse,
   isMarketStatus,
+  isSignalList,
   isTapeTrade,
   mergeBars,
   mergeHeatmap,
   mergeLargeOrders,
+  mergeSignals,
   mergeTape,
   rowSizeLabel,
+  signalKey,
 } from "./components/footprint-data";
-import type { BookSnapshot, FeedGap, FootprintResponse, FootprintView, HeatmapResponse, LargeOrder, TapeTrade } from "./components/footprint-types";
+import type {
+  BookSnapshot,
+  FeedGap,
+  FootprintResponse,
+  FootprintView,
+  HeatmapResponse,
+  LargeOrder,
+  OrderFlowSignal,
+  SignalKind,
+  TapeTrade,
+} from "./components/footprint-types";
+import { SignalList } from "./components/signal-list";
 import { TimeAndSales } from "./components/time-and-sales";
 
 // Book snapshots arrive ~5/s; the footprint must not re-render for them.
 const Footprint = memo(FootprintCanvas);
 const EMPTY_ORDERS: LargeOrder[] = [];
+const EMPTY_SIGNALS: OrderFlowSignal[] = [];
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const INTERVALS = ["1m", "3m", "5m", "15m", "30m", "1h"] as const;
@@ -39,6 +54,7 @@ const LIVE_CANDLES = 2;
 const TAPE_LIMIT = 300;
 const SETTINGS_KEY = "orderflow.terminal.settings.v1";
 const BIG_TRADE_OPTIONS = ["off", "0.5", "1", "2", "5"] as const;
+const SIGNAL_KINDS: SignalKind[] = ["absorption", "exhaustion", "trapped_traders", "liquidity_sweep", "delta_divergence"];
 
 type Settings = {
   interval: (typeof INTERVALS)[number];
@@ -48,9 +64,11 @@ type Settings = {
   showHeatmap: boolean;
   brightness: number;
   bigTrades: (typeof BIG_TRADE_OPTIONS)[number];
+  showSignals: boolean;
+  signalKinds: SignalKind[];
 };
 
-const DEFAULT_SETTINGS: Settings = { interval: "5m", aggregation: "1", history: "100", view: "cluster", showHeatmap: true, brightness: 25, bigTrades: "1" };
+const DEFAULT_SETTINGS: Settings = { interval: "5m", aggregation: "1", history: "100", view: "cluster", showHeatmap: true, brightness: 25, bigTrades: "1", showSignals: true, signalKinds: SIGNAL_KINDS };
 
 // Per-viewer convenience only; storage can be unavailable (private mode), so failures are ignored.
 function loadSettings(): Settings {
@@ -65,6 +83,10 @@ function loadSettings(): Settings {
       showHeatmap: typeof stored.showHeatmap === "boolean" ? stored.showHeatmap : DEFAULT_SETTINGS.showHeatmap,
       brightness: typeof stored.brightness === "number" ? Math.min(100, Math.max(0, stored.brightness)) : DEFAULT_SETTINGS.brightness,
       bigTrades: BIG_TRADE_OPTIONS.includes(stored.bigTrades as Settings["bigTrades"]) ? (stored.bigTrades as Settings["bigTrades"]) : DEFAULT_SETTINGS.bigTrades,
+      showSignals: typeof stored.showSignals === "boolean" ? stored.showSignals : DEFAULT_SETTINGS.showSignals,
+      signalKinds: Array.isArray(stored.signalKinds)
+        ? SIGNAL_KINDS.filter((kind) => (stored.signalKinds as unknown[]).includes(kind))
+        : DEFAULT_SETTINGS.signalKinds,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -112,6 +134,12 @@ export default function Home() {
   const [bigTrades, setBigTrades] = useState<Settings["bigTrades"]>(DEFAULT_SETTINGS.bigTrades);
   const [largeOrders, setLargeOrders] = useState<LargeOrder[]>([]);
   const [gaps, setGaps] = useState<FeedGap[]>([]);
+  const [signals, setSignals] = useState<OrderFlowSignal[]>([]);
+  const [showSignals, setShowSignals] = useState(true);
+  const [signalKinds, setSignalKinds] = useState<SignalKind[]>(SIGNAL_KINDS);
+  const [focus, setFocus] = useState<{ time: number; price: number; nonce: number } | null>(null);
+  const [sideTab, setSideTab] = useState<"tape" | "signals">("tape");
+  const [selectedSignal, setSelectedSignal] = useState<string | null>(null);
   // Live trades that arrive before the REST tape seed are held, then de-duplicated against it.
   const tapeSeeded = useRef(false);
   const pendingTape = useRef<TapeTrade[]>([]);
@@ -129,18 +157,20 @@ export default function Home() {
     setShowHeatmap(saved.showHeatmap);
     setBrightness(saved.brightness);
     setBigTrades(saved.bigTrades);
+    setShowSignals(saved.showSignals);
+    setSignalKinds(saved.signalKinds);
     setSettingsLoaded(true);
   }, []);
 
   useEffect(() => {
     if (!settingsLoaded) return;
     try {
-      const settings: Settings = { interval, aggregation, history, view, showHeatmap, brightness, bigTrades };
+      const settings: Settings = { interval, aggregation, history, view, showHeatmap, brightness, bigTrades, showSignals, signalKinds };
       window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch {
       // Storage unavailable: settings simply are not remembered.
     }
-  }, [settingsLoaded, interval, aggregation, history, view, showHeatmap, brightness, bigTrades]);
+  }, [settingsLoaded, interval, aggregation, history, view, showHeatmap, brightness, bigTrades, showSignals, signalKinds]);
 
   useEffect(() => {
     if (!settingsLoaded) return undefined;
@@ -153,6 +183,7 @@ export default function Home() {
     setHeatmap(null);
     setLargeOrders([]);
     setGaps([]);
+    setSignals([]);
 
     const range = rangeEnd ? historicalRange(rangeEnd, INTERVAL_SECONDS[interval], limit) : null;
 
@@ -210,6 +241,20 @@ export default function Home() {
             .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
             .then((body: { orders?: LargeOrder[] }) => {
               if (active && Array.isArray(body.orders)) setLargeOrders((current) => (includeGaps ? body.orders ?? [] : mergeLargeOrders(current, body.orders ?? [])));
+            }),
+        );
+      }
+      {
+        const parameters = windowParameters(candles);
+        parameters.set("aggregation", aggregation);
+        requests.push(
+          fetch(`${API}/api/v1/signals?${parameters.toString()}`, { cache: "no-store" })
+            .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
+            .then((body: { signals?: unknown; range?: { start?: string } }) => {
+              if (!active || !isSignalList(body.signals)) return;
+              const incoming = body.signals;
+              const windowStart = body.range?.start ?? "";
+              setSignals((current) => (includeGaps || !windowStart ? [...incoming].reverse() : mergeSignals(current, incoming, windowStart)));
             }),
         );
       }
@@ -417,6 +462,21 @@ export default function Home() {
     [heatmap, showHeatmap, step, interval],
   );
   const sessionRows = useMemo(() => indexProfile(profile, step), [profile, step]);
+  const visibleSignals = useMemo(() => signals.filter((signal) => signalKinds.includes(signal.kind)), [signals, signalKinds]);
+  const toggleKind = useCallback(
+    (kind: SignalKind) => setSignalKinds((current) => (current.includes(kind) ? current.filter((item) => item !== kind) : [...current, kind])),
+    [],
+  );
+  const focusSignal = useCallback((signal: OrderFlowSignal) => {
+    setShowSignals(true);
+    setSelectedSignal(signalKey(signal));
+    setFocus({ time: Date.parse(signal.time), price: Number(signal.price), nonce: Date.now() });
+  }, []);
+  // Clicking a marker selects it and shows it in the list; clicking empty chart clears.
+  const selectFromChart = useCallback((signal: OrderFlowSignal | null) => {
+    setSelectedSignal(signal ? signalKey(signal) : null);
+    if (signal) setSideTab("signals");
+  }, []);
   const lastPrice = trade ? Number(trade.price) : stats.latest?.close ? Number(stats.latest.close) : null;
   const latestDelta = numberOrZero(stats.latest?.delta);
 
@@ -481,6 +541,9 @@ export default function Home() {
               {BIG_TRADE_OPTIONS.map((value) => <option key={value} value={value}>{value === "off" ? "Off" : `≥ ${value} BTC`}</option>)}
             </select>
           </label>
+          <button type="button" className={`toggle${showSignals ? " active" : ""}`} aria-pressed={showSignals} onClick={() => setShowSignals((value) => !value)} title="Absorption, exhaustion, trapped traders, liquidity sweeps, delta divergence">
+            Signals {showSignals ? `(${visibleSignals.length})` : "off"}
+          </button>
           <div className={`heat-control${showHeatmap ? " on" : ""}`}>
             <button type="button" className={`toggle${showHeatmap ? " active" : ""}`} aria-pressed={showHeatmap} onClick={() => setShowHeatmap((value) => !value)}>
               Heatmap {showHeatmap ? "on" : "off"}
@@ -528,19 +591,25 @@ export default function Home() {
             <>
               <span><i className="swatch bid" />Sell volume</span>
               <span><i className="swatch ask" />Buy volume</span>
-              <span>Number = level delta · ■ diagonal imbalance · shaded = candle value area (70%)</span>
+              <span title="Number = delta at the level · ■ = diagonal imbalance · shaded = the candle's 70% value area">Delta · ■ imbalance · value area</span>
             </>
           )}
           <span><i className="swatch stack" />Stacked imbalance (3+)</span>
           <span><i className="swatch poc" />POC</span>
           {bigTrades !== "off" && <span title="Fills with the same timestamp and side, summed; bubble at the VWAP"><i className="swatch bubble" />Big order ≥ {bigTrades} BTC</span>}
+          {showSignals && (
+            <span className="signal-key" title="Markers sit below the candle (bullish) or above it (bearish). White outline = with the higher-timeframe flow; dashed = candle still forming. Dashed lines = untested signal levels.">
+              <i className="pill bullish">▲ bullish</i><i className="pill bearish">▼ bearish</i>
+              A·E·T·S·D
+            </span>
+          )}
           {gaps.length > 0 && <span title="No order book snapshot for ≥ 10 s: the feed or this machine was offline"><i className="swatch gap" />Feed offline ({gaps.length})</span>}
           {showHeatmap && (
             <span title="Average resting order book quantity per time slice and price row (top 25 levels per side)">
               <i className="swatch heat-bid" /><i className="swatch heat-ask" />Resting bids / asks{heatmapError ? ` (unavailable: ${heatmapError})` : heatmap && !heatmap.cells.length ? " (no book data in range)" : ""}
             </span>
           )}
-          <span className="units">Quantities in BTC · {rowSizeLabel(aggregation)} price rows{priceTick ? ` (tick ${rowSizeLabel(priceTick)})` : ""} · times local</span>
+          <span className="units" title="Quantities in BTC · times in your local time zone">BTC · {rowSizeLabel(aggregation)} rows{priceTick ? ` (tick ${rowSizeLabel(priceTick)})` : ""}</span>
         </div>
         {data === null && !apiError ? <div className="loading">Loading footprint…</div> : null}
         <Footprint
@@ -555,12 +624,26 @@ export default function Home() {
           largeOrders={bigTrades === "off" ? EMPTY_ORDERS : largeOrders}
           gaps={gaps}
           intervalSeconds={INTERVAL_SECONDS[interval]}
+          signals={showSignals ? visibleSignals : EMPTY_SIGNALS}
+          focus={focus}
+          selectedKey={selectedSignal}
+          onSelectSignal={selectFromChart}
         />
       </section>
       <aside className="sidebar">
         <DepthLadder book={book} step={step} session={sessionRows} lastPrice={lastPrice} />
         <DepthChart book={book} />
-        <TimeAndSales trades={tape} live={streamStatus === "live"} />
+        <div className="segmented side-tabs" role="tablist" aria-label="Sidebar">
+          <button role="tab" type="button" aria-selected={sideTab === "tape"} className={sideTab === "tape" ? "active" : ""} onClick={() => setSideTab("tape")}>Time &amp; sales</button>
+          <button role="tab" type="button" aria-selected={sideTab === "signals"} className={sideTab === "signals" ? "active" : ""} onClick={() => setSideTab("signals")}>Signals ({visibleSignals.length})</button>
+        </div>
+        {sideTab === "tape" ? (
+          <TimeAndSales trades={tape} live={streamStatus === "live"} />
+        ) : (
+          <section className="side-panel signals" aria-label="Order flow signals">
+            <SignalList signals={signals} kinds={signalKinds} onToggleKind={toggleKind} onFocus={focusSignal} selectedKey={selectedSignal} />
+          </section>
+        )}
       </aside>
       </div>
       <footer>Analytics only · No order execution · Built from executed CoinSwitch trades; the feed has no trade IDs, so gaps during reconnects are possible.</footer>

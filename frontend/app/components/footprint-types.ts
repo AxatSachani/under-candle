@@ -91,3 +91,27 @@ export type LargeOrder = {
 };
 
 export type FeedGap = { start: string; end: string; seconds: number };
+
+export type SignalKind = "absorption" | "exhaustion" | "trapped_traders" | "liquidity_sweep" | "delta_divergence";
+
+/** A Phase 4 order-flow signal (descriptive; see backend/app/signals.py for the rules). */
+export type OrderFlowSignal = {
+  kind: SignalKind;
+  direction: "bullish" | "bearish";
+  time: string;
+  origin_time: string | null;
+  price: string;
+  zone_low: string | null;
+  zone_high: string | null;
+  provisional: boolean;
+  summary: string;
+  evidence: Record<string, unknown>;
+  book: { available: boolean; side?: string; resting_at_level?: string; mean_resting_row?: string; wall?: boolean } | null;
+  mtf: {
+    higher_seconds: number;
+    previous_delta: string | null;
+    delta_before_signal: string;
+    flow_agreement: "with" | "against" | "neutral" | "unknown";
+    current_agreement: "with" | "against" | "neutral" | "unknown";
+  } | null;
+};

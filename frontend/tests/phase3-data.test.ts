@@ -6,6 +6,8 @@ import {
   groupTape,
   mergeGapsForDisplay,
   mergeLargeOrders,
+  isSignalList,
+  mergeSignals,
   percentile,
   rowIndexOfRawPrice,
   wallThreshold,
@@ -158,4 +160,16 @@ test("mergeGapsForDisplay bridges brief reconnects but keeps separate outages ap
   assert.equal(merged[0].end, Date.parse("2026-11-05T19:27:34Z"));
   assert.equal(merged[0].offlineSeconds, 903 + 903);
   assert.equal(merged[1].outages, 1);
+});
+
+test("mergeSignals replaces the live window (provisional signals can vanish) and keeps history", () => {
+  const signal = (time: string, kind: "absorption" | "exhaustion", provisional = false) => ({
+    kind, direction: "bullish" as const, time, origin_time: null, price: "1", zone_low: null, zone_high: null,
+    provisional, summary: "", evidence: {}, book: null, mtf: null,
+  });
+  const history = [signal("2026-11-05T18:10:00Z", "absorption", true), signal("2026-11-05T18:00:00Z", "exhaustion")];
+  const merged = mergeSignals(history, [signal("2026-11-05T18:15:00Z", "absorption", true)], "2026-11-05T18:10:00Z");
+  assert.deepEqual(merged.map((item) => item.time), ["2026-11-05T18:15:00Z", "2026-11-05T18:00:00Z"]);
+  assert.equal(isSignalList(merged), true);
+  assert.equal(isSignalList([{ kind: "absorption", time: "x", direction: "sideways" }]), false);
 });

@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSock
 from redis.asyncio import Redis
 
 from .config import settings
+from .signals import HIGHER_TIMEFRAME, Signal, SignalBar, SignalParameters, detect_signals
 from .footprint import (
     DEFAULT_DISPLAY_AGGREGATION,
     DEFAULT_IMBALANCE_RATIO,
@@ -21,6 +22,7 @@ from .footprint import (
     aggregation_to_units,
     build_bar,
     build_profile,
+    price_to_units,
     session_start_for,
     supported_aggregations,
     units_to_price,
@@ -594,6 +596,83 @@ async def feed_status(request: Request) -> dict[str, object]:
     }
 
 
+async def build_footprint_bars(
+    *,
+    symbol: str,
+    seconds: int,
+    first_epoch: int,
+    end_epoch: int,
+    aggregation_units: int,
+    imbalance_ratio: Decimal,
+    stacked_minimum: int,
+    value_area_percent: Decimal,
+    session_timezone: str,
+    session_start_hour: int,
+) -> tuple[
+    list[FootprintBar],
+    dict[datetime, tuple[Decimal, Decimal, Decimal, Decimal, int]],
+    list[Decimal],
+    list[datetime],
+]:
+    """Bars for [first_epoch, end_epoch) with OHLC stats and session-anchored CVD per bar."""
+    query_start = datetime.fromtimestamp(first_epoch, timezone.utc)
+    query_end = datetime.fromtimestamp(end_epoch, timezone.utc)
+    rows, bar_stats = await asyncio.gather(
+        asyncio.to_thread(
+            query_aggregated_rows,
+            symbol=symbol,
+            seconds=seconds,
+            start=query_start,
+            end=query_end,
+            aggregation_units=aggregation_units,
+        ),
+        asyncio.to_thread(
+            query_bar_stats,
+            symbol=symbol,
+            seconds=seconds,
+            start=query_start,
+            end=query_end,
+        ),
+    )
+
+    grouped: dict[datetime, list[PriceLevel]] = {}
+    for bucket, price_units, bid, ask in rows:
+        grouped.setdefault(bucket, []).append(PriceLevel(price_units, bid, ask))
+
+    bars: list[FootprintBar] = []
+    for epoch in range(first_epoch, end_epoch, seconds):
+        bucket = datetime.fromtimestamp(epoch, timezone.utc)
+        bars.append(
+            build_bar(
+                bucket,
+                grouped.get(bucket, ()),
+                price_step_units=aggregation_units,
+                imbalance_ratio=imbalance_ratio,
+                stacked_minimum=stacked_minimum,
+                value_area_percent=value_area_percent,
+            )
+        )
+
+    # Cumulative volume delta anchored at each session start: the delta traded between the
+    # session start and the first loaded bar of that session, plus each bar's delta.
+    bar_sessions = [session_start_for(bar.start, session_timezone, session_start_hour) for bar in bars]
+    first_bar_of_session: dict[datetime, datetime] = {}
+    for bar, session_start in zip(bars, bar_sessions):
+        first_bar_of_session.setdefault(session_start, bar.start)
+    opening_deltas = await asyncio.gather(
+        *(
+            asyncio.to_thread(query_delta, symbol=symbol, start=session_start, end=first_start)
+            for session_start, first_start in first_bar_of_session.items()
+        )
+    )
+    running = dict(zip(first_bar_of_session, opening_deltas))
+    session_cvds: list[Decimal] = []
+    for bar, session_start in zip(bars, bar_sessions):
+        running[session_start] += bar.delta
+        session_cvds.append(running[session_start])
+    return bars, bar_stats, session_cvds, bar_sessions
+
+
 @router.get("/api/v1/footprint")
 async def footprint(
     symbol: str = Query(default=settings.symbol, pattern="^[A-Z0-9]+$"),
@@ -631,41 +710,18 @@ async def footprint(
     query_start = datetime.fromtimestamp(first_epoch, timezone.utc)
     query_end = datetime.fromtimestamp(end_epoch, timezone.utc)
     aggregation_units = aggregation_to_units(selected_aggregation)
-    rows, bar_stats = await asyncio.gather(
-        asyncio.to_thread(
-            query_aggregated_rows,
-            symbol=symbol,
-            seconds=seconds,
-            start=query_start,
-            end=query_end,
-            aggregation_units=aggregation_units,
-        ),
-        asyncio.to_thread(
-            query_bar_stats,
-            symbol=symbol,
-            seconds=seconds,
-            start=query_start,
-            end=query_end,
-        ),
+    bars, bar_stats, session_cvds, bar_sessions = await build_footprint_bars(
+        symbol=symbol,
+        seconds=seconds,
+        first_epoch=first_epoch,
+        end_epoch=end_epoch,
+        aggregation_units=aggregation_units,
+        imbalance_ratio=selected_ratio,
+        stacked_minimum=stacked_minimum,
+        value_area_percent=selected_value_area,
+        session_timezone=session_timezone,
+        session_start_hour=session_start_hour,
     )
-
-    grouped: dict[datetime, list[PriceLevel]] = {}
-    for bucket, price_units, bid, ask in rows:
-        grouped.setdefault(bucket, []).append(PriceLevel(price_units, bid, ask))
-
-    bars: list[FootprintBar] = []
-    for epoch in range(first_epoch, end_epoch, seconds):
-        bucket = datetime.fromtimestamp(epoch, timezone.utc)
-        bars.append(
-            build_bar(
-                bucket,
-                grouped.get(bucket, ()),
-                price_step_units=aggregation_units,
-                imbalance_ratio=selected_ratio,
-                stacked_minimum=stacked_minimum,
-                value_area_percent=selected_value_area,
-            )
-        )
     # Session profiles cover each whole session touched by the bars (from session start,
     # even if earlier than the first loaded bar), up to the requested range end.
     session_ranges: list[tuple[datetime, datetime, datetime]] = []
@@ -702,24 +758,6 @@ async def footprint(
         )
         for (session_start, session_end, covered_end), levels in zip(session_ranges, profile_rows)
     ]
-    # Cumulative volume delta anchored at each session start: the delta traded between the
-    # session start and the first loaded bar of that session, plus each bar's delta.
-    bar_sessions = [session_start_for(bar.start, session_timezone, session_start_hour) for bar in bars]
-    first_bar_of_session: dict[datetime, datetime] = {}
-    for bar, session_start in zip(bars, bar_sessions):
-        first_bar_of_session.setdefault(session_start, bar.start)
-    opening_deltas = await asyncio.gather(
-        *(
-            asyncio.to_thread(query_delta, symbol=symbol, start=session_start, end=first_start)
-            for session_start, first_start in first_bar_of_session.items()
-        )
-    )
-    running = dict(zip(first_bar_of_session, opening_deltas))
-    session_cvds: list[Decimal] = []
-    for bar, session_start in zip(bars, bar_sessions):
-        running[session_start] += bar.delta
-        session_cvds.append(running[session_start])
-
     return {
         "symbol": symbol,
         "interval": interval,
@@ -755,6 +793,157 @@ async def footprint(
                 "val": units_string(profile.val_units),
             }
             for profile, covered_end in sessions
+        ],
+    }
+
+
+def _jsonable(value: object) -> object:
+    if isinstance(value, Decimal):
+        return decimal_string(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    return value
+
+
+def _book_evidence(
+    signal: Signal,
+    resting: dict[tuple[datetime, int], tuple[Decimal, Decimal]],
+    snapshots: dict[datetime, int],
+    aggregation_units: int,
+    seconds: int,
+) -> dict[str, object] | None:
+    """Resting liquidity behind absorption and sweep signals, when the order book was recorded.
+
+    Absorption: mean resting quantity on the absorbing side at the signal row during the bar.
+    Sweep: mean resting quantity at the swept level during the bar before the sweep (the
+    liquidity that was sitting there). `wall` uses the UI's rule: >= 3x the mean resting row.
+    """
+    if signal.kind == "absorption":
+        when, side = signal.time, ("bid" if signal.direction == "bullish" else "ask")
+    elif signal.kind == "liquidity_sweep":
+        when, side = signal.time - timedelta(seconds=seconds), ("ask" if signal.direction == "bearish" else "bid")
+    else:
+        return None
+    if not snapshots.get(when):
+        return {"available": False}
+    row = signal.price_units // aggregation_units * aggregation_units
+    values = [
+        quantities[0 if side == "bid" else 1]
+        for (slice_start, _), quantities in resting.items()
+        if slice_start == when and quantities[0 if side == "bid" else 1] > 0
+    ]
+    at_level = resting.get((when, row), (Decimal(0), Decimal(0)))[0 if side == "bid" else 1]
+    mean_row = sum(values, Decimal(0)) / len(values) if values else Decimal(0)
+    return {
+        "available": True,
+        "side": side,
+        "resting_at_level": at_level,
+        "mean_resting_row": mean_row.quantize(Decimal("0.00000001")),
+        "wall": bool(values) and at_level >= mean_row * 3,
+    }
+
+
+@router.get("/api/v1/signals")
+async def signals(
+    symbol: str = Query(default=settings.symbol, pattern="^[A-Z0-9]+$"),
+    interval: str = Query(default=settings.default_interval),
+    candles: int = Query(default=24, ge=1, le=200),
+    aggregation: str = Query(default=str(DEFAULT_DISPLAY_AGGREGATION)),
+    start: datetime | None = Query(default=None),
+    end: datetime | None = Query(default=None),
+    session_timezone: str = Query(default="UTC"),
+    session_start_hour: int = Query(default=0, ge=0, le=23),
+) -> dict[str, object]:
+    """Phase 4 order-flow signals for the footprint window (see app/signals.py for the rules).
+
+    Extra bars before the window are loaded so the first visible bars have full lookback.
+    Signals on the bar that is still forming are flagged provisional.
+    """
+    if interval not in INTERVALS:
+        raise HTTPException(status_code=422, detail=f"Unsupported interval: {interval}")
+    try:
+        ZoneInfo(session_timezone)
+    except ZoneInfoNotFoundError as exc:
+        raise HTTPException(status_code=422, detail="unknown session_timezone") from exc
+    selected_aggregation = parse_aggregation(aggregation)
+    aggregation_units = aggregation_to_units(selected_aggregation)
+    parameters = SignalParameters()
+    seconds = INTERVALS[interval]
+    first_epoch, end_epoch = resolve_range(interval_seconds=seconds, candles=candles, start=start, end=end)
+    warmup = (parameters.lookback_bars + parameters.trapped_confirm_bars) * seconds
+    bars, bar_stats, session_cvds, bar_sessions = await build_footprint_bars(
+        symbol=symbol,
+        seconds=seconds,
+        first_epoch=first_epoch - warmup,
+        end_epoch=end_epoch,
+        aggregation_units=aggregation_units,
+        imbalance_ratio=DEFAULT_IMBALANCE_RATIO,
+        stacked_minimum=DEFAULT_STACKED_MINIMUM,
+        value_area_percent=DEFAULT_VALUE_AREA_PERCENT,
+        session_timezone=session_timezone,
+        session_start_hour=session_start_hour,
+    )
+    now = datetime.now(timezone.utc)
+    signal_bars: list[SignalBar] = []
+    for bar, cvd, session_start in zip(bars, session_cvds, bar_sessions):
+        stats = bar_stats.get(bar.start)
+        open_, high, low, close = (price_to_units(value) for value in stats[:4]) if stats else (None, None, None, None)
+        signal_bars.append(
+            SignalBar(
+                start=bar.start, seconds=seconds, levels=bar.levels,
+                open_units=open_, high_units=high, low_units=low, close_units=close,
+                volume=bar.volume, delta=bar.delta, session_cvd=cvd, session_start=session_start,
+                closed=bar.start + timedelta(seconds=seconds) <= now,
+            )
+        )
+    window_start = datetime.fromtimestamp(first_epoch, timezone.utc)
+    found = [signal for signal in detect_signals(signal_bars, parameters) if signal.time >= window_start]
+
+    resting: dict[tuple[datetime, int], tuple[Decimal, Decimal]] = {}
+    snapshots: dict[datetime, int] = {}
+    if any(signal.kind in ("absorption", "liquidity_sweep") for signal in found):
+        snapshots, cells = await asyncio.to_thread(
+            query_heatmap,
+            symbol=symbol,
+            slice_seconds=seconds,
+            start=datetime.fromtimestamp(first_epoch - seconds, timezone.utc),
+            end=datetime.fromtimestamp(end_epoch, timezone.utc),
+            aggregation_units=aggregation_units,
+        )
+        resting = {(slice_start, units): (Decimal(bid), Decimal(ask)) for slice_start, units, bid, ask in cells}
+
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        "display_aggregation": decimal_string(selected_aggregation),
+        "range": {
+            "start": window_start.isoformat(),
+            "end": datetime.fromtimestamp(end_epoch, timezone.utc).isoformat(),
+            "end_exclusive": True,
+        },
+        "higher_interval_seconds": HIGHER_TIMEFRAME.get(seconds),
+        "parameters": _jsonable({key: getattr(parameters, key) for key in parameters.__dataclass_fields__}),
+        "disclaimer": "Descriptive order-flow analytics computed from executed trades and recorded order books; not trading advice and not a forecast.",
+        "signals": [
+            {
+                "kind": signal.kind,
+                "direction": signal.direction,
+                "time": signal.time.isoformat(),
+                "origin_time": signal.origin_time.isoformat() if signal.origin_time else None,
+                "price": units_string(signal.price_units),
+                "zone_low": units_string(signal.zone_low_units),
+                "zone_high": units_string(signal.zone_high_units),
+                "provisional": signal.provisional,
+                "summary": signal.summary,
+                "evidence": _jsonable(signal.evidence),
+                "book": _jsonable(_book_evidence(signal, resting, snapshots, aggregation_units, seconds)),
+                "mtf": _jsonable(signal.mtf),
+            }
+            for signal in found
         ],
     }
 

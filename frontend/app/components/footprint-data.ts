@@ -6,7 +6,9 @@ import type {
   FootprintRow,
   HeatmapResponse,
   LargeOrder,
+  OrderFlowSignal,
   SessionProfile,
+  SignalKind,
   TapeTrade,
 } from "./footprint-types";
 
@@ -396,3 +398,43 @@ export function mergeGapsForDisplay(gaps: FeedGap[], bridgeSeconds = 180): Displ
   }
   return merged;
 }
+
+export const SIGNAL_LABELS: Record<SignalKind, { letter: string; name: string }> = {
+  absorption: { letter: "A", name: "Absorption" },
+  exhaustion: { letter: "E", name: "Exhaustion" },
+  trapped_traders: { letter: "T", name: "Trapped traders" },
+  liquidity_sweep: { letter: "S", name: "Liquidity sweep" },
+  delta_divergence: { letter: "D", name: "Delta divergence" },
+};
+
+export function isSignalList(value: unknown): value is OrderFlowSignal[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        item &&
+        typeof item === "object" &&
+        typeof (item as OrderFlowSignal).kind === "string" &&
+        typeof (item as OrderFlowSignal).time === "string" &&
+        ((item as OrderFlowSignal).direction === "bullish" || (item as OrderFlowSignal).direction === "bearish"),
+    )
+  );
+}
+
+/**
+ * Live merge: signals in the freshly fetched window (from `windowStart`) replace whatever was
+ * there, because provisional signals on the forming bar can change or disappear. Older
+ * signals are kept. Result is newest first.
+ */
+export function mergeSignals(current: OrderFlowSignal[], incoming: OrderFlowSignal[], windowStart: string): OrderFlowSignal[] {
+  const cutoff = Date.parse(windowStart);
+  return [...current.filter((signal) => Date.parse(signal.time) < cutoff), ...incoming].sort(
+    (left, right) => Date.parse(right.time) - Date.parse(left.time) || left.kind.localeCompare(right.kind),
+  );
+}
+
+/** Stable identity for a signal (the feed has no IDs): kind, direction, bar time and level. */
+export const signalKey = (signal: OrderFlowSignal): string => `${signal.kind}|${signal.direction}|${signal.time}|${signal.price}`;
+
+/** Signal kinds anchored to a price level that stays meaningful after the bar. */
+export const LEVEL_KINDS: SignalKind[] = ["absorption", "liquidity_sweep", "trapped_traders"];

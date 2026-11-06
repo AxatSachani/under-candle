@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { bookRows, formatQuantity, indexBars, indexProfile, mergeGapsForDisplay, percentile, wallThreshold, type IndexedHeatmap } from "./footprint-data";
-import type { BookSnapshot, FeedGap, FootprintBar, FootprintView, LargeOrder, SessionProfile } from "./footprint-types";
+import { LEVEL_KINDS, SIGNAL_LABELS, bookRows, signalKey, formatQuantity, indexBars, indexProfile, mergeGapsForDisplay, percentile, wallThreshold, type IndexedHeatmap } from "./footprint-data";
+import type { BookSnapshot, FeedGap, FootprintBar, FootprintView, LargeOrder, OrderFlowSignal, SessionProfile } from "./footprint-types";
 
 // Layout, in CSS pixels. The canvas backing store is always viewport-sized
 // (width × height × DPR ≤ 2), never proportional to the number of price levels.
@@ -12,7 +12,10 @@ const PROFILE_WIDTH = 118;
 const LIVE_BOOK_WIDTH = 72;
 const TIME_AXIS_HEIGHT = 22;
 const SUMMARY_ROW_HEIGHT = 17;
-const SUMMARY_LABELS = ["Volume", "Delta", "Session CVD", "Trades"] as const;
+const SUMMARY_LABELS = ["Volume", "Delta", "Session CVD", "Trades", "Signals"] as const;
+const SIGNAL_COLORS = { bullish: "#14a86e", bearish: "#e0435a" } as const;
+// How many of the newest level signals draw a level line (older ones only keep their marker).
+const MAX_LEVEL_LINES = 12;
 const CVD_PANE_HEIGHT = 76;
 const CANDLE_STRIP_WIDTH = 9;
 const MAX_DPR = 2;
@@ -99,6 +102,10 @@ export function FootprintCanvas({
   largeOrders = [],
   gaps = [],
   intervalSeconds,
+  signals = [],
+  focus = null,
+  selectedKey = null,
+  onSelectSignal,
 }: {
   bars: FootprintBar[];
   view: FootprintView;
@@ -117,6 +124,14 @@ export function FootprintCanvas({
   /** Feed outages to shade (no order book stream). */
   gaps?: FeedGap[];
   intervalSeconds: number;
+  /** Phase 4 order-flow signals to mark on the chart. */
+  signals?: OrderFlowSignal[];
+  /** Centre the chart on this time/price (a new `nonce` re-applies the same target). */
+  focus?: { time: number; price: number; nonce: number } | null;
+  /** signalKey() of the selected signal: highlighted, others dimmed. */
+  selectedKey?: string | null;
+  /** Called when a marker is clicked (null when the click hits empty chart). */
+  onSelectSignal?: (signal: OrderFlowSignal | null) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<Viewport>({
@@ -127,6 +142,10 @@ export function FootprintCanvas({
     follow: true,
   });
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  // Hit boxes of the markers drawn in the last frame, for hover and click.
+  const markerBoxesRef = useRef<{ left: number; top: number; right: number; bottom: number; signal: OrderFlowSignal }[]>([]);
+  // "◀ n signals" chips for signals outside the visible candles; a click jumps to the nearest.
+  const edgeChipsRef = useRef<{ left: number; top: number; right: number; bottom: number; signal: OrderFlowSignal }[]>([]);
   const scheduleRef = useRef<() => void>(() => undefined);
   const controlsRef = useRef<{ zoomRows: (factor: number) => void; zoomColumns: (factor: number) => void; follow: () => void } | null>(null);
   const [following, setFollowing] = useState(true);
@@ -142,8 +161,8 @@ export function FootprintCanvas({
     return null;
   }, [indexed, livePrice]);
 
-  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds });
-  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds };
+  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal });
+  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal };
 
   // A different aggregation means a different row index space; re-centre on price.
   useEffect(() => {
@@ -159,7 +178,23 @@ export function FootprintCanvas({
 
   useEffect(() => {
     scheduleRef.current();
-  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps]);
+  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey]);
+
+  // Centre on a signal picked from the list; stop following the live price.
+  useEffect(() => {
+    if (!focus) return;
+    const canvas = canvasRef.current;
+    const candles = dataRef.current.indexed;
+    if (!canvas || !candles.length) return;
+    const viewport = viewportRef.current;
+    const width = canvas.getBoundingClientRect().width - PRICE_AXIS_WIDTH - PROFILE_WIDTH - LIVE_BOOK_WIDTH;
+    const index = Math.round((focus.time - candles[0].time.getTime()) / (intervalSeconds * 1000));
+    viewport.offsetX = Math.max(-width / 2, (candles.length - index) * viewport.columnWidth - viewport.columnWidth / 2 - width / 2);
+    viewport.centerIndex = focus.price / step;
+    viewport.follow = false;
+    setFollowing(false);
+    scheduleRef.current();
+  }, [focus, intervalSeconds, step]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -190,7 +225,7 @@ export function FootprintCanvas({
       context.fillStyle = COLORS.background;
       context.fillRect(0, 0, width, height);
 
-      const { indexed: candles, indexedProfile: sessionProfile, lastPrice: last, view: mode, step: priceStep, heatmap: liquidity, heatmapContrast: contrast, book: liveBook, largeOrders: bigOrders, gaps: outages, intervalSeconds: barSeconds } = dataRef.current;
+      const { indexed: candles, indexedProfile: sessionProfile, lastPrice: last, view: mode, step: priceStep, heatmap: liquidity, heatmapContrast: contrast, book: liveBook, largeOrders: bigOrders, gaps: outages, intervalSeconds: barSeconds, signals: marks, selectedKey: selected } = dataRef.current;
       const viewport = viewportRef.current;
       const hasTrades = candles.some((candle) => candle.rows.size > 0);
       if (!hasTrades) {
@@ -457,6 +492,177 @@ export function FootprintCanvas({
         }
       }
       context.lineWidth = 1;
+
+      // ---- Order-flow signals -------------------------------------------------
+      // Markers sit outside the candle (bullish below its low, bearish above its high) so they
+      // never cover footprint numbers; the exact row is outlined inside the candle, and level
+      // signals extend a dashed line right until price trades back through the level.
+      const intervalMs = barSeconds * 1000;
+      const candleOf = (signal: OrderFlowSignal) => Math.round((Date.parse(signal.time) - firstTime) / intervalMs);
+      const levelSignals = marks.filter((signal) => LEVEL_KINDS.includes(signal.kind)).slice(0, MAX_LEVEL_LINES);
+      const boxes: typeof markerBoxesRef.current = [];
+      const emphasis = (signal: OrderFlowSignal) => (!selected ? 1 : signalKey(signal) === selected ? 1 : 0.3);
+
+      for (const signal of levelSignals) {
+        const index = candleOf(signal);
+        if (index < 0 || index >= count) continue;
+        const level = Number(signal.price);
+        let endIndex = count;
+        for (let later = index + 1; later < count; later += 1) {
+          const candle = candles[later];
+          if (candle.low !== null && candle.high !== null && candle.low <= level && level <= candle.high) {
+            endIndex = later;
+            break;
+          }
+        }
+        const fromX = xOfCandle(index) + columnWidth;
+        const toX = endIndex === count ? plotWidth : xOfCandle(endIndex) + columnWidth / 2;
+        if (toX < 0 || fromX > plotWidth) continue;
+        const y = Math.round(yOfPrice(level)) + 0.5;
+        context.globalAlpha = 0.85 * emphasis(signal);
+        context.strokeStyle = SIGNAL_COLORS[signal.direction];
+        context.lineWidth = signalKey(signal) === selected ? 2 : 1.25;
+        context.setLineDash([6, 4]);
+        context.beginPath();
+        context.moveTo(fromX, y);
+        context.lineTo(toX, y);
+        context.stroke();
+        context.setLineDash([]);
+        if (endIndex === count) {
+          // Untested level: tag it at the right edge of the plot.
+          const tag = `${SIGNAL_LABELS[signal.kind].letter} ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(level)}`;
+          context.font = "700 9px Inter, system-ui, sans-serif";
+          const tagWidth = context.measureText(tag).width + 10;
+          context.fillStyle = SIGNAL_COLORS[signal.direction];
+          context.beginPath();
+          context.roundRect(plotWidth - tagWidth - 4, y - 7, tagWidth, 14, 3);
+          context.fill();
+          context.fillStyle = "#ffffff";
+          context.textAlign = "center";
+          context.textBaseline = "middle";
+          context.fillText(tag, plotWidth - tagWidth / 2 - 4, y + 0.5);
+        }
+        context.globalAlpha = 1;
+      }
+
+      const stacks = new Map<string, number>();
+      for (const signal of marks) {
+        const index = candleOf(signal);
+        if (index < firstCandle - 1 || index > lastCandle) continue;
+        const candle = candles[index];
+        if (!candle || candle.low === null || candle.high === null) continue;
+        const bullish = signal.direction === "bullish";
+        const centerX = xOfCandle(index) + columnWidth / 2;
+        const cellsX = xOfCandle(index) + CANDLE_STRIP_WIDTH + 2;
+        const cellsWidth = Math.max(4, columnWidth - CANDLE_STRIP_WIDTH - 5);
+        const alpha = emphasis(signal) * (signal.provisional ? 0.7 : 1);
+        const isSelected = signalKey(signal) === selected;
+
+        // Where in the candle: outline the level row or the zone.
+        const low = Number(signal.zone_low ?? signal.price);
+        const high = Number(signal.zone_high ?? signal.price);
+        const zoneTop = yOfPrice(Math.max(low, high)) - rowHeight / 2;
+        const zoneBottom = yOfPrice(Math.min(low, high)) + rowHeight / 2;
+        context.globalAlpha = alpha;
+        context.strokeStyle = SIGNAL_COLORS[signal.direction];
+        context.lineWidth = isSelected ? 2.5 : 1.75;
+        context.strokeRect(cellsX - 1, zoneTop, cellsWidth + 2, Math.max(rowHeight, zoneBottom - zoneTop));
+
+        // Marker: arrow-shaped pill outside the candle, stacked when several share a side.
+        const stackKey = `${index}|${signal.direction}`;
+        const depth = stacks.get(stackKey) ?? 0;
+        stacks.set(stackKey, depth + 1);
+        const name = SIGNAL_LABELS[signal.kind];
+        const text = `${bullish ? "▲" : "▼"} ${columnWidth >= 92 ? name.name : name.letter}`;
+        context.font = "700 10px Inter, system-ui, sans-serif";
+        const pillWidth = Math.min(Math.max(26, context.measureText(text).width + 12), Math.max(26, columnWidth - 4));
+        const pillHeight = 18;
+        const anchor = bullish ? yOfPrice(candle.low) + rowHeight / 2 : yOfPrice(candle.high) - rowHeight / 2;
+        const top = bullish ? anchor + 8 + depth * (pillHeight + 4) : anchor - 8 - pillHeight - depth * (pillHeight + 4);
+        const left = centerX - pillWidth / 2;
+        if (top > plotHeight + 4 || top + pillHeight < -4) {
+          context.globalAlpha = 1;
+          continue;
+        }
+        // Dark halo separates the marker from the heatmap and cells behind it.
+        context.fillStyle = "rgba(5, 8, 12, 0.85)";
+        context.beginPath();
+        context.roundRect(left - 2, top - 2, pillWidth + 4, pillHeight + 4, 6);
+        context.fill();
+        context.fillStyle = SIGNAL_COLORS[signal.direction];
+        context.beginPath();
+        context.roundRect(left, top, pillWidth, pillHeight, 4);
+        context.fill();
+        // Notch pointing at the candle.
+        context.beginPath();
+        if (bullish) {
+          context.moveTo(centerX - 5, top);
+          context.lineTo(centerX, top - 6);
+          context.lineTo(centerX + 5, top);
+        } else {
+          context.moveTo(centerX - 5, top + pillHeight);
+          context.lineTo(centerX, top + pillHeight + 6);
+          context.lineTo(centerX + 5, top + pillHeight);
+        }
+        context.closePath();
+        context.fill();
+        if (signal.mtf?.flow_agreement === "with" || signal.provisional || isSelected) {
+          context.strokeStyle = isSelected ? COLORS.poc : "#ffffff";
+          context.lineWidth = isSelected ? 2 : 1.25;
+          if (signal.provisional) context.setLineDash([3, 2]);
+          context.beginPath();
+          context.roundRect(left, top, pillWidth, pillHeight, 4);
+          context.stroke();
+          context.setLineDash([]);
+        }
+        context.fillStyle = "#ffffff";
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.fillText(text, centerX, top + pillHeight / 2 + 0.5, pillWidth - 6);
+        context.globalAlpha = 1;
+        boxes.push({ left, top, right: left + pillWidth, bottom: top + pillHeight, signal });
+      }
+      markerBoxesRef.current = boxes;
+      context.lineWidth = 1;
+
+      // Off-screen signals: a chip at each plot edge so they are never silently out of view.
+      const chips: typeof edgeChipsRef.current = [];
+      const before = marks.filter((signal) => candleOf(signal) < firstCandle);
+      const after = marks.filter((signal) => candleOf(signal) >= lastCandle);
+      for (const [side, list] of [["left", before], ["right", after]] as const) {
+        if (!list.length) continue;
+        const nearest = list.reduce((best, signal) =>
+          side === "left" ? (candleOf(signal) > candleOf(best) ? signal : best) : candleOf(signal) < candleOf(best) ? signal : best,
+        );
+        const bullish = list.filter((signal) => signal.direction === "bullish").length;
+        const text = side === "left" ? `◀ ${list.length} signal${list.length > 1 ? "s" : ""}` : `${list.length} signal${list.length > 1 ? "s" : ""} ▶`;
+        context.font = "700 10px Inter, system-ui, sans-serif";
+        const chipWidth = context.measureText(text).width + 34;
+        const chipX = side === "left" ? 8 : plotWidth - chipWidth - 8;
+        const chipY = plotHeight - 26;
+        context.fillStyle = "rgba(15, 23, 34, 0.95)";
+        context.strokeStyle = "#3a4d66";
+        context.lineWidth = 1;
+        context.beginPath();
+        context.roundRect(chipX, chipY, chipWidth, 20, 10);
+        context.fill();
+        context.stroke();
+        context.fillStyle = "#e2e8f0";
+        context.textAlign = "left";
+        context.textBaseline = "middle";
+        context.fillText(text, chipX + 10, chipY + 10.5);
+        // Colour dots: which directions are among the hidden signals.
+        if (bullish) {
+          context.fillStyle = SIGNAL_COLORS.bullish;
+          context.fillRect(chipX + chipWidth - 20, chipY + 7, 5, 6);
+        }
+        if (bullish < list.length) {
+          context.fillStyle = SIGNAL_COLORS.bearish;
+          context.fillRect(chipX + chipWidth - 13, chipY + 7, 5, 6);
+        }
+        chips.push({ left: chipX, top: chipY, right: chipX + chipWidth, bottom: chipY + 20, signal: nearest });
+      }
+      edgeChipsRef.current = chips;
 
       if (last !== null) {
         const y = Math.round(yOfPrice(last)) + 0.5;
@@ -734,6 +940,30 @@ export function FootprintCanvas({
           [formatSigned(candle.cvd), candle.cvd > 0 ? COLORS.askStrong : candle.cvd < 0 ? COLORS.bidStrong : COLORS.axisText],
           [String(candle.bar.trades ?? 0), COLORS.axisText],
         ];
+        const candleSignals = marks.filter((signal) => Math.round((Date.parse(signal.time) - firstTime) / (barSeconds * 1000)) === candleIndex);
+        if (candleSignals.length) {
+          // Signals row: one coloured letter per signal, always visible whatever the price scroll.
+          const rowY = summaryY + 4 * SUMMARY_ROW_HEIGHT + 2;
+          const chip = 13;
+          const fits = Math.max(1, Math.floor((columnWidth - 4) / (chip + 2)));
+          const shown = candleSignals.slice(0, fits);
+          const totalWidth = shown.length * (chip + 2) - 2;
+          shown.forEach((signal, position) => {
+            const chipX = centerX - totalWidth / 2 + position * (chip + 2);
+            context.globalAlpha = (selected && signalKey(signal) !== selected ? 0.35 : 1) * (signal.provisional ? 0.7 : 1);
+            context.fillStyle = SIGNAL_COLORS[signal.direction];
+            context.beginPath();
+            context.roundRect(chipX, rowY, chip, chip, 3);
+            context.fill();
+            context.fillStyle = "#ffffff";
+            context.font = "700 9px Inter, system-ui, sans-serif";
+            context.textAlign = "center";
+            context.textBaseline = "middle";
+            context.fillText(candleSignals.length > fits && position === fits - 1 ? `+${candleSignals.length - fits + 1}` : SIGNAL_LABELS[signal.kind].letter, chipX + chip / 2, rowY + chip / 2 + 0.5);
+            context.globalAlpha = 1;
+          });
+          context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        }
         if (maxAbsDelta > 0 && candle.delta !== 0) {
           context.fillStyle = rgba(candle.delta > 0 ? COLORS.ask : COLORS.bid, 0.08 + 0.32 * (Math.abs(candle.delta) / maxAbsDelta));
           context.fillRect(x + 1, summaryY + SUMMARY_ROW_HEIGHT, columnWidth - 2, SUMMARY_ROW_HEIGHT);
@@ -765,7 +995,8 @@ export function FootprintCanvas({
 
       // ---- Crosshair and tooltip ------------------------------------------
       const pointer = pointerRef.current;
-      if (pointer && pointer.x < plotWidth && pointer.y < plotHeight) {
+      const overChip = pointer !== null && edgeChipsRef.current.some((box) => pointer.x >= box.left && pointer.x <= box.right && pointer.y >= box.top && pointer.y <= box.bottom);
+      if (pointer && !overChip && pointer.x < plotWidth && pointer.y < plotHeight) {
         const hoveredIndex = Math.floor(center + (midY - pointer.y) / rowHeight);
         const candleIndex = Math.floor(count - (plotWidth + viewport.offsetX - pointer.x) / columnWidth);
         const rowY = rowTop(hoveredIndex);
@@ -790,6 +1021,30 @@ export function FootprintCanvas({
           const slice = slices[clamp(Math.floor((offsetInColumn / columnWidth) * liquidity.slicesPerCandle), 0, liquidity.slicesPerCandle - 1)];
           const cell = slice?.get(index);
           return cell ? `Resting avg  bid ${formatQuantity(cell.bid)}  ask ${formatQuantity(cell.ask)}` : "Resting avg  none in book";
+        };
+        const signalLines = () => {
+          const hit = [...markerBoxesRef.current].reverse().find((box) => pointer.x >= box.left && pointer.x <= box.right && pointer.y >= box.top && pointer.y <= box.bottom);
+          if (!hit) return [];
+          const { signal } = hit;
+          const lines = [
+            `${SIGNAL_LABELS[signal.kind].name} · ${signal.direction}${signal.provisional ? " · provisional (bar still forming)" : ""}`,
+            signal.summary,
+          ];
+          if (signal.origin_time) {
+            const origin = new Date(signal.origin_time);
+            lines.push(`Trap formed in the ${origin.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })} bar`);
+          }
+          if (signal.book?.available) {
+            lines.push(`Resting ${signal.book.side} at level ${signal.book.resting_at_level} BTC (row avg ${signal.book.mean_resting_row})${signal.book.wall ? " · wall" : ""}`);
+          } else if (signal.book && !signal.book.available) {
+            lines.push("No order book recorded for this bar");
+          }
+          if (signal.mtf) {
+            const minutes = signal.mtf.higher_seconds / 60;
+            const higher = minutes >= 60 ? `${minutes / 60}h` : `${minutes}m`;
+            lines.push(`${higher} flow: previous bar ${signal.mtf.flow_agreement} (Δ ${signal.mtf.previous_delta ?? "n/a"}), current so far ${signal.mtf.current_agreement}`);
+          }
+          return lines;
         };
         const bubbleLines = () => {
           let nearest: LargeOrder | null = null;
@@ -823,6 +1078,8 @@ export function FootprintCanvas({
             restingLine(candle.time.getTime(), pointer.x - xOfCandle(candleIndex), hoveredIndex),
             ...bubbleLines(),
           ].filter(Boolean);
+          const signalInfo = signalLines();
+          if (signalInfo.length) lines.splice(0, lines.length, ...signalInfo);
           context.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
           const boxWidth = Math.max(...lines.map((line) => context.measureText(line).width)) + 16;
           const boxHeight = lines.length * 15 + 10;
@@ -836,6 +1093,29 @@ export function FootprintCanvas({
           context.textBaseline = "top";
           lines.forEach((line, index) => {
             context.fillStyle = index === 0 ? COLORS.axisText : COLORS.text;
+            context.fillText(line, boxX + 8, boxY + 6 + index * 15);
+          });
+        }
+      }
+      // Signals row tooltip: what the coloured letters under a candle are.
+      if (pointer && pointer.x < plotWidth && pointer.y >= summaryY + 4 * SUMMARY_ROW_HEIGHT && pointer.y < summaryY + 5 * SUMMARY_ROW_HEIGHT) {
+        const candleIndex = Math.floor(count - (plotWidth + viewport.offsetX - pointer.x) / columnWidth);
+        const inCandle = marks.filter((signal) => Math.round((Date.parse(signal.time) - firstTime) / (barSeconds * 1000)) === candleIndex);
+        if (inCandle.length) {
+          const lines = inCandle.map((signal) => `${signal.direction === "bullish" ? "▲" : "▼"} ${SIGNAL_LABELS[signal.kind].name}${signal.provisional ? " (provisional)" : ""} · ${signal.price}`);
+          context.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+          const boxWidth = Math.max(...lines.map((line) => context.measureText(line).width)) + 16;
+          const boxHeight = lines.length * 15 + 10;
+          const boxX = clamp(pointer.x - boxWidth / 2, 4, plotWidth - boxWidth - 4);
+          const boxY = summaryY + 4 * SUMMARY_ROW_HEIGHT - boxHeight - 6;
+          context.fillStyle = "rgba(15, 23, 34, 0.96)";
+          context.fillRect(boxX, boxY, boxWidth, boxHeight);
+          context.strokeStyle = "#334155";
+          context.strokeRect(boxX + 0.5, boxY + 0.5, boxWidth - 1, boxHeight - 1);
+          context.textAlign = "left";
+          context.textBaseline = "top";
+          lines.forEach((line, index) => {
+            context.fillStyle = inCandle[index].direction === "bullish" ? COLORS.askStrong : COLORS.bidStrong;
             context.fillText(line, boxX + 8, boxY + 6 + index * 15);
           });
         }
@@ -902,8 +1182,10 @@ export function FootprintCanvas({
     };
 
     let drag: { x: number; y: number } | null = null;
+    let pressedAt: { x: number; y: number } | null = null;
     const onPointerDown = (event: PointerEvent) => {
       drag = { x: event.clientX, y: event.clientY };
+      pressedAt = { x: event.clientX, y: event.clientY };
       canvas.setPointerCapture(event.pointerId);
       canvas.style.cursor = "grabbing";
     };
@@ -914,11 +1196,38 @@ export function FootprintCanvas({
         panBy(event.clientX - drag.x, event.clientY - drag.y);
         drag = { x: event.clientX, y: event.clientY };
       } else {
+        const { x, y } = pointerRef.current;
+        const over = [...markerBoxesRef.current, ...edgeChipsRef.current].some((box) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
+        canvas.style.cursor = over ? "pointer" : "crosshair";
         schedule();
       }
     };
     const endDrag = (event: PointerEvent) => {
       drag = null;
+      // A press that did not move is a click: select the marker under it (or clear).
+      if (event.type === "pointerup" && pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) < 4) {
+        const rect = canvas.getBoundingClientRect();
+        const x = event.clientX - rect.left;
+        const y = event.clientY - rect.top;
+        const inside = (box: { left: number; top: number; right: number; bottom: number }) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+        const chip = edgeChipsRef.current.find(inside);
+        if (chip) {
+          // Jump to the nearest hidden signal and select it.
+          const candles = dataRef.current.indexed;
+          const viewport = viewportRef.current;
+          const plot = rect.width - PRICE_AXIS_WIDTH - PROFILE_WIDTH - LIVE_BOOK_WIDTH;
+          const index = Math.round((Date.parse(chip.signal.time) - candles[0].time.getTime()) / (dataRef.current.intervalSeconds * 1000));
+          viewport.offsetX = Math.max(-plot / 2, (candles.length - index) * viewport.columnWidth - viewport.columnWidth / 2 - plot / 2);
+          viewport.centerIndex = Number(chip.signal.price) / dataRef.current.step;
+          setFollow(false);
+          dataRef.current.onSelectSignal?.(chip.signal);
+          schedule();
+        } else {
+          const hit = [...markerBoxesRef.current].reverse().find(inside);
+          dataRef.current.onSelectSignal?.(hit?.signal ?? null);
+        }
+      }
+      pressedAt = null;
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
       canvas.style.cursor = "crosshair";
     };

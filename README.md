@@ -64,6 +64,17 @@ cd frontend && npm test && npm run typecheck && npm run build
 
 API: `GET /api/v1/orderbook/latest`, `GET /api/v1/trades/recent`, `GET /api/v1/trades/large`, `GET /api/v1/heatmap`, `GET /api/v1/feed/gaps`, `GET /api/v1/feed/status`. `WS /ws/market` sends typed `trade` and `book` messages. Order book snapshots are stored in `orderbook_snapshots` (about 150 MB/day); the backend creates it, along with the 10 s heatmap rollups, on startup.
 
+## Order flow signals (Phase 4)
+
+`GET /api/v1/signals` and the chart's **Signals** toggle mark five descriptive patterns:
+- **A**bsorption: heavy aggressive volume at a new extreme that failed to move price.
+- **E**xhaustion: aggression fading into a new extreme.
+- **T**rapped traders: stacked imbalances at an extreme, then a close through them.
+- **S**weep: a run beyond the 20-candle high or low that closes back inside.
+- **D**ivergence: a new extreme against a meaningful opposite delta.
+
+Each signal carries its evidence. Where possible it also carries the order book liquidity behind it, and whether the higher-timeframe order flow is with or against it. Signals only use data up to their candle (no look-ahead). Signals on the candle still forming are marked provisional. The exact rules are in `backend/app/signals.py` and `PROJECT_HANDOFF.md`. These are analytics, not trading advice or forecasts.
+
 ## Data semantics
 
 CoinSwitch's documented futures trade payload contains `E` (Unix milliseconds), `p` (price), `q` (base quantity), `s` (symbol), `e` (exchange), and `m` (true when buyer is maker).

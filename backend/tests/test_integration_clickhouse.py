@@ -237,3 +237,51 @@ def test_heatmap_rollup_equals_raw_snapshot_scan(slice_seconds: int, aggregation
     rollup_counts, rollup_cells = api.query_heatmap_rollup(**kwargs)
     assert rollup_counts == raw_counts
     assert sorted(rollup_cells) == sorted(raw_cells)
+
+
+def call_signals(interval: str, candles: int, start: datetime, end: datetime) -> dict:
+    return asyncio.run(
+        api.signals(symbol=api.settings.symbol, interval=interval, candles=candles, aggregation="1.00",
+                    start=start, end=end, session_timezone="UTC", session_start_hour=0)
+    )
+
+
+def test_signals_do_not_depend_on_the_requested_window() -> None:
+    end = datetime.fromtimestamp(int(datetime.now(timezone.utc).timestamp()) // 300 * 300 - 3600, timezone.utc)
+    wide = call_signals("5m", 60, end - timedelta(minutes=5 * 60), end)
+    narrow = call_signals("5m", 20, end - timedelta(minutes=5 * 20), end)
+    if not wide["signals"]:
+        pytest.skip("no signals in the window")
+    overlap = [signal for signal in wide["signals"] if datetime.fromisoformat(signal["time"]) >= end - timedelta(minutes=5 * 20)]
+    assert narrow["signals"] == overlap
+    assert not any(signal["provisional"] for signal in wide["signals"]), "closed historical bars are never provisional"
+
+
+def test_signal_evidence_matches_the_footprint_rows() -> None:
+    end = datetime.fromtimestamp(int(datetime.now(timezone.utc).timestamp()) // 300 * 300 - 3600, timezone.utc)
+    start = end - timedelta(hours=8)
+    result = call_signals("5m", 96, start, end)
+    footprint = asyncio.run(
+        api.footprint(symbol=api.settings.symbol, interval="5m", candles=96, aggregation="1.00", start=start, end=end,
+                      imbalance_ratio="3", stacked_minimum=3, value_area_percent="0.70", session_timezone="UTC",
+                      session_start_hour=0, include_sessions=False)
+    )
+    rows = {(bar["time"], row["price"]): row for bar in footprint["bars"] for row in bar["rows"]}
+    bars = {bar["time"]: bar for bar in footprint["bars"]}
+    checked = 0
+    for signal in result["signals"]:
+        bar = bars[signal["time"]]
+        if signal["kind"] == "absorption":
+            row = rows[(signal["time"], signal["price"])]
+            side = "bid" if signal["direction"] == "bullish" else "ask"
+            assert Decimal(signal["evidence"]["row_aggressive_volume"]) == Decimal(row[side])
+            assert Decimal(signal["evidence"]["row_volume"]) == Decimal(row["volume"])
+            checked += 1
+        if signal["kind"] == "delta_divergence":
+            assert Decimal(signal["evidence"]["bar_delta"]) == Decimal(bar["delta"])
+            checked += 1
+        if signal["kind"] == "liquidity_sweep":
+            assert (Decimal(bar["high"]) > Decimal(signal["price"])) if signal["direction"] == "bearish" else (Decimal(bar["low"]) < Decimal(signal["price"]))
+            checked += 1
+    if not checked:
+        pytest.skip("no absorption, divergence or sweep signals to check in the window")

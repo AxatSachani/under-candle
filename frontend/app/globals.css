@@ -85,6 +85,41 @@ select { background: #0f1620; color: #e2e8f0; border: 1px solid #243042; padding
 .swatch.heat-ask { background: linear-gradient(90deg, #60260c, #e66e19, #fff5d2); width: 16px; margin-left: -2px; }
 .swatch.bubble { border-radius: 50%; background: rgba(22, 199, 132, .45); box-shadow: inset 0 0 0 1.5px #2ff0a6; width: 10px; height: 10px; }
 .swatch.gap { background: repeating-linear-gradient(135deg, rgba(148, 163, 184, .35) 0 2px, transparent 2px 5px); width: 14px; }
+.swatch.signal { width: 12px; height: 12px; border-radius: 3px; background: #0f7a52; box-shadow: inset 0 0 0 1.5px #fff; }
+.side-tabs { flex: 0 0 auto; }
+.signal-key { gap: 6px !important; }
+.signal-key .pill { font-style: normal; font-weight: 700; font-size: 9px; color: #fff; padding: 1px 5px; border-radius: 3px; }
+.signal-key .pill.bullish { background: #14a86e; }
+.signal-key .pill.bearish { background: #e0435a; }
+.signal-row.selected { background: #172234; box-shadow: inset 3px 0 0 #f5c542; }
+.side-tabs button { flex: 1; }
+.signals { flex: 1; }
+.signal-list { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.signal-list > footer { padding: 4px 10px; font-size: 9px; color: #5b6a7f; border-top: 1px solid #161e29; }
+.signal-filters { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px; border-bottom: 1px solid #161e29; }
+.signal-filters button { border: 1px solid #243042; background: #0f1620; color: #6b7a90; border-radius: 5px; padding: 2px 6px; font-size: 10px; cursor: pointer; }
+.signal-filters button.active { color: #e2e8f0; border-color: #3a4d66; }
+.signal-filters button b { color: inherit; }
+.signal-body { overflow-y: auto; flex: 1; }
+.signal-row { display: flex; gap: 8px; width: 100%; text-align: left; padding: 6px 10px; border: 0; border-bottom: 1px solid rgba(148, 163, 184, .06); background: transparent; color: #cbd5e1; cursor: pointer; }
+.signal-row:hover { background: #111a26; }
+.signal-row.provisional { opacity: .7; }
+.signal-badge { flex: 0 0 18px; height: 18px; border-radius: 4px; display: grid; place-items: center; font: 700 10px Inter, system-ui, sans-serif; color: #fff; }
+.signal-row.bullish .signal-badge { background: #14a86e; }
+.signal-row.bearish .signal-badge { background: #e0435a; }
+.signal-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.signal-head { display: flex; gap: 8px; align-items: baseline; font-size: 11px; }
+.signal-head span:last-child { margin-left: auto; font-variant-numeric: tabular-nums; color: #94a3b8; }
+.signal-row.bullish .signal-direction { color: #22c98b; }
+.signal-row.bearish .signal-direction { color: #f05b6d; }
+.signal-direction { font-size: 10px; }
+.signal-summary { font-size: 10px; color: #8a98ab; line-height: 1.35; }
+.signal-tags { display: flex; gap: 6px; flex-wrap: wrap; font-size: 9px; color: #6b7a90; }
+.signal-tags .tag { border: 1px solid #263244; border-radius: 3px; padding: 0 4px; }
+.signal-tags .tag.with { color: #7ce3bb; border-color: #1f5a44; }
+.signal-tags .tag.against { color: #f3a3ad; border-color: #5b2730; }
+.signal-tags .tag.wall { color: #fff; border-color: #64748b; }
+.signal-tags .tag.provisional { border-style: dashed; }
 .heat-control { display: flex; align-items: center; gap: 8px; }
 .heat-control label { display: flex; align-items: center; gap: 6px; color: #6b7a90; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .heat-control input[type=range] { width: 90px; accent-color: #3b82f6; }
