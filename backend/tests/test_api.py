@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
+from types import SimpleNamespace
+
 from fastapi import HTTPException
 
 import app.api as api
@@ -24,7 +26,7 @@ def test_unsupported_aggregation_returns_validation_error(value: str) -> None:
 
 
 def test_market_status_publishes_the_same_row_sizes_the_api_accepts() -> None:
-    status = asyncio.run(api.market_status())
+    status = asyncio.run(api.market_status(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())), exchange="BINANCE_USDM"))
     assert status["display_aggregations"] == ["0.1", "0.2", "0.5", "1", "2", "5", "10", "25"]
     assert status["display_aggregation_default"] == "1"
     for value in status["display_aggregations"]:
@@ -88,6 +90,7 @@ def test_footprint_response_serializes_decimals_and_calculation_flags(monkeypatc
         monkeypatch.setattr(api, "query_delta", fake_delta)
         result = await api.footprint(
             symbol="BTCUSDT",
+            exchange="BINANCE_USDM",
             interval="1m",
             candles=1,
             aggregation="1.00",
@@ -136,7 +139,7 @@ def test_heatmap_averages_resting_quantity_over_snapshots_in_each_slice(monkeypa
     monkeypatch.setattr(api, "query_heatmap", fake_heatmap)
     result = asyncio.run(
         api.heatmap(
-            symbol="BTCUSDT", interval="1m", candles=1, aggregation="1.00", slices=2,
+            symbol="BTCUSDT", exchange="BINANCE_USDM", interval="1m", candles=1, aggregation="1.00", slices=2,
             start=start, end=datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc),
         )
     )
@@ -146,57 +149,60 @@ def test_heatmap_averages_resting_quantity_over_snapshots_in_each_slice(monkeypa
 
 def test_heatmap_slices_must_divide_the_interval() -> None:
     with pytest.raises(HTTPException) as raised:
-        asyncio.run(api.heatmap(symbol="BTCUSDT", interval="1m", candles=1, aggregation="1.00", slices=7, start=None, end=None))
+        asyncio.run(api.heatmap(symbol="BTCUSDT", exchange="BINANCE_USDM", interval="1m", candles=1, aggregation="1.00", slices=7, start=None, end=None))
     assert raised.value.status_code == 422
 
 
 def test_latest_orderbook_prefers_in_memory_snapshot_and_404s_when_none(monkeypatch) -> None:
-    from types import SimpleNamespace
-
     from app.models import OrderBookSnapshot
 
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     snapshot = OrderBookSnapshot(
-        event_time=now, received_at=now, exchange="EXCHANGE_2", symbol="BTCUSDT",
+        event_time=now, received_at=now, exchange="BINANCE_USDM", symbol="BTCUSDT",
         bids=((Decimal("100.1"), Decimal("2")),), asks=((Decimal("100.2"), Decimal("3")),), raw_payload="{}",
     )
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(storage=SimpleNamespace(latest_book=snapshot))))
-    result = asyncio.run(api.latest_orderbook(request, symbol="BTCUSDT"))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(storage=SimpleNamespace(latest_books={("BINANCE_USDM", "BTCUSDT"): snapshot}))))
+    result = asyncio.run(api.latest_orderbook(request, symbol="BTCUSDT", exchange="BINANCE_USDM", at=None))
     assert result["book"]["bids"] == [["100.1", "2"]]
 
     monkeypatch.setattr(api, "query_latest_book", lambda **_: None)
-    empty = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(storage=SimpleNamespace(latest_book=None))))
+    empty = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(storage=SimpleNamespace(latest_books={}))))
     with pytest.raises(HTTPException) as raised:
-        asyncio.run(api.latest_orderbook(empty, symbol="BTCUSDT"))
+        asyncio.run(api.latest_orderbook(empty, symbol="BTCUSDT", exchange="BINANCE_USDM", at=None))
     assert raised.value.status_code == 404
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "abc", "NaN"])
 def test_large_orders_rejects_invalid_thresholds(value: str) -> None:
     with pytest.raises(HTTPException) as raised:
-        asyncio.run(api.large_orders(symbol="BTCUSDT", interval="5m", candles=2, start=None, end=None, min_quantity=value, limit=10))
+        asyncio.run(api.large_orders(symbol="BTCUSDT", exchange="BINANCE_USDM", interval="5m", candles=2, start=None, end=None, min_quantity=value, limit=10))
     assert raised.value.status_code == 422
 
 
-def test_feed_gaps_reports_coverage_and_durations(monkeypatch) -> None:
+def test_feed_gaps_reports_coverage_durations_and_trade_completeness(monkeypatch) -> None:
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(
-        api,
-        "query_feed_gaps",
-        lambda **_: (start, [(datetime(2026, 1, 1, 0, 0, 5, tzinfo=timezone.utc), datetime(2026, 1, 1, 0, 1, 5, 500_000, tzinfo=timezone.utc))]),
-    )
+    at = lambda minute, second, micro=0: datetime(2026, 1, 1, 0, minute, second, micro, tzinfo=timezone.utc)
+    monkeypatch.setattr(api, "query_feed_gaps", lambda **_: (start, [(at(0, 5), at(1, 5, 500_000)), (at(1, 20), at(1, 40))]))
+    # One trade-ID jump inside the second book silence only.
+    monkeypatch.setattr(api, "query_trade_id_gaps", lambda **_: ([(at(1, 25), at(1, 30), 7)], 0))
     result = asyncio.run(
-        api.feed_gaps(symbol="BTCUSDT", interval="1m", candles=2, start=start, end=datetime(2026, 1, 1, 0, 2, tzinfo=timezone.utc), min_gap_seconds=10)
+        api.feed_gaps(symbol="BTCUSDT", exchange="BINANCE_USDM", interval="1m", candles=2, start=start, end=at(2, 0), min_gap_seconds=10)
     )
     assert result["coverage_start"] == "2026-01-01T00:00:00+00:00"
-    assert result["gaps"] == [{"start": "2026-01-01T00:00:05+00:00", "end": "2026-01-01T00:01:05.500000+00:00", "seconds": 60.5}]
+    assert result["gaps"] == [
+        {"start": "2026-01-01T00:00:05+00:00", "end": "2026-01-01T00:01:05.500000+00:00", "seconds": 60.5, "trades_complete": True},
+        {"start": "2026-01-01T00:01:20+00:00", "end": "2026-01-01T00:01:40+00:00", "seconds": 20.0, "trades_complete": False},
+    ]
+    assert result["trade_ids"] is True
+    assert result["trade_gaps"] == [{"start": "2026-01-01T00:01:25+00:00", "end": "2026-01-01T00:01:30+00:00", "missing_ids": 7}]
+    assert result["duplicate_trade_ids"] == 0
 
 
 def test_heatmap_uses_rollup_only_for_ten_second_aligned_requests(monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(api, "query_heatmap_rollup", lambda **kwargs: calls.append("rollup") or ({}, []))
     monkeypatch.setattr(api, "query_heatmap_raw", lambda **kwargs: calls.append("raw") or ({}, []))
-    aligned = {"symbol": "BTCUSDT", "aggregation_units": 1, "start": datetime(2026, 1, 1, tzinfo=timezone.utc), "end": datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)}
+    aligned = {"exchange": "BINANCE_USDM", "symbol": "BTCUSDT", "aggregation_units": 1, "start": datetime(2026, 1, 1, tzinfo=timezone.utc), "end": datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)}
     api.query_heatmap(slice_seconds=30, **aligned)
     api.query_heatmap(slice_seconds=15, **aligned)
     api.query_heatmap(slice_seconds=30, **{**aligned, "start": datetime(2026, 1, 1, 0, 0, 5, tzinfo=timezone.utc)})

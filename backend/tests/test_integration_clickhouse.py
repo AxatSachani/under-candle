@@ -38,7 +38,7 @@ def raw_trades(start: datetime, end: datetime) -> list[tuple[datetime, Decimal, 
               AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}
             ORDER BY event_time
             """,
-            parameters={"symbol": api.settings.symbol, "exchange": api.settings.exchange, "start": start, "end": end},
+            parameters={"symbol": api.settings.symbol, "exchange": api.DEFAULT_EXCHANGE, "start": start, "end": end},
         )
         return [
             (
@@ -56,7 +56,7 @@ def raw_trades(start: datetime, end: datetime) -> list[tuple[datetime, Decimal, 
 def call_footprint(aggregation: Decimal, start: datetime, end: datetime) -> dict:
     return asyncio.run(
         api.footprint(
-            symbol=api.settings.symbol,
+            symbol=api.settings.symbol, exchange=api.DEFAULT_EXCHANGE,
             interval=INTERVAL,
             candles=CANDLES,
             aggregation=str(aggregation),
@@ -140,7 +140,7 @@ def raw_books(start: datetime, end: datetime) -> list[tuple[datetime, list, list
             WHERE symbol={symbol:String} AND exchange={exchange:String}
               AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}
             """,
-            parameters={"symbol": api.settings.symbol, "exchange": api.settings.exchange, "start": start, "end": end},
+            parameters={"symbol": api.settings.symbol, "exchange": api.DEFAULT_EXCHANGE, "start": start, "end": end},
         )
         return [
             (t if t.tzinfo else t.replace(tzinfo=timezone.utc), bp, bq, ap, aq)
@@ -160,7 +160,7 @@ def test_heatmap_matches_raw_order_book_snapshots(aggregation: Decimal) -> None:
         pytest.skip("no stored order book snapshots in the last closed minutes")
     slices, slice_seconds = 6, 10
     result = asyncio.run(
-        api.heatmap(symbol=api.settings.symbol, interval="1m", candles=2, aggregation=str(aggregation),
+        api.heatmap(symbol=api.settings.symbol, exchange=api.DEFAULT_EXCHANGE, interval="1m", candles=2, aggregation=str(aggregation),
                     slices=slices, start=start, end=end)
     )
     step_units = aggregation_to_units(aggregation)
@@ -186,7 +186,7 @@ def test_heatmap_matches_raw_order_book_snapshots(aggregation: Decimal) -> None:
 def test_large_orders_match_raw_fills_grouped_by_time_and_side(window) -> None:
     start, end, trades = window
     result = asyncio.run(
-        api.large_orders(symbol=api.settings.symbol, interval=INTERVAL, candles=CANDLES, start=start, end=end,
+        api.large_orders(symbol=api.settings.symbol, exchange=api.DEFAULT_EXCHANGE, interval=INTERVAL, candles=CANDLES, start=start, end=end,
                          min_quantity="0.05", limit=10000)
     )
     groups: dict[tuple[datetime, str], list[tuple[Decimal, Decimal]]] = {}
@@ -210,7 +210,7 @@ def test_feed_gaps_match_silences_in_raw_order_book_stream() -> None:
     end = datetime.now(timezone.utc).replace(microsecond=0)
     start = end - timedelta(hours=6)
     result = asyncio.run(
-        api.feed_gaps(symbol=api.settings.symbol, interval="1h", candles=6, start=start, end=end, min_gap_seconds=10)
+        api.feed_gaps(symbol=api.settings.symbol, exchange=api.DEFAULT_EXCHANGE, interval="1h", candles=6, start=start, end=end, min_gap_seconds=10)
     )
     times = sorted({book[0] for book in raw_books(datetime.fromisoformat(result["range"]["start"]), datetime.fromisoformat(result["range"]["end"]))})
     if len(times) < 2:
@@ -230,7 +230,7 @@ def test_heatmap_rollup_equals_raw_snapshot_scan(slice_seconds: int, aggregation
     end = datetime.fromtimestamp((now - 20) // 300 * 300, timezone.utc)
     start = end - timedelta(hours=2)
     units = aggregation_to_units(Decimal(aggregation))
-    kwargs = {"symbol": api.settings.symbol, "slice_seconds": slice_seconds, "start": start, "end": end, "aggregation_units": units}
+    kwargs = {"exchange": api.DEFAULT_EXCHANGE, "symbol": api.settings.symbol, "slice_seconds": slice_seconds, "start": start, "end": end, "aggregation_units": units}
     raw_counts, raw_cells = api.query_heatmap_raw(**kwargs)
     if not raw_counts:
         pytest.skip("no stored order book snapshots in the window")
@@ -239,9 +239,26 @@ def test_heatmap_rollup_equals_raw_snapshot_scan(slice_seconds: int, aggregation
     assert sorted(rollup_cells) == sorted(raw_cells)
 
 
+@pytest.mark.parametrize("tail_seconds", [3.25, 7, 42.5])
+def test_heatmap_ending_mid_bucket_equals_raw_snapshot_scan(tail_seconds: float) -> None:
+    """A replay clock ends mid-bucket: rollups plus the raw tail must equal a full raw scan."""
+    now = int(datetime.now(timezone.utc).timestamp())
+    aligned_end = datetime.fromtimestamp((now - 120) // 300 * 300, timezone.utc)
+    start = aligned_end - timedelta(hours=1)
+    end = aligned_end + timedelta(seconds=tail_seconds)
+    kwargs = {"exchange": api.DEFAULT_EXCHANGE, "symbol": api.settings.symbol, "slice_seconds": 60, "start": start, "end": end,
+              "aggregation_units": aggregation_to_units(Decimal("1"))}
+    raw_counts, raw_cells = api.query_heatmap_raw(**kwargs)
+    if not raw_counts:
+        pytest.skip("no stored order book snapshots in the window")
+    counts, cells = api.query_heatmap(**kwargs)
+    assert counts == raw_counts
+    assert sorted(cells) == sorted(raw_cells)
+
+
 def call_signals(interval: str, candles: int, start: datetime, end: datetime) -> dict:
     return asyncio.run(
-        api.signals(symbol=api.settings.symbol, interval=interval, candles=candles, aggregation="1.00",
+        api.signals(symbol=api.settings.symbol, exchange=api.DEFAULT_EXCHANGE, interval=interval, candles=candles, aggregation="1.00",
                     start=start, end=end, session_timezone="UTC", session_start_hour=0)
     )
 
@@ -262,7 +279,7 @@ def test_signal_evidence_matches_the_footprint_rows() -> None:
     start = end - timedelta(hours=8)
     result = call_signals("5m", 96, start, end)
     footprint = asyncio.run(
-        api.footprint(symbol=api.settings.symbol, interval="5m", candles=96, aggregation="1.00", start=start, end=end,
+        api.footprint(symbol=api.settings.symbol, exchange=api.DEFAULT_EXCHANGE, interval="5m", candles=96, aggregation="1.00", start=start, end=end,
                       imbalance_ratio="3", stacked_minimum=3, value_area_percent="0.70", session_timezone="UTC",
                       session_start_hour=0, include_sessions=False)
     )
@@ -285,3 +302,69 @@ def test_signal_evidence_matches_the_footprint_rows() -> None:
             checked += 1
     if not checked:
         pytest.skip("no absorption, divergence or sweep signals to check in the window")
+
+
+def test_backtest_on_clickhouse_prices_equals_the_in_memory_reference() -> None:
+    """The SQL price source must give exactly the trades the reference list source gives."""
+    from app.markets import MARKETS
+    from app.research import ListPriceSource, StrategyRules, run_backtest
+    from app.research_api import ClickHousePriceSource
+    from app.signals import SignalParameters, detect_signals
+
+    market = MARKETS[api.DEFAULT_EXCHANGE]
+    end_epoch = int(datetime.now(timezone.utc).timestamp()) // 60 * 60 - 600
+    start_epoch = end_epoch - 12 * 3600
+    bars = asyncio.run(
+        api.load_signal_bars(
+            exchange=market.exchange, symbol=market.symbol, seconds=60, first_epoch=start_epoch, end_epoch=end_epoch,
+            aggregation_units=aggregation_to_units(Decimal("1")), parameters=SignalParameters(),
+        )
+    )
+    signals = [signal for signal in detect_signals(bars) if signal.time.timestamp() >= start_epoch]
+    if len(signals) < 5:
+        pytest.skip("too few signals in the window")
+    start = datetime.fromtimestamp(start_epoch - 3600, timezone.utc)
+    end = datetime.fromtimestamp(end_epoch, timezone.utc)
+    ch = api.client()
+    try:
+        rows = ch.query(
+            """SELECT event_time, price FROM trades WHERE exchange={exchange:String} AND symbol={symbol:String}
+               AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}""",
+            parameters={"exchange": market.exchange, "symbol": market.symbol, "start": start, "end": end},
+        ).result_rows
+    finally:
+        ch.close()
+    reference = ListPriceSource([(api._utc(time), Decimal(str(price))) for time, price in rows])
+    for rules in (
+        StrategyRules(kinds=frozenset({"absorption", "exhaustion", "trapped_traders", "liquidity_sweep", "delta_divergence"}), slippage_ticks=1),
+        StrategyRules(kinds=frozenset({"absorption", "liquidity_sweep"}), stop_mode="fixed", stop_distance=Decimal("25"), target_r=Decimal("1.5"), target_fill="touch"),
+    ):
+        source = ClickHousePriceSource(market)
+        try:
+            from_sql = run_backtest(bars, signals, rules, source, tick=market.price_tick, data_end=end)
+        finally:
+            source.close()
+        expected = run_backtest(bars, signals, rules, reference, tick=market.price_tick, data_end=end)
+        assert from_sql.trades == expected.trades
+        assert from_sql.skipped == expected.skipped
+        assert from_sql.trades, "the window should produce trades"
+
+
+def test_research_endpoints_on_stored_data() -> None:
+    from app import research_api
+
+    end = datetime.fromtimestamp(int(datetime.now(timezone.utc).timestamp()) // 300 * 300, timezone.utc)
+    start = end - timedelta(hours=24)
+    stats = asyncio.run(research_api.signal_stats(exchange=api.DEFAULT_EXCHANGE, interval="5m", aggregation="1", start=start, end=end, horizons="1,3,6"))
+    assert stats["coverage"]["bars"] == 288
+    assert {group["direction"] for group in stats["groups"]} <= {"bullish", "bearish"}
+    baseline = stats["baseline"]["bullish"]["1"]
+    down = stats["baseline"]["bearish"]["1"]
+    # Bullish and bearish baselines are the same moves with opposite signs.
+    assert baseline["count"] == down["count"] and abs(baseline["mean_move"] + down["mean_move"]) < 1e-6
+    result = asyncio.run(research_api.backtest(research_api.BacktestRequest(exchange=api.DEFAULT_EXCHANGE, interval="5m", start=start, end=end)))
+    summary = result["summary"]
+    assert summary["trades"] == len(result["trades"]) == len(result["equity_curve"])
+    assert result["signals_considered"] == summary["trades"] + sum(result["skipped"].values())
+    if result["trades"]:
+        assert Decimal(result["equity_curve"][-1]["net"]) == Decimal(summary["net"])

@@ -70,7 +70,7 @@ export const DepthLadder = memo(function DepthLadder({
         })}
         {!rows.length && <p className="empty">No order book snapshot yet.</p>}
       </div>
-      <footer>Resting: latest snapshot (top 25 levels per side); outlined = wall (≥ 3× average row). Sold/Bought: traded this UTC session.</footer>
+      <footer>Resting: latest snapshot{book ? ` (top ${Math.max(book.bids.length, book.asks.length)} levels per side)` : ""}; outlined = wall (≥ 3× average row). Sold/Bought: traded this UTC session.</footer>
     </section>
   );
 });

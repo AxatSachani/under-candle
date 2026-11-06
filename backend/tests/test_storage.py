@@ -59,7 +59,7 @@ def make_storage(monkeypatch, *, insert_failures: int = 0, redis_fails: bool = F
 def trade() -> Trade:
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     return Trade(
-        event_time=now, received_at=now, exchange="EXCHANGE_2", symbol="BTCUSDT",
+        event_time=now, received_at=now, exchange="BINANCE_USDM", symbol="BTCUSDT",
         price=Decimal("80000.1"), quantity=Decimal("0.004"), quote_quantity=Decimal("320.0004"),
         aggressor_side="BUY", buyer_is_maker=False, raw_payload="{}",
     )
@@ -113,7 +113,7 @@ def snapshot():
 
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     return OrderBookSnapshot(
-        event_time=now, received_at=now, exchange="EXCHANGE_2", symbol="BTCUSDT",
+        event_time=now, received_at=now, exchange="BINANCE_USDM", symbol="BTCUSDT",
         bids=((Decimal("76090.1"), Decimal("0.596")),), asks=((Decimal("76090.2"), Decimal("4.912")),),
         raw_payload="{}",
     )
@@ -160,3 +160,34 @@ def test_each_table_writer_uses_its_own_clickhouse_client(monkeypatch) -> None:
     storage = storage_module.Storage()
     clients = {id(storage.ch), id(storage.trades.client), id(storage.books.client)}
     assert len(clients) == 3
+
+
+def test_backfilled_trades_are_stored_but_not_published_or_listened_to(monkeypatch) -> None:
+    async def run() -> None:
+        storage, clickhouse, redis = make_storage(monkeypatch)
+        heard = []
+        storage.trade_listeners.append(heard.append)
+        await storage.start()
+        await storage.save_trade(trade(), live=False)
+        await storage.save_trade(trade())
+        await storage.close()
+        assert storage.status()["inserted"] == 2
+        assert len(redis.published) == 1 and len(heard) == 1
+
+    asyncio.run(run())
+
+
+def test_a_failing_listener_does_not_stop_ingestion(monkeypatch) -> None:
+    async def run() -> None:
+        storage, _, redis = make_storage(monkeypatch)
+
+        def broken(_trade) -> None:
+            raise RuntimeError("listener bug")
+
+        storage.trade_listeners.append(broken)
+        await storage.start()
+        await storage.save_trade(trade())
+        await storage.close()
+        assert storage.status()["inserted"] == 1 and storage.listener_errors == 1 and len(redis.published) == 1
+
+    asyncio.run(run())

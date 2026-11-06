@@ -1,0 +1,475 @@
+"""Alerts (Phase 5): rules evaluated live by the ingesting backend, delivered in the app.
+
+Rule types:
+- price: a trade crosses a level (above, below, or either way).
+- large_order: an aggressive order (fills sharing a millisecond and side, summed) reaches a size.
+- signal: a Phase 4 signal on a bar that just closed (never a provisional one).
+- bar_delta: a bar closes with |delta| at or above a threshold.
+- feed: no market data from an exchange for a number of seconds.
+
+Rules and fired alerts are stored in ClickHouse; fired alerts are also published on the
+Redis `alerts` channel, which /ws/market forwards to the browser. Only trades that are
+live (not re-fetched history) are evaluated, and nothing is evaluated retroactively after
+a restart. Alerts describe market data; they are not trade instructions.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Annotated, Any, Literal, Union
+
+import orjson
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
+
+from . import api
+from .config import settings
+from .footprint import aggregation_to_units
+from .markets import DEFAULT_EXCHANGE, MARKETS
+from .models import Trade
+from .signals import SignalParameters, detect_signals
+
+logger = logging.getLogger("orderflow.alerts")
+
+# A trade older than this when it reaches the engine is history (e.g. a backfill), not news.
+LIVE_TRADE_SECONDS = 30
+# Wait this long after a bar ends before reading it, so its last trades are stored.
+BAR_SETTLE_SECONDS = 3
+RULE_REFRESH_SECONDS = 10
+SIGNAL_KINDS = Literal["absorption", "exhaustion", "trapped_traders", "liquidity_sweep", "delta_divergence"]
+CHANNEL = "alerts"
+
+
+class RuleBase(BaseModel):
+    name: str = Field(default="", max_length=120)
+    enabled: bool = True
+    exchange: str = DEFAULT_EXCHANGE
+    # "once" disables the rule after it fires; "every" re-arms after the cooldown.
+    repeat: Literal["once", "every"] = "every"
+    cooldown_seconds: int = Field(default=60, ge=0, le=86_400)
+
+    @field_validator("exchange")
+    @classmethod
+    def known_exchange(cls, value: str) -> str:
+        if value not in MARKETS:
+            raise ValueError(f"unknown exchange; one of {list(MARKETS)}")
+        return value
+
+
+class PriceRule(RuleBase):
+    type: Literal["price"] = "price"
+    price: Decimal = Field(gt=0)
+    direction: Literal["above", "below", "cross"] = "cross"
+
+
+class LargeOrderRule(RuleBase):
+    type: Literal["large_order"] = "large_order"
+    min_quantity: Decimal = Field(gt=0)
+    side: Literal["any", "BUY", "SELL"] = "any"
+
+
+class SignalRule(RuleBase):
+    type: Literal["signal"] = "signal"
+    interval: Literal["1m", "3m", "5m", "15m", "30m", "1h"] = "5m"
+    aggregation: str = "1"
+    kinds: list[SIGNAL_KINDS] = Field(default_factory=lambda: ["absorption", "exhaustion", "trapped_traders", "liquidity_sweep", "delta_divergence"], min_length=1)
+    directions: list[Literal["bullish", "bearish"]] = Field(default_factory=lambda: ["bullish", "bearish"], min_length=1)
+    mtf_filter: Literal["any", "with", "not_against"] = "any"
+
+
+class BarDeltaRule(RuleBase):
+    type: Literal["bar_delta"] = "bar_delta"
+    interval: Literal["1m", "3m", "5m", "15m", "30m", "1h"] = "5m"
+    threshold: Decimal = Field(gt=0)
+    side: Literal["any", "positive", "negative"] = "any"
+
+
+class FeedRule(RuleBase):
+    type: Literal["feed"] = "feed"
+    stale_seconds: int = Field(default=30, ge=5, le=3600)
+
+
+RuleDefinition = Annotated[Union[PriceRule, LargeOrderRule, SignalRule, BarDeltaRule, FeedRule], Field(discriminator="type")]
+RULE_ADAPTER: TypeAdapter = TypeAdapter(RuleDefinition)
+
+
+@dataclass
+class StoredRule:
+    id: str
+    version: int
+    definition: Any  # one of the rule models
+
+
+@dataclass(frozen=True)
+class Fired:
+    rule: StoredRule
+    event_time: datetime
+    message: str
+    details: dict
+
+
+def price_crossed(direction: str, level: Decimal, previous: Decimal, price: Decimal) -> bool:
+    """A move from `previous` to `price` reaches `level` from below (above) or above (below)."""
+    up = previous < level <= price
+    down = previous > level >= price
+    return up if direction == "above" else down if direction == "below" else up or down
+
+
+def _fmt(value: Decimal) -> str:
+    return format(value.normalize(), "f")
+
+
+class AlertEngine:
+    def __init__(self, storage: Any, feeds: dict[str, Any], *, evaluate: bool):
+        self.storage = storage
+        self.feeds = feeds
+        self.evaluate = evaluate
+        self.rules: dict[str, StoredRule] = {}
+        self.last_fired: dict[str, datetime] = {}
+        self.last_price: dict[str, Decimal] = {}
+        # exchange -> (event time, side, summed quantity, notional) of the order being printed.
+        self.order: dict[str, tuple[datetime, str, Decimal, Decimal]] = {}
+        self.bars_done: dict[tuple, datetime] = {}
+        self.feed_down: set[str] = set()
+        self.queue: asyncio.Queue[Fired] = asyncio.Queue(maxsize=10_000)
+        self.tasks: list[asyncio.Task] = []
+        self.fired = 0
+        self.dropped = 0
+        self.skipped_history = 0
+        self.errors = 0
+        self.last_error: str | None = None
+
+    # -- rules ------------------------------------------------------------------------
+
+    def _load_rules(self) -> dict[str, StoredRule]:
+        ch = api.client()
+        try:
+            rows = ch.query("SELECT id, version, definition FROM alert_rules FINAL WHERE deleted = 0 ORDER BY id").result_rows
+        finally:
+            ch.close()
+        rules = {}
+        for rule_id, version, definition in rows:
+            try:
+                rules[rule_id] = StoredRule(rule_id, int(version), RULE_ADAPTER.validate_json(definition))
+            except Exception:
+                logger.exception("Ignoring unreadable alert rule %s", rule_id)
+        return rules
+
+    def _write_rule(self, rule_id: str, version: int, definition: Any | None) -> None:
+        ch = api.client()
+        try:
+            ch.insert(
+                "alert_rules",
+                [[rule_id, version, 0 if definition is not None else 1, datetime.now(timezone.utc),
+                  orjson.dumps(definition.model_dump(mode="json")).decode() if definition is not None else ""]],
+                column_names=["id", "version", "deleted", "updated_at", "definition"],
+            )
+        finally:
+            ch.close()
+
+    async def refresh(self) -> None:
+        self.rules = await asyncio.to_thread(self._load_rules)
+
+    async def save(self, rule_id: str | None, definition: Any) -> StoredRule:
+        current = self.rules.get(rule_id) if rule_id else None
+        if rule_id and current is None:
+            raise KeyError(rule_id)
+        stored = StoredRule(rule_id or uuid.uuid4().hex, (current.version + 1) if current else 1, definition)
+        await asyncio.to_thread(self._write_rule, stored.id, stored.version, definition)
+        self.rules[stored.id] = stored
+        self.last_fired.pop(stored.id, None)
+        return stored
+
+    async def delete(self, rule_id: str) -> None:
+        current = self.rules.get(rule_id)
+        if current is None:
+            raise KeyError(rule_id)
+        await asyncio.to_thread(self._write_rule, rule_id, current.version + 1, None)
+        self.rules.pop(rule_id, None)
+
+    def _active(self, kind: str, exchange: str | None = None) -> list[StoredRule]:
+        return [
+            rule for rule in self.rules.values()
+            if rule.definition.enabled and rule.definition.type == kind and (exchange is None or rule.definition.exchange == exchange)
+        ]
+
+    def _ready(self, rule: StoredRule, now: datetime) -> bool:
+        last = self.last_fired.get(rule.id)
+        if last is None:
+            return True
+        # A "once" rule is disabled when its alert is stored; never fire it twice meanwhile.
+        return rule.definition.repeat != "once" and (now - last).total_seconds() >= rule.definition.cooldown_seconds
+
+    def _fire(self, rule: StoredRule, event_time: datetime, message: str, details: dict) -> None:
+        now = datetime.now(timezone.utc)
+        if not self._ready(rule, now):
+            return
+        self.last_fired[rule.id] = now
+        try:
+            self.queue.put_nowait(Fired(rule, event_time, message, details))
+        except asyncio.QueueFull:
+            self.dropped += 1
+
+    # -- live trades ------------------------------------------------------------------
+
+    def on_trade(self, trade: Trade) -> None:
+        """Storage listener: price and large-order rules, on live trades only."""
+        now = datetime.now(timezone.utc)
+        if (now - trade.event_time).total_seconds() > LIVE_TRADE_SECONDS:
+            self.skipped_history += 1
+            return
+        exchange = trade.exchange
+        previous = self.last_price.get(exchange)
+        self.last_price[exchange] = trade.price
+        if previous is not None:
+            for rule in self._active("price", exchange):
+                definition = rule.definition
+                if price_crossed(definition.direction, definition.price, previous, trade.price):
+                    moved = "up through" if trade.price >= definition.price else "down through"
+                    self._fire(rule, trade.event_time, f"{trade.symbol} traded {moved} {_fmt(definition.price)} (last {_fmt(trade.price)})",
+                               {"price": str(trade.price), "level": str(definition.price)})
+
+        order = self.order.get(exchange)
+        if order and order[0] == trade.event_time and order[1] == trade.aggressor_side:
+            before = order[2]
+            order = (order[0], order[1], order[2] + trade.quantity, order[3] + trade.price * trade.quantity)
+        else:
+            before = Decimal(0)
+            order = (trade.event_time, trade.aggressor_side, trade.quantity, trade.price * trade.quantity)
+        self.order[exchange] = order
+        for rule in self._active("large_order", exchange):
+            definition = rule.definition
+            if definition.side not in ("any", order[1]):
+                continue
+            if before < definition.min_quantity <= order[2]:
+                vwap = (order[3] / order[2]).quantize(Decimal("0.01"))
+                self._fire(rule, order[0], f"{trade.symbol} aggressive {'buy' if order[1] == 'BUY' else 'sell'} of {_fmt(order[2])} BTC at ~{_fmt(vwap)}",
+                           {"side": order[1], "quantity": str(order[2]), "vwap": str(vwap)})
+
+    # -- closed bars ------------------------------------------------------------------
+
+    async def _check_bars(self, now: datetime) -> None:
+        groups: dict[tuple, list[StoredRule]] = {}
+        for rule in self._active("signal") + self._active("bar_delta"):
+            definition = rule.definition
+            key = (definition.type, definition.exchange, definition.interval, getattr(definition, "aggregation", ""))
+            groups.setdefault(key, []).append(rule)
+        for key, rules in groups.items():
+            kind, exchange, interval, aggregation = key
+            seconds = api.INTERVALS[interval]
+            settled = int((now - timedelta(seconds=BAR_SETTLE_SECONDS)).timestamp()) // seconds * seconds
+            bar_start = datetime.fromtimestamp(settled - seconds, timezone.utc)
+            done = self.bars_done.get(key)
+            self.bars_done[key] = bar_start
+            # The first look at a group only records where to start: no alerts for the past.
+            if done is None or bar_start <= done:
+                continue
+            market = MARKETS[exchange]
+            if kind == "bar_delta":
+                delta = await asyncio.to_thread(
+                    api.query_delta, exchange=exchange, symbol=market.symbol, start=bar_start, end=bar_start + timedelta(seconds=seconds)
+                )
+                for rule in rules:
+                    definition = rule.definition
+                    if abs(delta) >= definition.threshold and (definition.side == "any" or (delta > 0) == (definition.side == "positive")):
+                        self._fire(rule, bar_start, f"{market.symbol} {interval} bar closed with delta {'+' if delta > 0 else ''}{_fmt(delta)} BTC",
+                                   {"interval": interval, "delta": str(delta), "bar_start": bar_start.isoformat()})
+                continue
+            parameters = SignalParameters()
+            units = aggregation_to_units(Decimal(aggregation))
+            bars = await api.load_signal_bars(
+                exchange=exchange, symbol=market.symbol, seconds=seconds,
+                first_epoch=int(bar_start.timestamp()), end_epoch=int(bar_start.timestamp()) + seconds,
+                aggregation_units=units, parameters=parameters,
+            )
+            found = [signal for signal in detect_signals(bars, parameters) if signal.time == bar_start and not signal.provisional]
+            for signal in found:
+                agreement = (signal.mtf or {}).get("flow_agreement", "unknown")
+                for rule in rules:
+                    definition = rule.definition
+                    if signal.kind not in definition.kinds or signal.direction not in definition.directions:
+                        continue
+                    if (definition.mtf_filter == "with" and agreement != "with") or (definition.mtf_filter == "not_against" and agreement == "against"):
+                        continue
+                    self._fire(rule, signal.time, f"{market.symbol} {interval}: {signal.summary}", {
+                        "interval": interval, "signal_kind": signal.kind, "direction": signal.direction,
+                        "price": api.units_string(signal.price_units), "bar_start": signal.time.isoformat(), "mtf": agreement,
+                    })
+
+    def _check_feeds(self, now: datetime) -> None:
+        for rule in self._active("feed"):
+            exchange = rule.definition.exchange
+            feed = self.feeds.get(exchange)
+            last = getattr(feed, "last_message_at", None)
+            silent = last is None or (now - last).total_seconds() >= rule.definition.stale_seconds
+            key = f"{rule.id}:{exchange}"
+            if silent and key not in self.feed_down:
+                self.feed_down.add(key)
+                self._fire(rule, now, f"No market data from {MARKETS[exchange].label} for {rule.definition.stale_seconds}s or more",
+                           {"last_message_at": last.isoformat() if last else None})
+            elif not silent:
+                self.feed_down.discard(key)
+
+    # -- delivery ---------------------------------------------------------------------
+
+    def _store_event(self, event_id: str, fired: Fired, fired_at: datetime) -> None:
+        ch = api.client()
+        try:
+            definition = fired.rule.definition
+            ch.insert(
+                "alert_events",
+                [[event_id, fired.rule.id, definition.name, fired_at, fired.event_time, definition.exchange,
+                  MARKETS[definition.exchange].symbol, definition.type, fired.message, orjson.dumps(fired.details).decode()]],
+                column_names=["id", "rule_id", "rule_name", "fired_at", "event_time", "exchange", "symbol", "kind", "message", "details"],
+            )
+        finally:
+            ch.close()
+
+    async def _deliver(self) -> None:
+        while True:
+            fired = await self.queue.get()
+            fired_at = datetime.now(timezone.utc)
+            event_id = uuid.uuid4().hex
+            definition = fired.rule.definition
+            try:
+                await asyncio.to_thread(self._store_event, event_id, fired, fired_at)
+                if definition.repeat == "once":
+                    await self.save(fired.rule.id, definition.model_copy(update={"enabled": False}))
+            except Exception as exc:
+                self.errors += 1
+                self.last_error = f"storing alert failed: {exc}"
+                logger.exception("Could not store alert for rule %s", fired.rule.id)
+            self.fired += 1
+            payload = {
+                "type": "alert", "id": event_id, "rule_id": fired.rule.id, "rule_name": definition.name,
+                "kind": definition.type, "exchange": definition.exchange, "fired_at": fired_at.isoformat(),
+                "event_time": fired.event_time.isoformat(), "message": fired.message, "details": fired.details,
+            }
+            await self.storage._publish(CHANNEL, orjson.dumps(payload).decode())
+
+    async def _loop(self) -> None:
+        refreshed = datetime.min.replace(tzinfo=timezone.utc)
+        while True:
+            now = datetime.now(timezone.utc)
+            try:
+                if (now - refreshed).total_seconds() >= RULE_REFRESH_SECONDS:
+                    # Picks up rules edited through another API process.
+                    await self.refresh()
+                    refreshed = now
+                await self._check_bars(now)
+                self._check_feeds(now)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.errors += 1
+                self.last_error = str(exc)
+                logger.exception("Alert evaluation failed")
+            await asyncio.sleep(1)
+
+    async def start(self) -> None:
+        try:
+            await self.refresh()
+        except Exception:
+            logger.exception("Could not load alert rules")
+        if self.evaluate:
+            self.storage.trade_listeners.append(self.on_trade)
+            self.tasks = [asyncio.create_task(self._loop()), asyncio.create_task(self._deliver())]
+
+    async def stop(self) -> None:
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+
+    def status(self) -> dict[str, object]:
+        return {
+            "evaluating": self.evaluate,
+            "rules": len(self.rules),
+            "enabled_rules": sum(1 for rule in self.rules.values() if rule.definition.enabled),
+            "fired": self.fired,
+            "dropped": self.dropped,
+            "skipped_history_trades": self.skipped_history,
+            "errors": self.errors,
+            "last_error": self.last_error,
+        }
+
+
+# -- API ----------------------------------------------------------------------------------
+
+router = APIRouter()
+
+
+def _engine(request: Request) -> AlertEngine:
+    engine = getattr(request.app.state, "alerts", None)
+    if engine is None:
+        raise HTTPException(status_code=503, detail="alert engine not running")
+    return engine
+
+
+def _rule_json(rule: StoredRule) -> dict[str, object]:
+    return {"id": rule.id, "version": rule.version, **rule.definition.model_dump(mode="json")}
+
+
+@router.get("/api/v1/alerts/rules")
+async def list_rules(request: Request) -> dict[str, object]:
+    engine = _engine(request)
+    return {"status": engine.status(), "rules": [_rule_json(rule) for rule in sorted(engine.rules.values(), key=lambda item: item.id)]}
+
+
+@router.post("/api/v1/alerts/rules", status_code=201)
+async def create_rule(request: Request, definition: RuleDefinition) -> dict[str, object]:
+    _validate(definition)
+    return _rule_json(await _engine(request).save(None, definition))
+
+
+@router.put("/api/v1/alerts/rules/{rule_id}")
+async def update_rule(request: Request, rule_id: str, definition: RuleDefinition) -> dict[str, object]:
+    _validate(definition)
+    try:
+        return _rule_json(await _engine(request).save(rule_id, definition))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="no such rule") from exc
+
+
+@router.delete("/api/v1/alerts/rules/{rule_id}", status_code=204)
+async def delete_rule(request: Request, rule_id: str) -> None:
+    try:
+        await _engine(request).delete(rule_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="no such rule") from exc
+
+
+def _validate(definition: Any) -> None:
+    if definition.type == "signal":
+        api.parse_aggregation(definition.aggregation, definition.exchange)
+
+
+def query_events(limit: int) -> list[dict[str, object]]:
+    ch = api.client()
+    try:
+        rows = ch.query(
+            """
+            SELECT id, rule_id, rule_name, fired_at, event_time, exchange, kind, message, details
+            FROM alert_events ORDER BY fired_at DESC LIMIT {limit:UInt32}
+            """,
+            parameters={"limit": limit},
+        ).result_rows
+    finally:
+        ch.close()
+    return [
+        {
+            "type": "alert", "id": event_id, "rule_id": rule_id, "rule_name": rule_name,
+            "fired_at": api._utc(fired_at).isoformat(), "event_time": api._utc(event_time).isoformat(),
+            "exchange": exchange, "kind": kind, "message": message, "details": orjson.loads(details) if details else {},
+        }
+        for event_id, rule_id, rule_name, fired_at, event_time, exchange, kind, message, details in rows
+    ]
+
+
+@router.get("/api/v1/alerts/events")
+async def list_events(limit: int = Query(default=100, ge=1, le=1000)) -> dict[str, object]:
+    return {"events": await asyncio.to_thread(query_events, limit)}

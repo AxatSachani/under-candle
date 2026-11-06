@@ -90,7 +90,8 @@ export type LargeOrder = {
   fills: number;
 };
 
-export type FeedGap = { start: string; end: string; seconds: number };
+/** No order book snapshots for a while. `trades_complete`: trades were recovered by ID (Binance); null = unknown. */
+export type FeedGap = { start: string; end: string; seconds: number; trades_complete?: boolean | null };
 
 export type SignalKind = "absorption" | "exhaustion" | "trapped_traders" | "liquidity_sweep" | "delta_divergence";
 
@@ -114,4 +115,56 @@ export type OrderFlowSignal = {
     flow_agreement: "with" | "against" | "neutral" | "unknown";
     current_agreement: "with" | "against" | "neutral" | "unknown";
   } | null;
+};
+
+/** A recorded market (GET /api/v1/markets); `exchange` selects it in every API call. */
+export type Market = {
+  provider: string;
+  label: string;
+  exchange: string;
+  symbol: string;
+  price_tick: string;
+  price_tick_verified: boolean;
+  trade_ids: boolean;
+  depth_levels: number;
+  book_interval_ms: number;
+  display_aggregations: string[];
+  display_aggregation_default: string;
+};
+
+export type AlertRuleType = "price" | "large_order" | "signal" | "bar_delta" | "feed";
+
+export type AlertRule = {
+  id: string;
+  version: number;
+  type: AlertRuleType;
+  name: string;
+  enabled: boolean;
+  exchange: string;
+  repeat: "once" | "every";
+  cooldown_seconds: number;
+  price?: string;
+  direction?: "above" | "below" | "cross";
+  min_quantity?: string;
+  side?: string;
+  interval?: string;
+  aggregation?: string;
+  kinds?: SignalKind[];
+  directions?: ("bullish" | "bearish")[];
+  mtf_filter?: "any" | "with" | "not_against";
+  threshold?: string;
+  stale_seconds?: number;
+};
+
+export type AlertEvent = {
+  type: "alert";
+  id: string;
+  rule_id: string;
+  rule_name: string;
+  kind: AlertRuleType;
+  exchange: string;
+  fired_at: string;
+  event_time: string;
+  message: string;
+  details: Record<string, unknown>;
 };

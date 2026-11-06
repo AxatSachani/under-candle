@@ -1,18 +1,22 @@
 "use client";
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertsPanel, type AlertDraft } from "./components/alerts-panel";
 import { DepthChart } from "./components/depth-chart";
 import { DepthLadder } from "./components/depth-ladder";
 import { FootprintCanvas } from "./components/footprint-canvas";
 import {
+  REPLAY_SPEEDS,
+  advanceClock,
+  barsSince,
   formatQuantity,
-  historicalRange,
   indexHeatmap,
   indexProfile,
+  isAlertEvent,
   isBookSnapshot,
   isFootprintResponse,
   isHeatmapResponse,
-  isMarketStatus,
+  isMarketList,
   isSignalList,
   isTapeTrade,
   mergeBars,
@@ -20,16 +24,21 @@ import {
   mergeLargeOrders,
   mergeSignals,
   mergeTape,
+  replayRange,
   rowSizeLabel,
   signalKey,
+  toLocalInput,
 } from "./components/footprint-data";
 import type {
+  AlertEvent,
+  AlertRule,
   BookSnapshot,
   FeedGap,
   FootprintResponse,
   FootprintView,
   HeatmapResponse,
   LargeOrder,
+  Market,
   OrderFlowSignal,
   SignalKind,
   TapeTrade,
@@ -37,12 +46,13 @@ import type {
 import { SignalList } from "./components/signal-list";
 import { TimeAndSales } from "./components/time-and-sales";
 
-// Book snapshots arrive ~5/s; the footprint must not re-render for them.
+// Book snapshots arrive several times a second; the footprint must not re-render for them.
 const Footprint = memo(FootprintCanvas);
 const EMPTY_ORDERS: LargeOrder[] = [];
 const EMPTY_SIGNALS: OrderFlowSignal[] = [];
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const DEFAULT_EXCHANGE = "BINANCE_USDM";
 const INTERVALS = ["1m", "3m", "5m", "15m", "30m", "1h"] as const;
 const INTERVAL_SECONDS: Record<(typeof INTERVALS)[number], number> = { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600 };
 const HISTORY = ["50", "100", "200"] as const;
@@ -51,24 +61,39 @@ const HISTORY = ["50", "100", "200"] as const;
 const FULL_REFRESH_MS = 60_000;
 const LIVE_REFRESH_MS = 2_000;
 const LIVE_CANDLES = 2;
+// A replay advances its clock and re-reads the bars it touched this often.
+const REPLAY_TICK_MS = 500;
+// Gaps are re-read every this many replay frames.
+const REPLAY_GAP_EVERY = 10;
 const TAPE_LIMIT = 300;
+const TOAST_MS = 10_000;
 const SETTINGS_KEY = "orderflow.terminal.settings.v1";
-const BIG_TRADE_OPTIONS = ["off", "0.5", "1", "2", "5"] as const;
+const BIG_TRADE_OPTIONS = ["off", "0.5", "1", "2", "5", "10", "25"] as const;
 const SIGNAL_KINDS: SignalKind[] = ["absorption", "exhaustion", "trapped_traders", "liquidity_sweep", "delta_divergence"];
 
+type BigTrades = (typeof BIG_TRADE_OPTIONS)[number];
+// Binance BTCUSDT prints thousands of 1 BTC fills a day; 10 BTC keeps bubbles meaningful.
+const DEFAULT_BIG_TRADES: BigTrades = "10";
+
 type Settings = {
+  exchange: string;
   interval: (typeof INTERVALS)[number];
   aggregation: string;
   history: (typeof HISTORY)[number];
   view: FootprintView;
   showHeatmap: boolean;
   brightness: number;
-  bigTrades: (typeof BIG_TRADE_OPTIONS)[number];
+  /** Big-trade threshold per market (typical order sizes differ by venue). */
+  bigTrades: Record<string, BigTrades>;
   showSignals: boolean;
   signalKinds: SignalKind[];
+  notify: { sound: boolean; desktop: boolean };
 };
 
-const DEFAULT_SETTINGS: Settings = { interval: "5m", aggregation: "1", history: "100", view: "cluster", showHeatmap: true, brightness: 25, bigTrades: "1", showSignals: true, signalKinds: SIGNAL_KINDS };
+const DEFAULT_SETTINGS: Settings = {
+  exchange: DEFAULT_EXCHANGE, interval: "5m", aggregation: "1", history: "100", view: "cluster", showHeatmap: true, brightness: 25,
+  bigTrades: {}, showSignals: true, signalKinds: SIGNAL_KINDS, notify: { sound: true, desktop: false },
+};
 
 // Per-viewer convenience only; storage can be unavailable (private mode), so failures are ignored.
 function loadSettings(): Settings {
@@ -76,17 +101,27 @@ function loadSettings(): Settings {
     const stored = JSON.parse(window.localStorage.getItem(SETTINGS_KEY) ?? "null") as Partial<Settings> | null;
     if (!stored) return DEFAULT_SETTINGS;
     return {
+      exchange: typeof stored.exchange === "string" ? stored.exchange : DEFAULT_SETTINGS.exchange,
       interval: INTERVALS.includes(stored.interval as Settings["interval"]) ? (stored.interval as Settings["interval"]) : DEFAULT_SETTINGS.interval,
       aggregation: typeof stored.aggregation === "string" ? stored.aggregation : DEFAULT_SETTINGS.aggregation,
       history: HISTORY.includes(stored.history as Settings["history"]) ? (stored.history as Settings["history"]) : DEFAULT_SETTINGS.history,
       view: stored.view === "hybrid" ? "hybrid" : "cluster",
       showHeatmap: typeof stored.showHeatmap === "boolean" ? stored.showHeatmap : DEFAULT_SETTINGS.showHeatmap,
       brightness: typeof stored.brightness === "number" ? Math.min(100, Math.max(0, stored.brightness)) : DEFAULT_SETTINGS.brightness,
-      bigTrades: BIG_TRADE_OPTIONS.includes(stored.bigTrades as Settings["bigTrades"]) ? (stored.bigTrades as Settings["bigTrades"]) : DEFAULT_SETTINGS.bigTrades,
+      bigTrades: Object.fromEntries(
+        // Older saves held one threshold for a market that is no longer recorded; it is dropped.
+        Object.entries(typeof stored.bigTrades === "object" && stored.bigTrades ? stored.bigTrades : {}).filter(
+          ([, value]) => BIG_TRADE_OPTIONS.includes(value as BigTrades),
+        ),
+      ) as Record<string, BigTrades>,
       showSignals: typeof stored.showSignals === "boolean" ? stored.showSignals : DEFAULT_SETTINGS.showSignals,
       signalKinds: Array.isArray(stored.signalKinds)
         ? SIGNAL_KINDS.filter((kind) => (stored.signalKinds as unknown[]).includes(kind))
         : DEFAULT_SETTINGS.signalKinds,
+      notify: {
+        sound: typeof stored.notify?.sound === "boolean" ? stored.notify.sound : true,
+        desktop: typeof stored.notify?.desktop === "boolean" ? stored.notify.desktop : false,
+      },
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -103,24 +138,47 @@ const numberOrZero = (value: string | null | undefined): number => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 
-const priceText = (value: string | null | undefined): string => {
+const priceText = (value: string | number | null | undefined): string => {
   if (value === null || value === undefined) return "—";
   return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(Number(value));
 };
 
 const signed = (value: number) => (value > 0 ? `+${formatQuantity(value)}` : formatQuantity(value));
+const clockFormat = new Intl.DateTimeFormat([], { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+
+/** Two short tones; browsers allow audio once the page has had a user gesture. */
+function beep() {
+  try {
+    const context = new AudioContext();
+    [880, 1320].forEach((frequency, index) => {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.frequency.value = frequency;
+      gain.gain.setValueAtTime(0.12, context.currentTime + index * 0.16);
+      gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + index * 0.16 + 0.15);
+      oscillator.connect(gain).connect(context.destination);
+      oscillator.start(context.currentTime + index * 0.16);
+      oscillator.stop(context.currentTime + index * 0.16 + 0.16);
+    });
+    window.setTimeout(() => void context.close(), 600);
+  } catch {
+    // No audio available: the pop-up still shows.
+  }
+}
+
+type Replay = { clock: number; playing: boolean; speed: number };
 
 export default function Home() {
   const [data, setData] = useState<FootprintResponse | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState<"connecting" | "live" | "offline">("connecting");
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [markets, setMarkets] = useState<Market[]>([]);
+  const [exchange, setExchange] = useState(DEFAULT_EXCHANGE);
   const [interval, setIntervalValue] = useState<(typeof INTERVALS)[number]>("5m");
   // Row sizes come from the API (whole multiples of the instrument tick), so the UI cannot
   // offer a size the backend rejects. "1" is the backend's default and always supported.
   const [aggregation, setAggregation] = useState("1");
-  const [rowSizes, setRowSizes] = useState<string[]>([]);
-  const [priceTick, setPriceTick] = useState<string | null>(null);
   const [history, setHistory] = useState<(typeof HISTORY)[number]>("100");
   const [view, setView] = useState<FootprintView>("cluster");
   const [trade, setTrade] = useState<TapeTrade | null>(null);
@@ -131,143 +189,230 @@ export default function Home() {
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [brightness, setBrightness] = useState(DEFAULT_SETTINGS.brightness);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
-  const [bigTrades, setBigTrades] = useState<Settings["bigTrades"]>(DEFAULT_SETTINGS.bigTrades);
+  const [bigTradesBy, setBigTradesBy] = useState<Record<string, BigTrades>>(DEFAULT_SETTINGS.bigTrades);
   const [largeOrders, setLargeOrders] = useState<LargeOrder[]>([]);
   const [gaps, setGaps] = useState<FeedGap[]>([]);
   const [signals, setSignals] = useState<OrderFlowSignal[]>([]);
   const [showSignals, setShowSignals] = useState(true);
   const [signalKinds, setSignalKinds] = useState<SignalKind[]>(SIGNAL_KINDS);
   const [focus, setFocus] = useState<{ time: number; price: number; nonce: number } | null>(null);
-  const [sideTab, setSideTab] = useState<"tape" | "signals">("tape");
+  const [sideTab, setSideTab] = useState<"tape" | "signals" | "alerts">("tape");
   const [selectedSignal, setSelectedSignal] = useState<string | null>(null);
   // Live trades that arrive before the REST tape seed are held, then de-duplicated against it.
   const tapeSeeded = useRef(false);
   const pendingTape = useRef<TapeTrade[]>([]);
-  // Empty string = live. Otherwise a local "YYYY-MM-DDTHH:mm" end time for a historical replay of stored trades.
-  const [rangeEnd, setRangeEnd] = useState("");
-  const [draftEnd, setDraftEnd] = useState("");
 
-  // Restore the viewer's last layout once on mount, then keep it saved.
+  // Replay: the chart, tape and book show stored data up to `clock` only, as it was then.
+  // The clock lives in a ref (advanced every frame); `replay` mirrors it for rendering, and
+  // `replaySession` changes on a jump, which reloads everything at the new clock.
+  const [mode, setMode] = useState<"live" | "replay">("live");
+  const [replay, setReplay] = useState<Replay>({ clock: 0, playing: false, speed: 60 });
+  const replayRef = useRef<Replay>(replay);
+  const [replaySession, setReplaySession] = useState(0);
+  const [replayTarget, setReplayTarget] = useState("");
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  const [alertRules, setAlertRules] = useState<AlertRule[]>([]);
+  const [alertEvents, setAlertEvents] = useState<AlertEvent[]>([]);
+  const [toasts, setToasts] = useState<AlertEvent[]>([]);
+  const [notify, setNotify] = useState(DEFAULT_SETTINGS.notify);
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
+  const [alertDraft, setAlertDraft] = useState<(AlertDraft & { nonce: number }) | null>(null);
+  const [priceMenu, setPriceMenu] = useState<{ x: number; y: number; price: number } | null>(null);
+
+  const market = markets.find((item) => item.exchange === exchange) ?? null;
+  const marketLabels = useMemo(() => Object.fromEntries(markets.map((item) => [item.exchange, item.label])), [markets]);
+  const bigTrades = bigTradesBy[exchange] ?? DEFAULT_BIG_TRADES;
+  const rowSizes = market?.display_aggregations ?? [];
+  const priceTick = market?.price_tick ?? null;
+
+  const jumpReplay = useCallback((clock: number, playing = false) => {
+    replayRef.current = { ...replayRef.current, clock, playing };
+    setReplay(replayRef.current);
+    setMode("replay");
+    setReplaySession((value) => value + 1);
+  }, []);
+
+  // Restore the viewer's last layout once on mount, then keep it saved. A link such as
+  // /?exchange=…&interval=…&replay=<ISO time> (from the research page) opens a paused replay.
   useEffect(() => {
     const saved = loadSettings();
-    setIntervalValue(saved.interval);
-    setAggregation(saved.aggregation);
+    const query = new URLSearchParams(window.location.search);
+    setExchange(query.get("exchange") ?? saved.exchange);
+    const linkedInterval = query.get("interval") as Settings["interval"] | null;
+    setIntervalValue(linkedInterval && INTERVALS.includes(linkedInterval) ? linkedInterval : saved.interval);
+    setAggregation(query.get("aggregation") ?? saved.aggregation);
     setHistory(saved.history);
     setView(saved.view);
     setShowHeatmap(saved.showHeatmap);
     setBrightness(saved.brightness);
-    setBigTrades(saved.bigTrades);
+    setBigTradesBy(saved.bigTrades);
     setShowSignals(saved.showSignals);
     setSignalKinds(saved.signalKinds);
+    setNotify(saved.notify);
+    const replayAt = Date.parse(query.get("replay") ?? "");
+    if (Number.isFinite(replayAt)) {
+      jumpReplay(replayAt);
+      const price = Number(query.get("price"));
+      if (Number.isFinite(price) && price > 0) setFocus({ time: replayAt, price, nonce: Date.now() });
+    }
+    // The link has done its job; a reload should not re-enter the replay.
+    if (window.location.search) window.history.replaceState(null, "", window.location.pathname);
     setSettingsLoaded(true);
-  }, []);
+  }, [jumpReplay]);
 
   useEffect(() => {
     if (!settingsLoaded) return;
     try {
-      const settings: Settings = { interval, aggregation, history, view, showHeatmap, brightness, bigTrades, showSignals, signalKinds };
+      const settings: Settings = { exchange, interval, aggregation, history, view, showHeatmap, brightness, bigTrades: bigTradesBy, showSignals, signalKinds, notify };
       window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch {
       // Storage unavailable: settings simply are not remembered.
     }
-  }, [settingsLoaded, interval, aggregation, history, view, showHeatmap, brightness, bigTrades, showSignals, signalKinds]);
+  }, [settingsLoaded, exchange, interval, aggregation, history, view, showHeatmap, brightness, bigTradesBy, showSignals, signalKinds, notify]);
 
   useEffect(() => {
-    if (!settingsLoaded) return undefined;
+    let active = true;
+    const loadMarkets = async () => {
+      try {
+        const response = await fetch(`${API}/api/v1/markets`, { cache: "no-store" });
+        if (!response.ok) throw new Error(`Markets returned HTTP ${response.status}`);
+        const body = (await response.json()) as { markets?: unknown };
+        if (!isMarketList(body.markets)) throw new Error("Markets returned an unexpected response");
+        if (active) setMarkets(body.markets);
+      } catch (error) {
+        if (active) setApiError(error instanceof Error ? error.message : "Markets unavailable");
+      }
+    };
+    void loadMarkets();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // An unknown exchange (e.g. an old saved setting) falls back to the first market; a row size
+  // the market does not offer falls back to its default.
+  useEffect(() => {
+    if (!markets.length) return;
+    const selected = markets.find((item) => item.exchange === exchange);
+    if (!selected) {
+      setExchange(markets[0].exchange);
+      return;
+    }
+    setAggregation((current) => (selected.display_aggregations.includes(current) ? current : selected.display_aggregation_default));
+  }, [markets, exchange]);
+
+  const marketReady = settingsLoaded && market !== null && market.display_aggregations.includes(aggregation);
+
+  useEffect(() => {
+    if (!marketReady) return undefined;
     let active = true;
     let fullInFlight = false;
     let liveInFlight = false;
+    let timer = 0;
     const limit = Number(history);
+    const seconds = INTERVAL_SECONDS[interval];
     const slices = HEATMAP_SLICES[interval];
+    const replaying = mode === "replay";
     setData(null);
     setHeatmap(null);
     setLargeOrders([]);
     setGaps([]);
     setSignals([]);
+    if (replaying) {
+      setTape([]);
+      setTrade(null);
+      setBook(null);
+    }
 
-    const range = rangeEnd ? historicalRange(rangeEnd, INTERVAL_SECONDS[interval], limit) : null;
-
-    const fetchFootprint = async (candles: number, sessions = true): Promise<FootprintResponse> => {
-      const parameters = new URLSearchParams({
-        symbol: "BTCUSDT",
-        interval,
-        candles: String(candles),
-        aggregation,
-        session_timezone: "UTC",
-        session_start_hour: "0",
-        sessions: String(sessions),
-      });
-      if (range) {
-        parameters.set("start", range.start);
-        parameters.set("end", range.end);
-      }
-      const response = await fetch(`${API}/api/v1/footprint?${parameters.toString()}`, { cache: "no-store" });
-      if (!response.ok) throw new Error(`Footprint API returned HTTP ${response.status}`);
-      const result: unknown = await response.json();
-      if (!isFootprintResponse(result)) throw new Error("Footprint API returned an unexpected response");
-      return result;
-    };
-
-    const fetchHeatmap = async (candles: number): Promise<HeatmapResponse> => {
-      const parameters = new URLSearchParams({ symbol: "BTCUSDT", interval, candles: String(candles), aggregation, slices: String(slices) });
-      if (range) {
-        parameters.set("start", range.start);
-        parameters.set("end", range.end);
-      }
-      const response = await fetch(`${API}/api/v1/heatmap?${parameters.toString()}`, { cache: "no-store" });
-      if (!response.ok) throw new Error(`Heatmap API returned HTTP ${response.status}`);
-      const result: unknown = await response.json();
-      if (!isHeatmapResponse(result)) throw new Error("Heatmap API returned an unexpected response");
-      return result;
-    };
-
-    const windowParameters = (candles: number) => {
-      const parameters = new URLSearchParams({ symbol: "BTCUSDT", interval, candles: String(candles) });
+    type Range = { start: string; end: string } | null;
+    const withRange = (parameters: URLSearchParams, range: Range) => {
       if (range) {
         parameters.set("start", range.start);
         parameters.set("end", range.end);
       }
       return parameters;
     };
+    const getJson = async (path: string, parameters: URLSearchParams): Promise<unknown> => {
+      const response = await fetch(`${API}${path}?${parameters.toString()}`, { cache: "no-store" });
+      if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`);
+      return response.json();
+    };
+    const base = (candles: number) => new URLSearchParams({ exchange, symbol: "BTCUSDT", interval, candles: String(candles) });
+
+    const fetchFootprint = async (candles: number, sessions: boolean, range: Range): Promise<FootprintResponse> => {
+      const parameters = base(candles);
+      for (const [key, value] of Object.entries({ aggregation, session_timezone: "UTC", session_start_hour: "0", sessions: String(sessions) })) parameters.set(key, value);
+      const result = await getJson("/api/v1/footprint", withRange(parameters, range));
+      if (!isFootprintResponse(result)) throw new Error("Footprint API returned an unexpected response");
+      return result;
+    };
+
+    const fetchHeatmap = async (candles: number, range: Range): Promise<HeatmapResponse> => {
+      const parameters = base(candles);
+      parameters.set("aggregation", aggregation);
+      parameters.set("slices", String(slices));
+      const result = await getJson("/api/v1/heatmap", withRange(parameters, range));
+      if (!isHeatmapResponse(result)) throw new Error("Heatmap API returned an unexpected response");
+      return result;
+    };
+    const settle = <T,>(promise: Promise<T>) =>
+      promise.then((value) => ({ status: "fulfilled", value }) as const, (reason: unknown) => ({ status: "rejected", reason }) as const);
 
     // Overlays are optional: a failure keeps the footprint and leaves the overlay empty.
-    const fetchOverlays = async (candles: number, includeGaps: boolean) => {
+    // `replace` swaps the whole window's overlays; otherwise the fetched bars are merged in.
+    const fetchOverlays = async (candles: number, replace: boolean, range: Range, includeGaps = replace) => {
       const requests: Promise<void>[] = [];
       if (bigTrades !== "off") {
-        const parameters = windowParameters(candles);
+        const parameters = withRange(base(candles), range);
         parameters.set("min_quantity", bigTrades);
         requests.push(
-          fetch(`${API}/api/v1/trades/large?${parameters.toString()}`, { cache: "no-store" })
-            .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
-            .then((body: { orders?: LargeOrder[] }) => {
-              if (active && Array.isArray(body.orders)) setLargeOrders((current) => (includeGaps ? body.orders ?? [] : mergeLargeOrders(current, body.orders ?? [])));
-            }),
+          getJson("/api/v1/trades/large", parameters).then((body) => {
+            const orders = (body as { orders?: LargeOrder[] }).orders;
+            if (active && Array.isArray(orders)) setLargeOrders((current) => (replace ? orders : mergeLargeOrders(current, orders)));
+          }),
         );
       }
       {
-        const parameters = windowParameters(candles);
+        const parameters = withRange(base(candles), range);
         parameters.set("aggregation", aggregation);
         requests.push(
-          fetch(`${API}/api/v1/signals?${parameters.toString()}`, { cache: "no-store" })
-            .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
-            .then((body: { signals?: unknown; range?: { start?: string } }) => {
-              if (!active || !isSignalList(body.signals)) return;
-              const incoming = body.signals;
-              const windowStart = body.range?.start ?? "";
-              setSignals((current) => (includeGaps || !windowStart ? [...incoming].reverse() : mergeSignals(current, incoming, windowStart)));
-            }),
+          getJson("/api/v1/signals", parameters).then((body) => {
+            const { signals: incoming, range: window } = body as { signals?: unknown; range?: { start?: string } };
+            if (!active || !isSignalList(incoming)) return;
+            const windowStart = window?.start ?? "";
+            setSignals((current) => (replace || !windowStart ? [...incoming].reverse() : mergeSignals(current, incoming, windowStart)));
+          }),
         );
       }
       if (includeGaps) {
+        const gapRange = replaying ? replayRange(replayRef.current.clock, seconds, limit) : range;
         requests.push(
-          fetch(`${API}/api/v1/feed/gaps?${windowParameters(candles).toString()}`, { cache: "no-store" })
-            .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
-            .then((body: { gaps?: FeedGap[] }) => {
-              if (active && Array.isArray(body.gaps)) setGaps(body.gaps);
-            }),
+          getJson("/api/v1/feed/gaps", withRange(base(limit), gapRange)).then((body) => {
+            const found = (body as { gaps?: FeedGap[] }).gaps;
+            if (active && Array.isArray(found)) setGaps(found);
+          }),
         );
       }
       await Promise.allSettled(requests);
+    };
+
+    // In a replay the tape and book come from storage at the clock, not from the stream.
+    const loadReplayTape = async (clock: number) => {
+      const at = new Date(Math.floor(clock / 1000) * 1000).toISOString();
+      const [trades, snapshot] = await Promise.allSettled([
+        getJson("/api/v1/trades/recent", new URLSearchParams({ exchange, symbol: "BTCUSDT", limit: String(TAPE_LIMIT), end: at })),
+        getJson("/api/v1/orderbook/latest", new URLSearchParams({ exchange, symbol: "BTCUSDT", at })),
+      ]);
+      if (!active) return;
+      if (trades.status === "fulfilled") {
+        const list = ((trades.value as { trades?: unknown[] }).trades ?? []).filter(isTapeTrade);
+        setTape(list);
+        setTrade(list[0] ?? null);
+      }
+      setBook(snapshot.status === "fulfilled" && isBookSnapshot((snapshot.value as { book?: unknown }).book) ? ((snapshot.value as { book: BookSnapshot }).book) : null);
     };
 
     // The heatmap is optional: its failure must not hide the footprint.
@@ -289,16 +434,15 @@ export default function Home() {
       if (fullInFlight) return;
       fullInFlight = true;
       try {
+        const range = replaying ? replayRange(replayRef.current.clock, seconds, limit) : null;
         // The footprint is shown as soon as it arrives; the heatmap and overlays fill in after.
-        const heat = fetchHeatmap(limit).then(
-          (value) => ({ status: "fulfilled", value }) as const,
-          (reason: unknown) => ({ status: "rejected", reason }) as const,
-        );
-        const result = await fetchFootprint(limit);
+        const heat = settle(fetchHeatmap(limit, range));
+        if (replaying) void loadReplayTape(replayRef.current.clock);
+        const result = await fetchFootprint(limit, true, range);
         if (!active) return;
         setData(result);
         void heat.then((outcome) => applyHeatmap(outcome, false));
-        void fetchOverlays(limit, true);
+        void fetchOverlays(limit, true, range);
         setApiError(null);
         setUpdatedAt(new Date());
       } catch (error) {
@@ -308,20 +452,24 @@ export default function Home() {
       }
     };
 
+    // Re-read the newest `candles` bars (ending at `range`, or now) and merge them in.
+    const loadRecent = async (candles: number, range: Range, sessions: boolean) => {
+      const [result, heat] = await Promise.all([fetchFootprint(candles, sessions, range), settle(fetchHeatmap(candles, range))]);
+      if (!active) return;
+      applyHeatmap(heat, true);
+      setData((current) =>
+        current ? { ...current, bars: mergeBars(current.bars, result.bars, limit), session_profiles: sessions ? result.session_profiles : current.session_profiles } : current,
+      );
+      setApiError(null);
+      setUpdatedAt(new Date());
+    };
+
     const loadLive = async () => {
       if (liveInFlight || fullInFlight) return;
       liveInFlight = true;
       try {
-        const [result, heat] = await Promise.all([fetchFootprint(LIVE_CANDLES, false), fetchHeatmap(LIVE_CANDLES).then(
-          (value) => ({ status: "fulfilled", value }) as const,
-          (reason: unknown) => ({ status: "rejected", reason }) as const,
-        )]);
-        if (!active) return;
-        applyHeatmap(heat, true);
-        void fetchOverlays(LIVE_CANDLES, false);
-        setData((current) => (current ? { ...current, bars: mergeBars(current.bars, result.bars, limit) } : current));
-        setApiError(null);
-        setUpdatedAt(new Date());
+        await loadRecent(LIVE_CANDLES, null, false);
+        void fetchOverlays(LIVE_CANDLES, false, null);
       } catch (error) {
         handleError(error);
       } finally {
@@ -330,45 +478,75 @@ export default function Home() {
     };
 
     void loadFull();
-    // A historical range is immutable stored data: load once, no polling.
-    const fullTimer = range ? 0 : window.setInterval(() => void loadFull(), FULL_REFRESH_MS);
-    const liveTimer = range ? 0 : window.setInterval(() => void loadLive(), LIVE_REFRESH_MS);
-    return () => {
-      active = false;
-      window.clearInterval(fullTimer);
-      window.clearInterval(liveTimer);
-    };
-  }, [aggregation, history, interval, rangeEnd, settingsLoaded, bigTrades]);
+    if (!replaying) {
+      const fullTimer = window.setInterval(() => void loadFull(), FULL_REFRESH_MS);
+      const liveTimer = window.setInterval(() => void loadLive(), LIVE_REFRESH_MS);
+      return () => {
+        active = false;
+        window.clearInterval(fullTimer);
+        window.clearInterval(liveTimer);
+      };
+    }
 
-  useEffect(() => {
-    let active = true;
-    const loadStatus = async () => {
-      try {
-        const response = await fetch(`${API}/api/v1/market/status`, { cache: "no-store" });
-        if (!response.ok) throw new Error(`Market status returned HTTP ${response.status}`);
-        const status: unknown = await response.json();
-        if (!isMarketStatus(status)) throw new Error("Market status returned an unexpected response");
-        if (!active) return;
-        setRowSizes(status.display_aggregations);
-        setPriceTick(status.price_tick);
-        setAggregation((current) => (status.display_aggregations.includes(current) ? current : status.display_aggregation_default));
-      } catch (error) {
-        if (active) setApiError(error instanceof Error ? error.message : "Market status unavailable");
+    // Replay frames: advance the clock by real elapsed time × speed (never into the future),
+    // then re-read every bar the clock touched since the last frame, up to the clock.
+    let previous = replayRef.current.clock;
+    let lastReal = performance.now();
+    let frames = 0;
+    const frame = async () => {
+      if (!active) return;
+      const now = performance.now();
+      const elapsed = now - lastReal;
+      lastReal = now;
+      const state = replayRef.current;
+      if (state.playing && !fullInFlight) {
+        const limitMs = Date.now() - 2_000;
+        const clock = advanceClock(state.clock, elapsed, state.speed, limitMs);
+        replayRef.current = { ...state, clock, playing: clock < limitMs };
+        setReplay(replayRef.current);
+        const candles = barsSince(previous, clock, seconds);
+        previous = clock;
+        frames += 1;
+        try {
+          if (candles >= limit) {
+            await loadFull();
+          } else {
+            const range = replayRange(clock, seconds, candles);
+            await Promise.all([
+              loadRecent(candles, range, frames % REPLAY_GAP_EVERY === 0),
+              fetchOverlays(candles, false, range, frames % REPLAY_GAP_EVERY === 0),
+              loadReplayTape(clock),
+            ]);
+          }
+        } catch (error) {
+          handleError(error);
+        }
+      } else {
+        previous = state.clock;
       }
+      if (active) timer = window.setTimeout(() => void frame(), Math.max(0, REPLAY_TICK_MS - (performance.now() - now)));
     };
-    void loadStatus();
+    timer = window.setTimeout(() => void frame(), REPLAY_TICK_MS);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, []);
+  }, [aggregation, history, interval, exchange, marketReady, bigTrades, mode, replaySession]);
 
+  // Live tape and book seed (the stream keeps them current afterwards).
   useEffect(() => {
+    if (mode !== "live") return undefined;
     let active = true;
+    tapeSeeded.current = false;
+    pendingTape.current = [];
+    setTape([]);
+    setTrade(null);
+    setBook(null);
     const seed = async () => {
       try {
         const [tradesResponse, bookResponse] = await Promise.all([
-          fetch(`${API}/api/v1/trades/recent?symbol=BTCUSDT&limit=${TAPE_LIMIT}`, { cache: "no-store" }),
-          fetch(`${API}/api/v1/orderbook/latest?symbol=BTCUSDT`, { cache: "no-store" }),
+          fetch(`${API}/api/v1/trades/recent?exchange=${exchange}&symbol=BTCUSDT&limit=${TAPE_LIMIT}`, { cache: "no-store" }),
+          fetch(`${API}/api/v1/orderbook/latest?exchange=${exchange}&symbol=BTCUSDT`, { cache: "no-store" }),
         ]);
         if (tradesResponse.ok) {
           const body = (await tradesResponse.json()) as { trades?: unknown[] };
@@ -392,14 +570,45 @@ export default function Home() {
     return () => {
       active = false;
     };
+  }, [exchange, mode]);
+
+  const refreshAlerts = useCallback(async () => {
+    try {
+      const [rulesResponse, eventsResponse] = await Promise.all([
+        fetch(`${API}/api/v1/alerts/rules`, { cache: "no-store" }),
+        fetch(`${API}/api/v1/alerts/events?limit=50`, { cache: "no-store" }),
+      ]);
+      if (rulesResponse.ok) setAlertRules(((await rulesResponse.json()) as { rules: AlertRule[] }).rules);
+      if (eventsResponse.ok) setAlertEvents(((await eventsResponse.json()) as { events: AlertEvent[] }).events);
+    } catch {
+      // Alerts are optional; the chart keeps working.
+    }
   }, []);
+  useEffect(() => {
+    void refreshAlerts();
+  }, [refreshAlerts]);
+
+  const onAlert = useCallback(
+    (event: AlertEvent) => {
+      setAlertEvents((current) => [event, ...current.filter((item) => item.id !== event.id)].slice(0, 50));
+      setToasts((current) => [event, ...current].slice(0, 4));
+      window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== event.id)), TOAST_MS);
+      if (notifyRef.current.sound) beep();
+      if (notifyRef.current.desktop && typeof Notification !== "undefined" && Notification.permission === "granted") {
+        new Notification(event.rule_name || "Order flow alert", { body: event.message, tag: event.id });
+      }
+      // A "once" rule has just switched itself off.
+      void refreshAlerts();
+    },
+    [refreshAlerts],
+  );
 
   useEffect(() => {
     let socket: WebSocket | null = null;
     let retry = 0;
     let stopped = false;
     const connect = () => {
-      socket = new WebSocket(`${API.replace(/^http/, "ws")}/ws/market?symbol=BTCUSDT`);
+      socket = new WebSocket(`${API.replace(/^http/, "ws")}/ws/market?symbol=BTCUSDT&exchange=${exchange}`);
       socket.onopen = () => setStreamStatus("live");
       socket.onmessage = (event) => {
         let incoming: unknown;
@@ -408,6 +617,12 @@ export default function Home() {
         } catch {
           return;
         }
+        if (isAlertEvent(incoming)) {
+          onAlert(incoming);
+          return;
+        }
+        // A replay shows stored data at its clock; live prints would mix in the present.
+        if (modeRef.current !== "live") return;
         if (isBookSnapshot(incoming)) {
           setBook(incoming);
         } else if (isTapeTrade(incoming)) {
@@ -429,7 +644,19 @@ export default function Home() {
       window.clearTimeout(retry);
       socket?.close();
     };
-  }, []);
+  }, [exchange, onAlert]);
+
+  useEffect(() => {
+    if (!priceMenu) return undefined;
+    const close = () => setPriceMenu(null);
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && close();
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [priceMenu]);
 
   const bars = useMemo(() => data?.bars ?? [], [data]);
   const stats = useMemo(() => {
@@ -463,6 +690,13 @@ export default function Home() {
   );
   const sessionRows = useMemo(() => indexProfile(profile, step), [profile, step]);
   const visibleSignals = useMemo(() => signals.filter((signal) => signalKinds.includes(signal.kind)), [signals, signalKinds]);
+  // Outages where trades were recovered by ID only lack the order book; the footprint is complete.
+  const tradeGaps = useMemo(() => gaps.filter((gap) => gap.trades_complete !== true), [gaps]);
+  const bookOnlyGaps = gaps.length - tradeGaps.length;
+  const alertLevels = useMemo(
+    () => alertRules.filter((rule) => rule.type === "price" && rule.enabled && rule.exchange === exchange).map((rule) => Number(rule.price)),
+    [alertRules, exchange],
+  );
   const toggleKind = useCallback(
     (kind: SignalKind) => setSignalKinds((current) => (current.includes(kind) ? current.filter((item) => item !== kind) : [...current, kind])),
     [],
@@ -477,19 +711,62 @@ export default function Home() {
     setSelectedSignal(signal ? signalKey(signal) : null);
     if (signal) setSideTab("signals");
   }, []);
+  const tick = priceTick ? Number(priceTick) : 0.1;
+  const onPriceMenu = useCallback(
+    (price: number, x: number, y: number) => setPriceMenu({ x, y, price: Math.round(price / tick) * tick }),
+    [tick],
+  );
+  const createPriceAlert = async (price: number) => {
+    setPriceMenu(null);
+    try {
+      const response = await fetch(`${API}/api/v1/alerts/rules`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ type: "price", exchange, price: price.toFixed(1), direction: "cross", repeat: "once", cooldown_seconds: 0, name: "" }),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      void refreshAlerts();
+    } catch (error) {
+      setApiError(`Could not create the alert: ${error instanceof Error ? error.message : "request failed"}`);
+    }
+  };
+
+  const replaying = mode === "replay";
   const lastPrice = trade ? Number(trade.price) : stats.latest?.close ? Number(stats.latest.close) : null;
   const latestDelta = numberOrZero(stats.latest?.delta);
+  const intervalMs = INTERVAL_SECONDS[interval] * 1000;
+  const setReplayState = (patch: Partial<Replay>) => {
+    replayRef.current = { ...replayRef.current, ...patch };
+    setReplay(replayRef.current);
+  };
+  const startReplay = () => {
+    const target = replayTarget ? new Date(replayTarget).getTime() : Date.now() - 2 * 3_600_000;
+    if (Number.isFinite(target)) jumpReplay(Math.min(target, Date.now() - 2_000));
+  };
+  const goLive = () => {
+    replayRef.current = { ...replayRef.current, playing: false };
+    setReplay(replayRef.current);
+    setMode("live");
+  };
 
   return (
     <main className="terminal">
       <header className="topbar">
         <div className="instrument">
           <div>
-            <small>COINSWITCH FUTURES · EXCHANGE_2</small>
+            {markets.length > 1 ? (
+              <select className="market-select" aria-label="Market" value={exchange} onChange={(event) => setExchange(event.target.value)}>
+                {markets.map((item) => (
+                  <option key={item.exchange} value={item.exchange}>{item.label}</option>
+                ))}
+              </select>
+            ) : (
+              <span className="market-select">{market?.label ?? "Connecting…"}</span>
+            )}
             <h1>BTCUSDT <span>PERP</span></h1>
           </div>
           <div className={`last ${stats.change >= 0 ? "up" : "down"}`}>
-            <b>{priceText(!rangeEnd && trade ? trade.price : stats.latest?.close)}</b>
+            <b>{priceText(trade ? trade.price : stats.latest?.close)}</b>
             <span>{stats.latest ? `${stats.change >= 0 ? "+" : ""}${stats.change.toFixed(1)} (${stats.changePercent.toFixed(2)}%) over loaded range` : "—"}</span>
           </div>
         </div>
@@ -517,27 +794,12 @@ export default function Home() {
               {HISTORY.map((value) => <option key={value} value={value}>{value} bars</option>)}
             </select>
           </label>
-          <form
-            className="replay"
-            onSubmit={(event) => {
-              event.preventDefault();
-              setRangeEnd(draftEnd);
-            }}
-          >
-            <label>End
-              <input type="datetime-local" aria-label="Historical range end" value={draftEnd} max={new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16)} onChange={(event) => setDraftEnd(event.target.value)} />
-            </label>
-            <button type="submit" disabled={!draftEnd}>Load</button>
-            <button type="button" className={rangeEnd ? "" : "active"} onClick={() => { setRangeEnd(""); setDraftEnd(""); }}>
-              {rangeEnd ? "Back to live" : "● Live"}
-            </button>
-          </form>
           <div className="segmented tabs" role="tablist" aria-label="Footprint visualization">
             <button role="tab" type="button" aria-selected={view === "cluster"} className={view === "cluster" ? "active" : ""} onClick={() => setView("cluster")}>Cluster</button>
             <button role="tab" type="button" aria-selected={view === "hybrid"} className={view === "hybrid" ? "active" : ""} onClick={() => setView("hybrid")}>Hybrid</button>
           </div>
           <label title="Mark aggressive orders (fills grouped by timestamp and side) at least this large">Big trades
-            <select aria-label="Big trade threshold" value={bigTrades} onChange={(event) => setBigTrades(event.target.value as Settings["bigTrades"])}>
+            <select aria-label="Big trade threshold" value={bigTrades} onChange={(event) => setBigTradesBy((current) => ({ ...current, [exchange]: event.target.value as BigTrades }))}>
               {BIG_TRADE_OPTIONS.map((value) => <option key={value} value={value}>{value === "off" ? "Off" : `≥ ${value} BTC`}</option>)}
             </select>
           </label>
@@ -555,27 +817,46 @@ export default function Home() {
               </label>
             )}
           </div>
+          <form className="replay" onSubmit={(event) => { event.preventDefault(); startReplay(); }}>
+            <input type="datetime-local" aria-label="Replay from" title="Replay stored data from this local time" value={replayTarget} max={toLocalInput(Date.now())} onChange={(event) => setReplayTarget(event.target.value)} />
+            <button type="submit" className={replaying ? "active" : ""} title={replayTarget ? "Replay from the chosen time" : "Replay from 2 hours ago"}>{replaying ? "Go to" : "⏵ Replay"}</button>
+            {replaying ? <button type="button" onClick={goLive}>● Back to live</button> : <span className="live-dot" title="Live data">● Live</span>}
+          </form>
+          <a className="nav-link" href={`/research?exchange=${exchange}&interval=${interval}&aggregation=${aggregation}`}>Research ↗</a>
         </div>
       </header>
 
+      {replaying && (
+        <section className="replay-bar" aria-label="Replay controls">
+          <b className="replay-tag">REPLAY</b>
+          <button type="button" title="Back one bar" onClick={() => jumpReplay(Math.floor((replay.clock - 1) / intervalMs) * intervalMs)}>⏮ Bar</button>
+          <button type="button" className="play" aria-label={replay.playing ? "Pause" : "Play"} onClick={() => setReplayState({ playing: !replay.playing })} disabled={replay.clock >= Date.now() - 3_000}>
+            {replay.playing ? "⏸ Pause" : "⏵ Play"}
+          </button>
+          <button type="button" title="Forward to the end of this bar" onClick={() => jumpReplay(Math.min(Date.now() - 2_000, Math.floor(replay.clock / intervalMs) * intervalMs + intervalMs))}>Bar ⏭</button>
+          <label>Speed
+            <select value={replay.speed} onChange={(event) => setReplayState({ speed: Number(event.target.value) })}>
+              {REPLAY_SPEEDS.map((value) => <option key={value} value={value}>{value}×</option>)}
+            </select>
+          </label>
+          <span className="replay-clock" title="Replay time (your local time zone)">{replay.clock ? clockFormat.format(new Date(replay.clock)) : "—"}</span>
+          <span className="muted">Chart, tape and book show stored data up to this moment only. Signals on the forming bar are provisional.</span>
+        </section>
+      )}
+
       <section className="stats">
-        <div><label>{rangeEnd ? "Historical range high / low" : "Range high / low"}</label><b>{stats.high !== null ? `${priceText(String(stats.high))} / ${priceText(String(stats.low))}` : "—"}</b></div>
+        <div><label>{replaying ? "Range high / low (to replay time)" : "Range high / low"}</label><b>{stats.high !== null ? `${priceText(stats.high)} / ${priceText(stats.low)}` : "—"}</b></div>
         <div><label>Current candle</label><b>Vol {formatQuantity(numberOrZero(stats.latest?.volume))} · <span className={latestDelta >= 0 ? "green" : "red"}>Δ {signed(latestDelta)}</span> · {stats.latest?.trades ?? 0} trades</b></div>
         <div><label>Loaded range ({bars.length} bars)</label><b>Vol {formatQuantity(stats.rangeVolume)} · <span className={stats.rangeDelta >= 0 ? "green" : "red"}>Δ {signed(stats.rangeDelta)}</span></b></div>
-        <div><label title="All trades in the UTC session (from 00:00) of the latest loaded bar">Session {profile ? (profile.complete ? "(UTC, complete)" : rangeEnd ? "(UTC, to range end)" : "(UTC, in progress)") : "(UTC)"} POC · VAH · VAL</label><b className="gold">{priceText(profile?.poc)} · {priceText(profile?.vah)} · {priceText(profile?.val)}</b></div>
+        <div><label title="All trades in the UTC session (from 00:00) of the latest loaded bar">Session {profile ? (profile.complete ? "(UTC, complete)" : replaying ? "(UTC, to replay time)" : "(UTC, in progress)") : "(UTC)"} POC · VAH · VAL</label><b className="gold">{priceText(profile?.poc)} · {priceText(profile?.vah)} · {priceText(profile?.val)}</b></div>
         <div><label>Last print</label><b className={trade?.aggressor_side === "BUY" ? "green" : trade ? "red" : ""}>{trade ? `${trade.aggressor_side} ${priceText(trade.price)} × ${trade.quantity}` : "—"}</b></div>
         <div className="status">
           <span className={apiError ? "bad" : data ? "good" : ""}>API {apiError ? "error" : data ? "ok" : "loading"}</span>
-          <span className={streamStatus === "live" ? "good" : streamStatus === "offline" ? "bad" : ""}>Stream {streamStatus}</span>
+          <span className={streamStatus === "live" ? "good" : streamStatus === "offline" ? "bad" : ""}>{replaying ? "Stream paused (replay)" : `Stream ${streamStatus}`}</span>
           <span>{updatedAt ? `Updated ${updatedAt.toLocaleTimeString([], { hour12: false })}` : ""}</span>
         </div>
       </section>
 
-      {rangeEnd && data && (
-        <p className="replay-banner">
-          Historical view · {bars.length} bars ending {new Date(rangeEnd).toLocaleString([], { hour12: false })} (local) · not updating
-        </p>
-      )}
       {apiError && <p className="error-banner" role="alert">{apiError}. Showing the last data received.</p>}
 
       <div className="workspace">
@@ -603,13 +884,15 @@ export default function Home() {
               A·E·T·S·D
             </span>
           )}
-          {gaps.length > 0 && <span title="No order book snapshot for ≥ 10 s: the feed or this machine was offline"><i className="swatch gap" />Feed offline ({gaps.length})</span>}
+          {tradeGaps.length > 0 && <span title="No market data for ≥ 10 s: the feed or this machine was offline, and trades in that time may be missing"><i className="swatch gap" />Feed offline ({tradeGaps.length})</span>}
+          {bookOnlyGaps > 0 && <span title="The order book was not recorded for a while, but every trade in that time was recovered by trade ID: the footprint is complete, the heatmap is not.">Book not recorded ({bookOnlyGaps}, trades complete)</span>}
+          {alertLevels.length > 0 && <span title="Armed price alerts"><i className="swatch alert" />Price alerts ({alertLevels.length})</span>}
           {showHeatmap && (
-            <span title="Average resting order book quantity per time slice and price row (top 25 levels per side)">
+            <span title={`Average resting order book quantity per time slice and price row (top ${market?.depth_levels ?? 25} levels per side)`}>
               <i className="swatch heat-bid" /><i className="swatch heat-ask" />Resting bids / asks{heatmapError ? ` (unavailable: ${heatmapError})` : heatmap && !heatmap.cells.length ? " (no book data in range)" : ""}
             </span>
           )}
-          <span className="units" title="Quantities in BTC · times in your local time zone">BTC · {rowSizeLabel(aggregation)} rows{priceTick ? ` (tick ${rowSizeLabel(priceTick)})` : ""}</span>
+          <span className="units" title="Quantities in BTC · times in your local time zone">BTC · {rowSizeLabel(aggregation)} rows{priceTick ? ` (tick ${rowSizeLabel(priceTick)}${market?.price_tick_verified ? ", verified" : ""})` : ""}</span>
         </div>
         {data === null && !apiError ? <div className="loading">Loading footprint…</div> : null}
         <Footprint
@@ -619,15 +902,17 @@ export default function Home() {
           profile={profile}
           heatmap={indexedHeatmap}
           heatmapContrast={brightnessToPercentile(brightness)}
-          book={rangeEnd ? null : book}
-          livePrice={rangeEnd || !trade ? null : Number(trade.price)}
+          book={book}
+          livePrice={trade ? Number(trade.price) : null}
           largeOrders={bigTrades === "off" ? EMPTY_ORDERS : largeOrders}
-          gaps={gaps}
+          gaps={tradeGaps}
           intervalSeconds={INTERVAL_SECONDS[interval]}
           signals={showSignals ? visibleSignals : EMPTY_SIGNALS}
           focus={focus}
           selectedKey={selectedSignal}
           onSelectSignal={selectFromChart}
+          alertLevels={alertLevels}
+          onPriceMenu={onPriceMenu}
         />
       </section>
       <aside className="sidebar">
@@ -636,17 +921,70 @@ export default function Home() {
         <div className="segmented side-tabs" role="tablist" aria-label="Sidebar">
           <button role="tab" type="button" aria-selected={sideTab === "tape"} className={sideTab === "tape" ? "active" : ""} onClick={() => setSideTab("tape")}>Time &amp; sales</button>
           <button role="tab" type="button" aria-selected={sideTab === "signals"} className={sideTab === "signals" ? "active" : ""} onClick={() => setSideTab("signals")}>Signals ({visibleSignals.length})</button>
+          <button role="tab" type="button" aria-selected={sideTab === "alerts"} className={sideTab === "alerts" ? "active" : ""} onClick={() => setSideTab("alerts")}>
+            Alerts ({alertRules.filter((rule) => rule.enabled && rule.exchange === exchange).length})
+          </button>
         </div>
-        {sideTab === "tape" ? (
-          <TimeAndSales trades={tape} live={streamStatus === "live"} />
-        ) : (
+        {sideTab === "tape" && <TimeAndSales trades={tape} live={!replaying && streamStatus === "live"} />}
+        {sideTab === "signals" && (
           <section className="side-panel signals" aria-label="Order flow signals">
             <SignalList signals={signals} kinds={signalKinds} onToggleKind={toggleKind} onFocus={focusSignal} selectedKey={selectedSignal} />
           </section>
         )}
+        {sideTab === "alerts" && (
+          <section className="side-panel alerts" aria-label="Alerts">
+            <AlertsPanel
+              api={API}
+              exchange={exchange}
+              marketLabel={market?.label ?? exchange}
+              marketLabels={marketLabels}
+              interval={interval}
+              aggregation={aggregation}
+              lastPrice={lastPrice}
+              rules={alertRules}
+              events={alertEvents}
+              draft={alertDraft}
+              onChanged={() => void refreshAlerts()}
+              notify={notify}
+              onNotifyChange={setNotify}
+            />
+          </section>
+        )}
       </aside>
       </div>
-      <footer>Analytics only · No order execution · Built from executed CoinSwitch trades; the feed has no trade IDs, so gaps during reconnects are possible.</footer>
+
+      {priceMenu && (
+        <div className="price-menu" style={{ left: priceMenu.x, top: priceMenu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>
+          <button type="button" role="menuitem" onClick={() => void createPriceAlert(priceMenu.price)}>⏰ Alert when price crosses {priceText(priceMenu.price)}</button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setAlertDraft({ type: "price", price: priceMenu.price.toFixed(1), nonce: Date.now() });
+              setSideTab("alerts");
+              setPriceMenu(null);
+            }}
+          >
+            Alert at {priceText(priceMenu.price)} with options…
+          </button>
+        </div>
+      )}
+
+      <div className="toasts" aria-live="polite">
+        {toasts.map((event) => (
+          <button key={event.id} type="button" className={`toast ${event.kind}`} onClick={() => { setToasts((current) => current.filter((item) => item.id !== event.id)); setSideTab("alerts"); }}>
+            <b>{event.rule_name || "Alert"} · {markets.find((item) => item.exchange === event.exchange)?.label ?? event.exchange}</b>
+            <span>{event.message}</span>
+          </button>
+        ))}
+      </div>
+
+      <footer>
+        Analytics only · No order execution ·{" "}
+        {market?.trade_ids
+          ? `Built from executed ${market.label} trades; trade IDs make gaps exact, and missed trades are re-fetched after reconnects.`
+          : `Built from executed ${market?.label ?? "exchange"} trades; the feed has no trade IDs, so gaps during reconnects are possible.`}
+      </footer>
     </main>
   );
 }

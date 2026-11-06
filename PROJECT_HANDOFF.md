@@ -4,7 +4,7 @@
 
 Act as the senior backend, frontend, data-engineering, and performance engineer responsible for completing this project. Work in the existing local repository, inspect the actual tree and Git status before editing, and never overwrite uncommitted user changes. Be critical of existing implementations; distinguish source-inspected behavior from behavior verified with running services or live exchange data.
 
-Build an independent platform for analyzing executed market trades. The initial market is CoinSwitch Futures BTCUSDT perpetual (`EXCHANGE_2`). The platform is for analytics and order-flow visualization; it must not place or automate trades.
+Build an independent platform for analyzing executed market trades. The initial market was CoinSwitch Futures BTCUSDT perpetual (`EXCHANGE_2`); since 2026-11-06 the only market is Binance USD-M Futures BTCUSDT perpetual (`BINANCE_USDM`, see 6.5). The platform is for analytics and order-flow visualization; it must not place or automate trades.
 
 **Phase sequencing is mandatory:** finish and verify the complete original Phase 2 scope before starting Phase 3. Do not implement Phase 3, 4, or 5 features while completing Phase 2. The Hybrid and Cluster tabs, aggregation selector, renderer work, and footprint calculations are parts of Phase 2, not its full definition.
 
@@ -30,7 +30,7 @@ Infrastructure: Redis, ClickHouse, and Docker Compose. For development and verif
 Target data flow:
 
 ```text
-Market data provider (CoinSwitch first; Binance adapter in Phase 5)
+Market data provider (CoinSwitch first; Binance from Phase 5, now the only provider)
   → provider adapter and trade normalization
   → Redis Pub/Sub live fanout
   → append-only ClickHouse raw trade storage
@@ -42,7 +42,7 @@ Keep providers behind an adapter boundary so CoinSwitch is the initial provider 
 
 Raw trade integrity is required throughout all phases. Preserve original event and receipt timestamps, provider/exchange, symbol, exact source price and quantity, quote quantity where available, aggressor side, buyer-is-maker flag where available, and original payload. Do not round or mutate raw trade values to suit display aggregation. Apply display grouping at calculation/query time. All trading calculations must be deterministic and typed; validate inputs and document data assumptions.
 
-## 4. CoinSwitch feed details
+## 4. CoinSwitch feed details (historical: the provider was removed on 2026-11-06)
 
 Official documentation:
 
@@ -117,7 +117,7 @@ Treat this roadmap as the authoritative product scope and sequence. Current stat
 - Performance statistics
 - Binance data-provider adapter
 
-## 6. Current implementation status (as of 2026-11-05)
+## 6. Current implementation status (as of 2026-11-06)
 
 There are two layers of code. Keep them apart when reporting status.
 
@@ -229,6 +229,12 @@ Phase 2 is committed: `5ffae68`, plus `040345a` for row sizes as tick multiples.
 - Live: 1,424 trades and 2,545 books received and inserted, with 0 failures, 0 drops and 0 disconnects.
 - Chrome with the heatmap on: rendering keeps up with the 60 fps refresh (p95 42 ms per two frames), 59 MB heap, bounded canvas, no console errors.
 
+**CoinSwitch removed (2026-11-06, user decision):**
+- **Why:** over the same 2.9 hours Binance traded $4,211M against CoinSwitch's $103M (41×), with 12,956 fills of 1 BTC or more against 69. CoinSwitch also had no trade IDs (no exact gap detection or backfill) and an unverified tick. Minute closes differed by a median of $3.50 (max $39.10).
+- **Removed:** `providers/coinswitch.py`, `tests/test_coinswitch.py`, the `EXCHANGE`, `PRICE_TICK`, `COINSWITCH_*` and `BINANCE_ENABLED` settings, and the `python-socketio` dependency. The book checks moved into `tests/test_validation.py`. The market API stays multi-market, so another venue can be added behind the same interface.
+- **Frontend:** Binance is the default. Saved settings or links that name `EXCHANGE_2` fall back to Binance. The market selector shows only when more than one market is recorded.
+- **Stored data:** the `EXCHANGE_2` trades and books are still in ClickHouse but are no longer served (the API rejects that exchange with 422). The user said losing them is acceptable, so they can be deleted later.
+
 **Limits and open items:**
 - **Heatmap depth:** it only covers the published 25 levels (about ±$8) and only starts from when book ingestion began. Earlier candles have no heatmap.
 - **Book storage:** about 340 B per snapshot compressed, roughly 150 MB/day or 4.4 GB/month. There is no TTL; retention is a user decision.
@@ -312,7 +318,75 @@ Phase 3 is committed as `43885ec`. Phase 4 signals are **descriptive analytics, 
 - 1h has no higher timeframe.
 - Book evidence only exists from 2026-11-05 18:29 UTC.
 
-- **Phase 5:** not started.
+Phase 4 is committed as `a682c99`.
+
+### 6.5 Phase 5 — Research & Alerts (branch `codex/phase-5-research`, 2026-11-06)
+
+**Binance adapter** (`backend/app/providers/binance.py`, `app/markets.py`):
+- **Market registry:** keyed by the stored `exchange` value; it now holds only `BINANCE_USDM`. Every endpoint takes `exchange=`; row sizes, depth and tick are per market. `GET /api/v1/markets` lists them.
+- **Endpoints:** Binance moved its futures streams. `aggTrade` is now served only on `wss://fstream.binance.com/market/...`; the legacy `/ws` path connects but sends no trades. Books come from `/public/...` as `depth20@500ms` partial snapshots, and each replaces the last. Verified live 2026-11-06.
+- **Trade IDs:** aggregate trade IDs are contiguous. A jump queues the missing ID range, which is re-fetched from `/fapi/v1/aggTrades?fromId=` at about 100 calls/min. IDs at or below the last stored one are dropped as duplicates.
+- **Restarts:** on startup the feed resumes from the highest stored ID (within `BINANCE_BACKFILL_MAX_HOURS`). Re-fetched trades are stored with `live=False`, so they are not published live or given to alert listeners. The tick is checked against `exchangeInfo` (0.10, verified).
+- **Verified:**
+  - A simulated 334-ID gap was backfilled completely (589 unique, contiguous IDs).
+  - A container restart backfilled 102 trades.
+  - `GET /feed/gaps?exchange=BINANCE_USDM` reports exact `trade_gaps` (none so far) and `duplicate_trade_ids` (0).
+- **Book-only outages:** an outage whose trades are complete is labelled "book not recorded (trades complete)" rather than shaded as offline.
+- **Storage cost:** about 150 MB/day.
+
+**Sub-second time parameters:** clickhouse-connect formats `datetime` query parameters to whole seconds, silently. `api.client()` now returns a `PreciseClient` that sends every datetime as a `DT64Param`. Earlier queries were unaffected (they only used bar boundaries), but exact-millisecond lookups in the backtest matched nothing until this was fixed.
+
+**Historical replay:**
+- **Backend:** ranges may end at any second. `/footprint` and `/signals` cut the forming bar at `end`, and a bar counts as closed only if it ends by `min(now, end)`. `/trades/recent?end=` and `/orderbook/latest?at=` (the snapshot in force, within 1 min) serve the tape and book.
+- **Heatmap:** `/heatmap` reads whole 10 s rollup buckets and adds the raw-snapshot tail. An integration test shows this equals a full raw scan.
+- **Frontend:** a replay clock (ref) advances by real elapsed time × speed (1–300×), never past now − 2 s. Each 500 ms frame re-reads exactly the bars touched since the last frame (`barsSince`), plus the tape and book at the clock. Jumping reloads everything. Live WS trades and books are ignored during a replay; alerts are not.
+- **Verified in the browser:** playing at 60× advanced 6.5 min in 6.5 s; the tape and book stopped at the clock; signals appeared as bars closed.
+
+**Research** (`backend/app/research.py`, `research_api.py`, page `/research`):
+- **Signal statistics:**
+  - **Measurement:** entry is the next bar's open, and the signed move is measured h bars later from bar closes. MFE/MAE come from highs and lows.
+  - **Intervals:** hit rates carry a 95% Wilson interval, and the mean move a 95% normal-approximation interval.
+  - **Baseline:** the same measurement from every bar.
+  - **Exclusions:** windows that overlap data gaps or run past the data are excluded.
+- **Backtest:**
+  - **Positions and entry:** one position at a time. Entry is the first trade at or after the signal bar's close, at the worst price printed in that millisecond, plus slippage.
+  - **Stop:** beyond the signal bar's extreme plus a buffer, or a fixed distance from entry.
+  - **Target and time exit:** the target is an R multiple rounded away from entry onto the tick grid. It fills only on a trade-through (or on a touch, if selected). The time exit is at the first trade after N bars.
+  - **Same-millisecond rule:** when the stop and the target fall in the same millisecond, the stop is taken.
+  - **Costs:** fees in bps per side.
+  - **Data gaps:** exact trade-ID gaps for Binance; book silences of 10 s or more for CoinSwitch. Holding windows that overlap a gap are skipped.
+  - **Simulation:** `ClickHousePriceSource` answers each step with a few small queries. An integration test shows it produces exactly the same trades as the in-memory reference `ListPriceSource` on 12 h of real data.
+  - **Statistics:** win rate (Wilson), expectancy in R (with interval), profit factor, drawdown in $ and R, streaks, exit reasons, and breakdowns by kind, side and higher-timeframe agreement. Samples under 30 trades are flagged.
+- **First real result (CoinSwitch, 5m, 3 days, defaults):** 67 trades, 22% win rate, expectancy −2.0R (95% interval −2.55R to −1.47R).
+  - **Fees:** at the assumed 5 bps per side, about $76 per round trip against an average risk of $86, fees are most of the loss. Gross P&L was −$1.4k and net −$6.6k per 1 BTC.
+  - The fee default is an editable assumption, not CoinSwitch's published schedule.
+  - These are past results on 2–3 days of data with 8.6 h of gaps, not evidence of an edge either way.
+
+**Alerts** (`backend/app/alerts.py`, `sql/004_alerts.sql`):
+- **Rule types:** price cross (above, below or either), large aggressive order (fills in one millisecond and side summed; side filter), signal on bar close (kinds, directions, higher-timeframe filter, interval, row size), bar delta, and feed silent.
+- **Firing:** "once" (the rule disables itself) or "every" with a cooldown.
+- **Storage:** rules are stored in a ReplacingMergeTree, and events in `alert_events`.
+- **Evaluation:**
+  - Only the ingesting backend evaluates rules, on live trades only (trades older than 30 s are skipped).
+  - Bars are checked 3 s after they close. Nothing is fired for the past after a restart.
+  - Rules are re-read every 10 s.
+- **Delivery:** Redis `alerts` → `/ws/market` → pop-up, beep and optional desktop notification.
+- **Chart:** right-click the chart for an "alert at this price"; armed levels show as amber lines with an axis tag.
+- **Verified live on Binance:**
+  - Price, large-order and bar-delta alerts fired.
+  - Signal alerts fired 3 s after the bar closed and matched `/signals` for those bars exactly.
+  - Test rules and their events were removed afterwards.
+
+**Tests:**
+- **Backend:** 72 unit tests after the CoinSwitch removal (Binance 5, book validation 2, research 8, alerts 7, storage 8) and 25 ClickHouse integration tests. The integration tests include the mid-bucket heatmap equals the raw scan, and the SQL backtest equals the reference.
+- **Frontend:** 26 data tests (replay range and clock helpers). The TypeScript check and the production build pass.
+
+**Limits and open items:**
+- **Binance order books:** cannot be backfilled.
+- **Signal thresholds:** are not tunable from the UI.
+- **Backtests:** cover one symbol, one position at a time, per 1 BTC, with no funding.
+- **Alerts:** in-app only (no email, Telegram or webhook delivery). Desktop notifications need the browser permission.
+- **Separate verification stack:** a `phase2verify` Docker stack (its own ClickHouse) from earlier verification is still running. It does not write to this ClickHouse.
 
 ## 7. Phase 2 implementation requirements
 

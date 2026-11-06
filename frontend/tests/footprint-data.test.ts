@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   formatQuantity,
-  historicalRange,
   indexBars,
   indexProfile,
   isFootprintResponse,
@@ -117,15 +116,6 @@ test("isFootprintResponse rejects invalid API payloads", () => {
   assert.equal(isFootprintResponse(null), false);
   assert.equal(isFootprintResponse({ detail: "Unsupported aggregation" }), false);
   assert.equal(isFootprintResponse({ bars: [], session_profiles: [] }), true);
-});
-
-test("historicalRange aligns the end to a bar boundary and spans the requested candles", () => {
-  const range = historicalRange("2026-11-05T17:07", 300, 12);
-  const end = new Date(range.end);
-  assert.equal(end.getTime() % (300 * 1000), 0);
-  assert.ok(end.getTime() <= new Date("2026-11-05T17:07").getTime());
-  assert.equal(new Date(range.end).getTime() - new Date(range.start).getTime(), 12 * 300 * 1000);
-  assert.throws(() => historicalRange("not a date", 300, 12));
 });
 
 test("isMarketStatus requires a row-size list that contains the default", () => {

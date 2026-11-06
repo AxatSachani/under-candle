@@ -1,4 +1,5 @@
 import type {
+  AlertEvent,
   BookSnapshot,
   FeedGap,
   FootprintBar,
@@ -6,6 +7,7 @@ import type {
   FootprintRow,
   HeatmapResponse,
   LargeOrder,
+  Market,
   OrderFlowSignal,
   SessionProfile,
   SignalKind,
@@ -136,22 +138,6 @@ export function mergeBars(current: FootprintBar[], incoming: FootprintBar[], lim
   const byTime = new Map(current.map((bar) => [bar.time, bar] as const));
   for (const bar of incoming) byTime.set(bar.time, bar);
   return [...byTime.values()].sort((left, right) => Date.parse(left.time) - Date.parse(right.time)).slice(-limit);
-}
-
-/**
- * Range for a historical footprint: `candles` bars ending at a local `YYYY-MM-DDTHH:mm`
- * time (from a datetime-local input). The end is aligned down to a bar boundary and is
- * exclusive, matching the API.
- */
-export function historicalRange(localEnd: string, intervalSeconds: number, candles: number): { start: string; end: string } {
-  const endMs = new Date(localEnd).getTime();
-  if (!Number.isFinite(endMs)) throw new Error(`Invalid range end: ${localEnd}`);
-  const intervalMs = intervalSeconds * 1000;
-  const alignedEnd = Math.floor(endMs / intervalMs) * intervalMs;
-  return {
-    start: new Date(alignedEnd - candles * intervalMs).toISOString(),
-    end: new Date(alignedEnd).toISOString(),
-  };
 }
 
 export type MarketStatus = {
@@ -438,3 +424,41 @@ export const signalKey = (signal: OrderFlowSignal): string => `${signal.kind}|${
 
 /** Signal kinds anchored to a price level that stays meaningful after the bar. */
 export const LEVEL_KINDS: SignalKind[] = ["absorption", "liquidity_sweep", "trapped_traders"];
+
+export function isMarketList(value: unknown): value is Market[] {
+  return Array.isArray(value) && value.length > 0 && value.every((item) => isMarketStatus(item) && typeof (item as Market).exchange === "string");
+}
+
+export function isAlertEvent(value: unknown): value is AlertEvent {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<AlertEvent>;
+  return candidate.type === "alert" && typeof candidate.id === "string" && typeof candidate.message === "string";
+}
+
+/** Replay speeds: market seconds per real second. */
+export const REPLAY_SPEEDS = [1, 2, 5, 10, 30, 60, 120, 300] as const;
+
+/**
+ * API range for a replay at `clockMs`: `candles` bars, the last one being the bar the clock is
+ * in, cut off at the clock (whole seconds, as the API resolves ranges). Returns null before
+ * the first bar boundary is reachable.
+ */
+export function replayRange(clockMs: number, intervalSeconds: number, candles: number): { start: string; end: string } {
+  const intervalMs = intervalSeconds * 1000;
+  const end = Math.floor(clockMs / 1000) * 1000;
+  const currentBar = Math.floor((end - 1) / intervalMs) * intervalMs;
+  return { start: new Date(currentBar - (candles - 1) * intervalMs).toISOString(), end: new Date(end).toISOString() };
+}
+
+/** Advance a replay clock by `elapsedMs` of real time at `speed`, never past `limitMs`. */
+export const advanceClock = (clockMs: number, elapsedMs: number, speed: number, limitMs: number): number =>
+  Math.min(limitMs, clockMs + elapsedMs * speed);
+
+/** Bars a replay fetch must cover to include every bar touched since `previousMs` (at least 2). */
+export function barsSince(previousMs: number, clockMs: number, intervalSeconds: number): number {
+  const intervalMs = intervalSeconds * 1000;
+  return Math.max(2, Math.floor((clockMs - 1) / intervalMs) - Math.floor(previousMs / intervalMs) + 1);
+}
+
+/** A local datetime-local value ("YYYY-MM-DDTHH:mm") for a timestamp. */
+export const toLocalInput = (ms: number): string => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);

@@ -7,10 +7,12 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import clickhouse_connect
+from clickhouse_connect.driver.binding import DT64Param
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from redis.asyncio import Redis
 
 from .config import settings
+from .markets import DEFAULT_EXCHANGE, MARKETS, Market
 from .signals import HIGHER_TIMEFRAME, Signal, SignalBar, SignalParameters, detect_signals
 from .footprint import (
     DEFAULT_DISPLAY_AGGREGATION,
@@ -29,9 +31,9 @@ from .footprint import (
 )
 
 router = APIRouter()
-PRICE_TICK = Decimal(settings.price_tick)
-# Fails at import (i.e. at startup) if PRICE_TICK is invalid or the default row size is not a tick multiple.
-DISPLAY_AGGREGATIONS = supported_aggregations(PRICE_TICK)
+# Fails at import (i.e. at startup) if a tick is invalid or the default row size is not a tick multiple.
+MARKET_AGGREGATIONS = {exchange: supported_aggregations(market.price_tick) for exchange, market in MARKETS.items()}
+DISPLAY_AGGREGATIONS = MARKET_AGGREGATIONS[DEFAULT_EXCHANGE]
 INTERVALS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600}
 
 
@@ -48,13 +50,38 @@ def price_bucket_sql(expression: str) -> str:
 PRICE_UNITS_SQL = price_bucket_sql("price")
 
 
-def client() -> Any:
-    return clickhouse_connect.get_client(
-        host=settings.clickhouse_host,
-        port=settings.clickhouse_port,
-        username=settings.clickhouse_user,
-        password=settings.clickhouse_password,
-        database=settings.clickhouse_database,
+class PreciseClient:
+    """A ClickHouse client that binds datetime parameters with their full precision.
+
+    clickhouse-connect formats a datetime parameter as whole seconds, silently dropping the
+    milliseconds that DateTime64(3) comparisons need (an exact-millisecond lookup would
+    match nothing). Every datetime is therefore sent wrapped as a DT64Param.
+    """
+
+    def __init__(self, inner: Any):
+        self.inner = inner
+
+    def query(self, sql: str, parameters: dict | None = None, **kwargs: Any) -> Any:
+        if parameters:
+            parameters = {key: DT64Param(value) if isinstance(value, datetime) else value for key, value in parameters.items()}
+        return self.inner.query(sql, parameters=parameters, **kwargs)
+
+    def insert(self, *args: Any, **kwargs: Any) -> Any:
+        return self.inner.insert(*args, **kwargs)
+
+    def close(self) -> None:
+        self.inner.close()
+
+
+def client() -> PreciseClient:
+    return PreciseClient(
+        clickhouse_connect.get_client(
+            host=settings.clickhouse_host,
+            port=settings.clickhouse_port,
+            username=settings.clickhouse_user,
+            password=settings.clickhouse_password,
+            database=settings.clickhouse_database,
+        )
     )
 
 
@@ -68,18 +95,25 @@ def units_string(value: int | None) -> str | None:
     return decimal_string(units_to_price(value)) if value is not None else None
 
 
-def parse_aggregation(value: str) -> Decimal:
+def resolve_market(exchange: str) -> Market:
+    market = MARKETS.get(exchange)
+    if market is None:
+        raise HTTPException(status_code=422, detail={"message": f"Unknown exchange {exchange!r}", "allowed": list(MARKETS)})
+    return market
+
+
+def parse_aggregation(value: str, exchange: str = DEFAULT_EXCHANGE) -> Decimal:
     try:
         aggregation = Decimal(value)
     except (InvalidOperation, ValueError) as exc:
         raise HTTPException(status_code=422, detail="aggregation must be a decimal") from exc
-    if aggregation not in DISPLAY_AGGREGATIONS:
-        allowed = [decimal_string(item) for item in DISPLAY_AGGREGATIONS]
+    allowed = MARKET_AGGREGATIONS[resolve_market(exchange).exchange]
+    if aggregation not in allowed:
         raise HTTPException(
             status_code=422,
             detail={
-                "message": f"Unsupported aggregation; row sizes must be whole multiples of the price tick {decimal_string(PRICE_TICK)}",
-                "allowed": allowed,
+                "message": f"Unsupported aggregation; row sizes must be whole multiples of the price tick {decimal_string(MARKETS[exchange].price_tick)}",
+                "allowed": [decimal_string(item) for item in allowed],
             },
         )
     return aggregation
@@ -118,6 +152,7 @@ def resolve_range(
 
 def query_aggregated_rows(
     *,
+    exchange: str,
     symbol: str,
     seconds: int,
     start: datetime,
@@ -149,7 +184,7 @@ def query_aggregated_rows(
             parameters={
                 "step_units": aggregation_units,
                 "symbol": symbol,
-                "exchange": settings.exchange,
+                "exchange": exchange,
                 "start": start,
                 "end": end,
             },
@@ -176,6 +211,7 @@ def query_aggregated_rows(
 
 def query_price_profile(
     *,
+    exchange: str,
     symbol: str,
     start: datetime,
     end: datetime,
@@ -201,7 +237,7 @@ def query_price_profile(
             parameters={
                 "step_units": aggregation_units,
                 "symbol": symbol,
-                "exchange": settings.exchange,
+                "exchange": exchange,
                 "start": start,
                 "end": end,
             },
@@ -216,6 +252,7 @@ def query_price_profile(
 
 def query_bar_stats(
     *,
+    exchange: str,
     symbol: str,
     seconds: int,
     start: datetime,
@@ -245,7 +282,7 @@ def query_bar_stats(
     try:
         result = ch.query(
             sql,
-            parameters={"symbol": symbol, "exchange": settings.exchange, "start": start, "end": end},
+            parameters={"symbol": symbol, "exchange": exchange, "start": start, "end": end},
         )
         return {
             (
@@ -259,7 +296,7 @@ def query_bar_stats(
         ch.close()
 
 
-def query_delta(*, symbol: str, start: datetime, end: datetime) -> Decimal:
+def query_delta(*, exchange: str, symbol: str, start: datetime, end: datetime) -> Decimal:
     """Aggressive buy minus aggressive sell quantity over [start, end)."""
     if end <= start:
         return Decimal("0")
@@ -272,25 +309,27 @@ def query_delta(*, symbol: str, start: datetime, end: datetime) -> Decimal:
             WHERE symbol={symbol:String} AND exchange={exchange:String}
               AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}
             """,
-            parameters={"symbol": symbol, "exchange": settings.exchange, "start": start, "end": end},
+            parameters={"symbol": symbol, "exchange": exchange, "start": start, "end": end},
         )
         return Decimal(str(result.result_rows[0][0]))
     finally:
         ch.close()
 
 
-def query_recent_trades(*, symbol: str, limit: int) -> list[dict[str, object]]:
+def query_recent_trades(*, exchange: str, symbol: str, limit: int, end: datetime | None = None) -> list[dict[str, object]]:
+    """Newest trades first; with `end`, only trades before it (a replay's tape)."""
     ch = client()
     try:
         result = ch.query(
-            """
+            f"""
             SELECT event_time, price, quantity, aggressor_side
             FROM trades
-            WHERE symbol={symbol:String} AND exchange={exchange:String}
+            WHERE symbol={{symbol:String}} AND exchange={{exchange:String}}
+              {"AND event_time < {end:DateTime64(3, 'UTC')} AND event_time >= {end:DateTime64(3, 'UTC')} - INTERVAL 1 DAY" if end else ""}
             ORDER BY event_time DESC
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
-            parameters={"symbol": symbol, "exchange": settings.exchange, "limit": limit},
+            parameters={"symbol": symbol, "exchange": exchange, "limit": limit, "end": end},
         )
         return [
             {
@@ -306,18 +345,20 @@ def query_recent_trades(*, symbol: str, limit: int) -> list[dict[str, object]]:
         ch.close()
 
 
-def query_latest_book(*, symbol: str) -> dict[str, object] | None:
+def query_latest_book(*, exchange: str, symbol: str, at: datetime | None = None) -> dict[str, object] | None:
+    """The newest stored snapshot, or with `at` the one in force at that time (within 1 minute)."""
     ch = client()
     try:
         result = ch.query(
-            """
+            f"""
             SELECT event_time, bid_prices, bid_quantities, ask_prices, ask_quantities
             FROM orderbook_snapshots
-            WHERE symbol={symbol:String} AND exchange={exchange:String}
+            WHERE symbol={{symbol:String}} AND exchange={{exchange:String}}
+              {"AND event_time <= {at:DateTime64(3, 'UTC')} AND event_time > {at:DateTime64(3, 'UTC')} - INTERVAL 1 MINUTE" if at else ""}
             ORDER BY event_time DESC
             LIMIT 1
             """,
-            parameters={"symbol": symbol, "exchange": settings.exchange},
+            parameters={"symbol": symbol, "exchange": exchange, "at": at},
         )
         if not result.result_rows:
             return None
@@ -326,7 +367,7 @@ def query_latest_book(*, symbol: str) -> dict[str, object] | None:
         return {
             "type": "book",
             "event_time": event_time.isoformat(),
-            "exchange": settings.exchange,
+            "exchange": exchange,
             "symbol": symbol,
             "bids": [[decimal_string(Decimal(str(p))), decimal_string(Decimal(str(q)))] for p, q in zip(bid_prices, bid_quantities)],
             "asks": [[decimal_string(Decimal(str(p))), decimal_string(Decimal(str(q)))] for p, q in zip(ask_prices, ask_quantities)],
@@ -344,28 +385,34 @@ def _utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+def _aligned(value: datetime) -> bool:
+    return value.microsecond == 0 and int(value.timestamp()) % ROLLUP_SECONDS == 0
+
+
 def query_heatmap(
-    *, symbol: str, slice_seconds: int, start: datetime, end: datetime, aggregation_units: int
+    *, exchange: str, symbol: str, slice_seconds: int, start: datetime, end: datetime, aggregation_units: int
 ) -> tuple[dict[datetime, int], HeatmapCells]:
     """Snapshot counts per time slice, and mean resting bid/ask per (slice, price row).
 
     The mean (summed quantity / snapshots in the slice, a missing level counting as zero) is
-    computed in ClickHouse with banker's rounding to 8 dp. Uses the 10 s rollup tables when
-    the slice and range align to 10 s (always true for the API's interval/slice combinations),
-    else scans raw snapshots; both produce identical values.
+    computed in ClickHouse with banker's rounding to 8 dp. Whole 10 s buckets are read from
+    the rollup tables; when the range ends mid-bucket (a replay clock), the remainder is read
+    from raw snapshots and added to the same sums and counts. A start or slice that is not
+    10 s aligned falls back to raw snapshots throughout. All paths give identical values.
     """
-    aligned = (
-        slice_seconds % ROLLUP_SECONDS == 0
-        and int(start.timestamp()) % ROLLUP_SECONDS == 0
-        and int(end.timestamp()) % ROLLUP_SECONDS == 0
-        and start.microsecond == 0
-        and end.microsecond == 0
-    )
-    if aligned:
-        return query_heatmap_rollup(
-            symbol=symbol, slice_seconds=slice_seconds, start=start, end=end, aggregation_units=aggregation_units
-        )
-    return query_heatmap_raw(symbol=symbol, slice_seconds=slice_seconds, start=start, end=end, aggregation_units=aggregation_units)
+    kwargs = {"exchange": exchange, "symbol": symbol, "slice_seconds": slice_seconds, "aggregation_units": aggregation_units}
+    if slice_seconds % ROLLUP_SECONDS or not _aligned(start):
+        return query_heatmap_raw(start=start, end=end, **kwargs)
+    if _aligned(end):
+        return query_heatmap_rollup(start=start, end=end, **kwargs)
+    split = datetime.fromtimestamp(int(end.timestamp()) // ROLLUP_SECONDS * ROLLUP_SECONDS, timezone.utc)
+    if split <= start:
+        return query_heatmap_raw(start=start, end=end, **kwargs)
+    rollup_counts, rollup_levels = _rollup_sql(slice_seconds, "start", "split")
+    raw_counts, raw_levels = _raw_sql(slice_seconds, "split", "end")
+    parameters = {"step_units": aggregation_units, "symbol": symbol, "exchange": exchange, "start": start, "split": split, "end": end}
+    counts_sql = f"SELECT slice, sum(n) AS n FROM ({rollup_counts} UNION ALL {raw_counts}) GROUP BY slice"
+    return _run_heatmap(counts_sql, f"{rollup_levels} UNION ALL {raw_levels}", slice_seconds, parameters)
 
 
 def _run_heatmap(counts_sql: str, levels_sql: str, slice_seconds: int, parameters: dict) -> tuple[dict[datetime, int], HeatmapCells]:
@@ -394,12 +441,11 @@ def _run_heatmap(counts_sql: str, levels_sql: str, slice_seconds: int, parameter
         ch.close()
 
 
-def query_heatmap_rollup(
-    *, symbol: str, slice_seconds: int, start: datetime, end: datetime, aggregation_units: int
-) -> tuple[dict[datetime, int], HeatmapCells]:
-    window = """
-      WHERE symbol={symbol:String} AND exchange={exchange:String}
-        AND bucket >= toDateTime({start:DateTime64(3, 'UTC')}, 'UTC') AND bucket < toDateTime({end:DateTime64(3, 'UTC')}, 'UTC')
+def _rollup_sql(slice_seconds: int, start_name: str, end_name: str) -> tuple[str, str]:
+    """(counts, levels) SQL over the 10 s rollups for [start_name, end_name) parameters."""
+    window = f"""
+      WHERE symbol={{symbol:String}} AND exchange={{exchange:String}}
+        AND bucket >= toDateTime({{{start_name}:DateTime64(3, 'UTC')}}, 'UTC') AND bucket < toDateTime({{{end_name}:DateTime64(3, 'UTC')}}, 'UTC')
     """
     counts_sql = f"""
       SELECT toStartOfInterval(bucket, INTERVAL {slice_seconds} SECOND) AS slice, sum(snapshots) AS n
@@ -410,16 +456,14 @@ def query_heatmap_rollup(
       SELECT toStartOfInterval(bucket, INTERVAL {slice_seconds} SECOND) AS slice, toString(side) AS side, price, quantity_sum AS quantity
       FROM orderbook_levels_10s {window}
     """
-    parameters = {"step_units": aggregation_units, "symbol": symbol, "exchange": settings.exchange, "start": start, "end": end}
-    return _run_heatmap(counts_sql, levels_sql, slice_seconds, parameters)
+    return counts_sql, levels_sql
 
 
-def query_heatmap_raw(
-    *, symbol: str, slice_seconds: int, start: datetime, end: datetime, aggregation_units: int
-) -> tuple[dict[datetime, int], HeatmapCells]:
-    window = """
-      WHERE symbol={symbol:String} AND exchange={exchange:String}
-        AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}
+def _raw_sql(slice_seconds: int, start_name: str, end_name: str) -> tuple[str, str]:
+    """(counts, levels) SQL over raw snapshots for [start_name, end_name) parameters."""
+    window = f"""
+      WHERE symbol={{symbol:String}} AND exchange={{exchange:String}}
+        AND event_time >= {{{start_name}:DateTime64(3, 'UTC')}} AND event_time < {{{end_name}:DateTime64(3, 'UTC')}}
     """
     counts_sql = f"""
       SELECT toStartOfInterval(event_time, INTERVAL {slice_seconds} SECOND) AS slice, count() AS n
@@ -428,7 +472,7 @@ def query_heatmap_raw(
     """
     side_sql = """
       SELECT toStartOfInterval(event_time, INTERVAL {slice_seconds} SECOND) AS slice, '{side}' AS side,
-             level.1 AS price, level.2 AS quantity
+             level.1 AS price, toDecimal128(level.2, 8) AS quantity
       FROM orderbook_snapshots
       ARRAY JOIN arrayZip({prices}, {quantities}) AS level
       {window}
@@ -438,12 +482,27 @@ def query_heatmap_raw(
         + " UNION ALL "
         + side_sql.format(slice_seconds=slice_seconds, side="ask", prices="ask_prices", quantities="ask_quantities", window=window)
     )
-    parameters = {"step_units": aggregation_units, "symbol": symbol, "exchange": settings.exchange, "start": start, "end": end}
+    return counts_sql, levels_sql
+
+
+def query_heatmap_rollup(
+    *, exchange: str, symbol: str, slice_seconds: int, start: datetime, end: datetime, aggregation_units: int
+) -> tuple[dict[datetime, int], HeatmapCells]:
+    counts_sql, levels_sql = _rollup_sql(slice_seconds, "start", "end")
+    parameters = {"step_units": aggregation_units, "symbol": symbol, "exchange": exchange, "start": start, "end": end}
+    return _run_heatmap(counts_sql, levels_sql, slice_seconds, parameters)
+
+
+def query_heatmap_raw(
+    *, exchange: str, symbol: str, slice_seconds: int, start: datetime, end: datetime, aggregation_units: int
+) -> tuple[dict[datetime, int], HeatmapCells]:
+    counts_sql, levels_sql = _raw_sql(slice_seconds, "start", "end")
+    parameters = {"step_units": aggregation_units, "symbol": symbol, "exchange": exchange, "start": start, "end": end}
     return _run_heatmap(counts_sql, levels_sql, slice_seconds, parameters)
 
 
 def query_large_orders(
-    *, symbol: str, start: datetime, end: datetime, min_quantity: Decimal, limit: int
+    *, exchange: str, symbol: str, start: datetime, end: datetime, min_quantity: Decimal, limit: int
 ) -> list[dict[str, object]]:
     """Aggressive orders over [start, end): fills sharing a timestamp and side are summed.
 
@@ -466,7 +525,7 @@ def query_large_orders(
             LIMIT {limit:UInt32}
             """,
             parameters={
-                "symbol": symbol, "exchange": settings.exchange, "start": start, "end": end,
+                "symbol": symbol, "exchange": exchange, "start": start, "end": end,
                 "min_quantity": min_quantity, "limit": limit,
             },
         )
@@ -487,7 +546,7 @@ def query_large_orders(
 
 
 def query_feed_gaps(
-    *, symbol: str, start: datetime, end: datetime, min_gap_seconds: int
+    *, exchange: str, symbol: str, start: datetime, end: datetime, min_gap_seconds: int
 ) -> tuple[datetime | None, list[tuple[datetime, datetime]]]:
     """Periods inside [start, end) with no order book snapshot for at least min_gap_seconds.
 
@@ -496,7 +555,7 @@ def query_feed_gaps(
     began: gaps before that cannot be detected this way.
     """
     ch = client()
-    parameters = {"symbol": symbol, "exchange": settings.exchange, "start": start, "end": end, "gap_ms": min_gap_seconds * 1000}
+    parameters = {"symbol": symbol, "exchange": exchange, "start": start, "end": end, "gap_ms": min_gap_seconds * 1000}
     try:
         first = ch.query(
             "SELECT min(event_time), count() FROM orderbook_snapshots WHERE symbol={symbol:String} AND exchange={exchange:String}",
@@ -522,6 +581,47 @@ def query_feed_gaps(
         return coverage_start, [(_utc(previous), _utc(following)) for previous, following in rows]
     finally:
         ch.close()
+
+
+def query_trade_id_gaps(*, exchange: str, symbol: str, start: datetime, end: datetime) -> tuple[list[tuple[datetime, datetime, int]], int]:
+    """Exact trade gaps for feeds with sequential aggregate trade IDs (Binance): each jump in
+    stored IDs inside [start, end) as (last trade before, first trade after, IDs missing),
+    plus the number of duplicate IDs stored in the range."""
+    ch = client()
+    parameters = {"symbol": symbol, "exchange": exchange, "start": start, "end": end}
+    window = """
+      FROM trades
+      WHERE symbol={symbol:String} AND exchange={exchange:String}
+        AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}
+    """
+    try:
+        rows = ch.query(
+            f"""
+            SELECT previous_time, event_time, id - previous_id - 1 FROM (
+              SELECT id, event_time,
+                     lagInFrame(id) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous_id,
+                     lagInFrame(event_time) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous_time
+              FROM (SELECT DISTINCT JSONExtractUInt(raw_payload, 'a') AS id, event_time {window})
+            )
+            WHERE previous_id > 0 AND id > previous_id + 1
+            ORDER BY id
+            """,
+            parameters=parameters,
+        ).result_rows
+        duplicates = ch.query(f"SELECT count() - uniqExact(JSONExtractUInt(raw_payload, 'a')) {window}", parameters=parameters).result_rows[0][0]
+        return [(_utc(before), _utc(after), int(missing)) for before, after, missing in rows], int(duplicates)
+    finally:
+        ch.close()
+
+
+def query_data_gaps(*, market: Market, start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
+    """Periods where stored trades may be incomplete: exact ID gaps when the feed has trade
+    IDs, otherwise order book silences of >= 10 s (the trade feed shares that connection)."""
+    if market.trade_ids:
+        gaps, _ = query_trade_id_gaps(exchange=market.exchange, symbol=market.symbol, start=start, end=end)
+        return [(before, after) for before, after, _ in gaps]
+    _, gaps = query_feed_gaps(exchange=market.exchange, symbol=market.symbol, start=start, end=end, min_gap_seconds=10)
+    return gaps
 
 
 def serialize_level(level: PriceLevel) -> dict[str, object]:
@@ -567,30 +667,57 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@router.get("/api/v1/market/status")
-async def market_status() -> dict[str, object]:
+def _feed(request: Request, exchange: str) -> object | None:
+    return (getattr(request.app.state, "feeds", None) or {}).get(exchange)
+
+
+def market_description(market: Market, feed: object | None) -> dict[str, object]:
+    verified = getattr(feed, "tick_verified", None) if feed is not None else None
     return {
-        "provider": "COINSWITCH",
-        "exchange": settings.exchange,
-        "symbol": settings.symbol,
-        "price_tick": settings.price_tick,
-        "price_tick_verified": False,
+        "provider": market.provider,
+        "label": market.label,
+        "exchange": market.exchange,
+        "symbol": market.symbol,
+        "price_tick": decimal_string(market.price_tick),
+        "price_tick_verified": bool(verified),
+        "price_tick_source": market.tick_source,
         "trade_side_source": "buyer_is_maker",
+        "trade_ids": market.trade_ids,
+        "depth_levels": market.depth_levels,
+        "book_interval_ms": market.book_interval_ms,
         "display_aggregation_default": decimal_string(DEFAULT_DISPLAY_AGGREGATION),
-        "display_aggregations": [decimal_string(item) for item in DISPLAY_AGGREGATIONS],
+        "display_aggregations": [decimal_string(item) for item in MARKET_AGGREGATIONS[market.exchange]],
         "display_aggregation_rule": "whole multiples of price_tick",
     }
 
 
+@router.get("/api/v1/markets")
+async def markets(request: Request) -> dict[str, object]:
+    """Every recorded market; `exchange` selects one in the other endpoints."""
+    return {
+        "default": DEFAULT_EXCHANGE,
+        "markets": [market_description(market, _feed(request, market.exchange)) for market in MARKETS.values()],
+    }
+
+
+@router.get("/api/v1/market/status")
+async def market_status(request: Request, exchange: str = Query(default=DEFAULT_EXCHANGE)) -> dict[str, object]:
+    market = resolve_market(exchange)
+    return market_description(market, _feed(request, market.exchange))
+
+
 @router.get("/api/v1/feed/status")
-async def feed_status(request: Request) -> dict[str, object]:
+async def feed_status(request: Request, exchange: str = Query(default=DEFAULT_EXCHANGE)) -> dict[str, object]:
     """Ingestion health: feed connection and counters, plus storage queue and insert state."""
-    feed = getattr(request.app.state, "feed", None)
+    market = resolve_market(exchange)
+    feed = _feed(request, market.exchange)
     storage = getattr(request.app.state, "storage", None)
     return {
+        "exchange": market.exchange,
         "ingest_enabled": settings.ingest_enabled,
         "exactly_once": False,
-        "gap_recovery": False,
+        # Binance trade IDs make gaps exact and recoverable (within the backfill horizon).
+        "gap_recovery": market.trade_ids,
         "feed": feed.status() if feed else None,
         "storage": storage.status() if storage else None,
     }
@@ -598,6 +725,7 @@ async def feed_status(request: Request) -> dict[str, object]:
 
 async def build_footprint_bars(
     *,
+    exchange: str,
     symbol: str,
     seconds: int,
     first_epoch: int,
@@ -620,7 +748,7 @@ async def build_footprint_bars(
     rows, bar_stats = await asyncio.gather(
         asyncio.to_thread(
             query_aggregated_rows,
-            symbol=symbol,
+            exchange=exchange, symbol=symbol,
             seconds=seconds,
             start=query_start,
             end=query_end,
@@ -628,7 +756,7 @@ async def build_footprint_bars(
         ),
         asyncio.to_thread(
             query_bar_stats,
-            symbol=symbol,
+            exchange=exchange, symbol=symbol,
             seconds=seconds,
             start=query_start,
             end=query_end,
@@ -661,7 +789,7 @@ async def build_footprint_bars(
         first_bar_of_session.setdefault(session_start, bar.start)
     opening_deltas = await asyncio.gather(
         *(
-            asyncio.to_thread(query_delta, symbol=symbol, start=session_start, end=first_start)
+            asyncio.to_thread(query_delta, exchange=exchange, symbol=symbol, start=session_start, end=first_start)
             for session_start, first_start in first_bar_of_session.items()
         )
     )
@@ -676,6 +804,7 @@ async def build_footprint_bars(
 @router.get("/api/v1/footprint")
 async def footprint(
     symbol: str = Query(default=settings.symbol, pattern="^[A-Z0-9]+$"),
+    exchange: str = Query(default=DEFAULT_EXCHANGE),
     interval: str = Query(default=settings.default_interval),
     candles: int = Query(default=24, ge=1, le=200),
     aggregation: str = Query(default=str(DEFAULT_DISPLAY_AGGREGATION)),
@@ -690,7 +819,7 @@ async def footprint(
 ) -> dict[str, object]:
     if interval not in INTERVALS:
         raise HTTPException(status_code=422, detail=f"Unsupported interval: {interval}")
-    selected_aggregation = parse_aggregation(aggregation)
+    selected_aggregation = parse_aggregation(aggregation, exchange)
     try:
         selected_ratio = Decimal(imbalance_ratio)
         selected_value_area = Decimal(value_area_percent)
@@ -711,7 +840,7 @@ async def footprint(
     query_end = datetime.fromtimestamp(end_epoch, timezone.utc)
     aggregation_units = aggregation_to_units(selected_aggregation)
     bars, bar_stats, session_cvds, bar_sessions = await build_footprint_bars(
-        symbol=symbol,
+        exchange=exchange, symbol=symbol,
         seconds=seconds,
         first_epoch=first_epoch,
         end_epoch=end_epoch,
@@ -735,7 +864,7 @@ async def footprint(
         *(
             asyncio.to_thread(
                 query_price_profile,
-                symbol=symbol,
+                exchange=exchange, symbol=symbol,
                 start=session_start,
                 end=covered_end,
                 aggregation_units=aggregation_units,
@@ -759,11 +888,11 @@ async def footprint(
         for (session_start, session_end, covered_end), levels in zip(session_ranges, profile_rows)
     ]
     return {
+        "exchange": exchange,
         "symbol": symbol,
         "interval": interval,
         "range": {"start": query_start.isoformat(), "end": query_end.isoformat(), "end_exclusive": True},
-        "price_tick": settings.price_tick,
-        "price_tick_verified": False,
+        "price_tick": decimal_string(MARKETS[exchange].price_tick),
         "display_aggregation": decimal_string(selected_aggregation),
         "raw_prices_preserved": True,
         "calculation": {
@@ -847,9 +976,55 @@ def _book_evidence(
     }
 
 
+async def load_signal_bars(
+    *,
+    exchange: str,
+    symbol: str,
+    seconds: int,
+    first_epoch: int,
+    end_epoch: int,
+    aggregation_units: int,
+    parameters: SignalParameters,
+    session_timezone: str = "UTC",
+    session_start_hour: int = 0,
+) -> list[SignalBar]:
+    """Bars for signal detection over [first_epoch, end_epoch) plus warmup bars before it, so
+    the first bars in range have full lookback. Uses the default footprint calculation."""
+    warmup = (parameters.lookback_bars + parameters.trapped_confirm_bars) * seconds
+    bars, bar_stats, session_cvds, bar_sessions = await build_footprint_bars(
+        exchange=exchange, symbol=symbol,
+        seconds=seconds,
+        first_epoch=first_epoch - warmup,
+        end_epoch=end_epoch,
+        aggregation_units=aggregation_units,
+        imbalance_ratio=DEFAULT_IMBALANCE_RATIO,
+        stacked_minimum=DEFAULT_STACKED_MINIMUM,
+        value_area_percent=DEFAULT_VALUE_AREA_PERCENT,
+        session_timezone=session_timezone,
+        session_start_hour=session_start_hour,
+    )
+    # A bar is closed once its end has passed, in real time and within the requested range
+    # (a replay ending mid-bar sees that bar as still forming).
+    now = min(datetime.now(timezone.utc), datetime.fromtimestamp(end_epoch, timezone.utc))
+    signal_bars: list[SignalBar] = []
+    for bar, cvd, session_start in zip(bars, session_cvds, bar_sessions):
+        stats = bar_stats.get(bar.start)
+        open_, high, low, close = (price_to_units(value) for value in stats[:4]) if stats else (None, None, None, None)
+        signal_bars.append(
+            SignalBar(
+                start=bar.start, seconds=seconds, levels=bar.levels,
+                open_units=open_, high_units=high, low_units=low, close_units=close,
+                volume=bar.volume, delta=bar.delta, session_cvd=cvd, session_start=session_start,
+                closed=bar.start + timedelta(seconds=seconds) <= now,
+            )
+        )
+    return signal_bars
+
+
 @router.get("/api/v1/signals")
 async def signals(
     symbol: str = Query(default=settings.symbol, pattern="^[A-Z0-9]+$"),
+    exchange: str = Query(default=DEFAULT_EXCHANGE),
     interval: str = Query(default=settings.default_interval),
     candles: int = Query(default=24, ge=1, le=200),
     aggregation: str = Query(default=str(DEFAULT_DISPLAY_AGGREGATION)),
@@ -869,37 +1044,16 @@ async def signals(
         ZoneInfo(session_timezone)
     except ZoneInfoNotFoundError as exc:
         raise HTTPException(status_code=422, detail="unknown session_timezone") from exc
-    selected_aggregation = parse_aggregation(aggregation)
+    selected_aggregation = parse_aggregation(aggregation, exchange)
     aggregation_units = aggregation_to_units(selected_aggregation)
     parameters = SignalParameters()
     seconds = INTERVALS[interval]
     first_epoch, end_epoch = resolve_range(interval_seconds=seconds, candles=candles, start=start, end=end)
-    warmup = (parameters.lookback_bars + parameters.trapped_confirm_bars) * seconds
-    bars, bar_stats, session_cvds, bar_sessions = await build_footprint_bars(
-        symbol=symbol,
-        seconds=seconds,
-        first_epoch=first_epoch - warmup,
-        end_epoch=end_epoch,
-        aggregation_units=aggregation_units,
-        imbalance_ratio=DEFAULT_IMBALANCE_RATIO,
-        stacked_minimum=DEFAULT_STACKED_MINIMUM,
-        value_area_percent=DEFAULT_VALUE_AREA_PERCENT,
-        session_timezone=session_timezone,
-        session_start_hour=session_start_hour,
+    signal_bars = await load_signal_bars(
+        exchange=exchange, symbol=symbol, seconds=seconds, first_epoch=first_epoch, end_epoch=end_epoch,
+        aggregation_units=aggregation_units, parameters=parameters,
+        session_timezone=session_timezone, session_start_hour=session_start_hour,
     )
-    now = datetime.now(timezone.utc)
-    signal_bars: list[SignalBar] = []
-    for bar, cvd, session_start in zip(bars, session_cvds, bar_sessions):
-        stats = bar_stats.get(bar.start)
-        open_, high, low, close = (price_to_units(value) for value in stats[:4]) if stats else (None, None, None, None)
-        signal_bars.append(
-            SignalBar(
-                start=bar.start, seconds=seconds, levels=bar.levels,
-                open_units=open_, high_units=high, low_units=low, close_units=close,
-                volume=bar.volume, delta=bar.delta, session_cvd=cvd, session_start=session_start,
-                closed=bar.start + timedelta(seconds=seconds) <= now,
-            )
-        )
     window_start = datetime.fromtimestamp(first_epoch, timezone.utc)
     found = [signal for signal in detect_signals(signal_bars, parameters) if signal.time >= window_start]
 
@@ -908,7 +1062,7 @@ async def signals(
     if any(signal.kind in ("absorption", "liquidity_sweep") for signal in found):
         snapshots, cells = await asyncio.to_thread(
             query_heatmap,
-            symbol=symbol,
+            exchange=exchange, symbol=symbol,
             slice_seconds=seconds,
             start=datetime.fromtimestamp(first_epoch - seconds, timezone.utc),
             end=datetime.fromtimestamp(end_epoch, timezone.utc),
@@ -917,6 +1071,7 @@ async def signals(
         resting = {(slice_start, units): (Decimal(bid), Decimal(ask)) for slice_start, units, bid, ask in cells}
 
     return {
+        "exchange": exchange,
         "symbol": symbol,
         "interval": interval,
         "display_aggregation": decimal_string(selected_aggregation),
@@ -951,32 +1106,52 @@ async def signals(
 @router.get("/api/v1/trades/recent")
 async def recent_trades(
     symbol: str = Query(default=settings.symbol, pattern="^[A-Z0-9]+$"),
+    exchange: str = Query(default=DEFAULT_EXCHANGE),
     limit: int = Query(default=200, ge=1, le=1000),
+    end: datetime | None = Query(default=None),
 ) -> dict[str, object]:
-    """Newest executed trades first, for seeding the time & sales tape."""
-    trades = await asyncio.to_thread(query_recent_trades, symbol=symbol, limit=limit)
-    return {"symbol": symbol, "trades": trades}
+    """Newest executed trades first, for seeding the time & sales tape (before `end` in a replay)."""
+    resolve_market(exchange)
+    trades = await asyncio.to_thread(
+        query_recent_trades, exchange=exchange, symbol=symbol, limit=limit, end=as_utc(end, "end") if end else None
+    )
+    return {"exchange": exchange, "symbol": symbol, "trades": trades}
 
 
 @router.get("/api/v1/orderbook/latest")
 async def latest_orderbook(
-    request: Request, symbol: str = Query(default=settings.symbol, pattern="^[A-Z0-9]+$")
+    request: Request,
+    symbol: str = Query(default=settings.symbol, pattern="^[A-Z0-9]+$"),
+    exchange: str = Query(default=DEFAULT_EXCHANGE),
+    at: datetime | None = Query(default=None),
 ) -> dict[str, object]:
-    """Most recent full order book snapshot (in memory when this process ingests, else stored)."""
+    """Most recent full order book snapshot (in memory when this process ingests, else stored).
+
+    With `at`, the snapshot in force at that moment (a replay), read from storage.
+    """
+    market = resolve_market(exchange)
     storage = getattr(request.app.state, "storage", None)
-    latest = getattr(storage, "latest_book", None)
-    if latest is not None and latest.symbol == symbol:
+    latest = (getattr(storage, "latest_books", None) or {}).get((exchange, symbol))
+    if at is not None:
+        book = await asyncio.to_thread(query_latest_book, exchange=exchange, symbol=symbol, at=as_utc(at, "at"))
+    elif latest is not None:
         book = latest.wire()
     else:
-        book = await asyncio.to_thread(query_latest_book, symbol=symbol)
+        book = await asyncio.to_thread(query_latest_book, exchange=exchange, symbol=symbol)
     if book is None:
-        raise HTTPException(status_code=404, detail="no order book snapshot stored yet")
-    return {"symbol": symbol, "depth_limit": "top 25 levels per side as published by the exchange", "book": book}
+        raise HTTPException(status_code=404, detail="no order book snapshot stored for that time" if at else "no order book snapshot stored yet")
+    return {
+        "exchange": exchange,
+        "symbol": symbol,
+        "depth_limit": f"top {market.depth_levels} levels per side as published by the exchange",
+        "book": book,
+    }
 
 
 @router.get("/api/v1/heatmap")
 async def heatmap(
     symbol: str = Query(default=settings.symbol, pattern="^[A-Z0-9]+$"),
+    exchange: str = Query(default=DEFAULT_EXCHANGE),
     interval: str = Query(default=settings.default_interval),
     candles: int = Query(default=24, ge=1, le=200),
     aggregation: str = Query(default=str(DEFAULT_DISPLAY_AGGREGATION)),
@@ -997,14 +1172,14 @@ async def heatmap(
     if seconds % slices:
         raise HTTPException(status_code=422, detail=f"slices must divide the {seconds}s interval evenly")
     slice_seconds = seconds // slices
-    selected_aggregation = parse_aggregation(aggregation)
+    selected_aggregation = parse_aggregation(aggregation, exchange)
     aggregation_units = aggregation_to_units(selected_aggregation)
     first_epoch, end_epoch = resolve_range(interval_seconds=seconds, candles=candles, start=start, end=end)
     query_start = datetime.fromtimestamp(first_epoch, timezone.utc)
     query_end = datetime.fromtimestamp(end_epoch, timezone.utc)
     counts, cells = await asyncio.to_thread(
         query_heatmap,
-        symbol=symbol,
+        exchange=exchange, symbol=symbol,
         slice_seconds=slice_seconds,
         start=query_start,
         end=query_end,
@@ -1018,7 +1193,7 @@ async def heatmap(
         "display_aggregation": decimal_string(selected_aggregation),
         "slice_seconds": slice_seconds,
         "range": {"start": query_start.isoformat(), "end": query_end.isoformat(), "end_exclusive": True},
-        "depth_limit": "top 25 levels per side as published by the exchange",
+        "depth_limit": f"top {MARKETS[exchange].depth_levels} levels per side as published by the exchange",
         "slices": [
             {"time": time.isoformat(), "snapshots": counts.get(time, 0)} for time in slice_times
         ],
@@ -1041,6 +1216,7 @@ def resolve_window(interval: str, candles: int, start: datetime | None, end: dat
 @router.get("/api/v1/trades/large")
 async def large_orders(
     symbol: str = Query(default=settings.symbol, pattern="^[A-Z0-9]+$"),
+    exchange: str = Query(default=DEFAULT_EXCHANGE),
     interval: str = Query(default=settings.default_interval),
     candles: int = Query(default=24, ge=1, le=200),
     start: datetime | None = Query(default=None),
@@ -1049,6 +1225,7 @@ async def large_orders(
     limit: int = Query(default=2000, ge=1, le=10000),
 ) -> dict[str, object]:
     """Large aggressive orders (fills grouped by timestamp and side) in the footprint window."""
+    resolve_market(exchange)
     try:
         threshold = Decimal(min_quantity)
     except (InvalidOperation, ValueError) as exc:
@@ -1057,7 +1234,7 @@ async def large_orders(
         raise HTTPException(status_code=422, detail="min_quantity must be positive")
     query_start, query_end = resolve_window(interval, candles, start, end)
     orders = await asyncio.to_thread(
-        query_large_orders, symbol=symbol, start=query_start, end=query_end, min_quantity=threshold, limit=limit
+        query_large_orders, exchange=exchange, symbol=symbol, start=query_start, end=query_end, min_quantity=threshold, limit=limit
     )
     return {
         "symbol": symbol,
@@ -1072,35 +1249,63 @@ async def large_orders(
 @router.get("/api/v1/feed/gaps")
 async def feed_gaps(
     symbol: str = Query(default=settings.symbol, pattern="^[A-Z0-9]+$"),
+    exchange: str = Query(default=DEFAULT_EXCHANGE),
     interval: str = Query(default=settings.default_interval),
     candles: int = Query(default=24, ge=1, le=200),
     start: datetime | None = Query(default=None),
     end: datetime | None = Query(default=None),
     min_gap_seconds: int = Query(default=10, ge=2, le=3600),
 ) -> dict[str, object]:
-    """Feed outages in the window, detected as silences in the ~5/s order book stream."""
+    """Feed outages in the window, detected as silences in the order book stream.
+
+    For feeds with trade IDs (Binance) each outage also says whether the trades in it are
+    complete (missed trades are backfilled by ID), and exact trade gaps are listed.
+    """
+    market = resolve_market(exchange)
     query_start, query_end = resolve_window(interval, candles, start, end)
     coverage_start, gaps = await asyncio.to_thread(
-        query_feed_gaps, symbol=symbol, start=query_start, end=query_end, min_gap_seconds=min_gap_seconds
+        query_feed_gaps, exchange=exchange, symbol=symbol, start=query_start, end=query_end, min_gap_seconds=min_gap_seconds
     )
+    trade_gaps: list[tuple[datetime, datetime, int]] = []
+    duplicates = None
+    if market.trade_ids:
+        trade_gaps, duplicates = await asyncio.to_thread(query_trade_id_gaps, exchange=exchange, symbol=symbol, start=query_start, end=query_end)
+
+    def trades_complete(gap_start: datetime, gap_end: datetime) -> bool | None:
+        if not market.trade_ids:
+            return None
+        return not any(before < gap_end and after > gap_start for before, after, _ in trade_gaps)
+
     return {
+        "exchange": exchange,
         "symbol": symbol,
         "range": {"start": query_start.isoformat(), "end": query_end.isoformat(), "end_exclusive": True},
-        "detection": f"no order book snapshot for >= {min_gap_seconds}s (snapshots normally arrive every ~200 ms)",
+        "detection": f"no order book snapshot for >= {min_gap_seconds}s (snapshots normally arrive every ~{market.book_interval_ms} ms)",
         "coverage_start": coverage_start.isoformat() if coverage_start else None,
         "gaps": [
-            {"start": gap_start.isoformat(), "end": gap_end.isoformat(), "seconds": round((gap_end - gap_start).total_seconds(), 3)}
+            {
+                "start": gap_start.isoformat(),
+                "end": gap_end.isoformat(),
+                "seconds": round((gap_end - gap_start).total_seconds(), 3),
+                "trades_complete": trades_complete(gap_start, gap_end),
+            }
             for gap_start, gap_end in gaps
         ],
+        "trade_ids": market.trade_ids,
+        "trade_gaps": [
+            {"start": before.isoformat(), "end": after.isoformat(), "missing_ids": missing} for before, after, missing in trade_gaps
+        ],
+        "duplicate_trade_ids": duplicates,
     }
 
 
 @router.websocket("/ws/market")
-async def market_socket(ws: WebSocket, symbol: str = settings.symbol) -> None:
+async def market_socket(ws: WebSocket, symbol: str = settings.symbol, exchange: str = DEFAULT_EXCHANGE) -> None:
     await ws.accept()
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     pubsub = redis.pubsub()
-    channels = [f"trades:{settings.exchange}:{symbol.upper()}", f"book:{settings.exchange}:{symbol.upper()}"]
+    exchange = exchange if exchange in MARKETS else DEFAULT_EXCHANGE
+    channels = [f"trades:{exchange}:{symbol.upper()}", f"book:{exchange}:{symbol.upper()}", "alerts"]
     async def forward() -> None:
         while True:
             message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)

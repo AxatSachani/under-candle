@@ -3,6 +3,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import orjson
 import clickhouse_connect
@@ -25,8 +26,8 @@ BOOK_COLUMNS = [
 COLUMNS = TRADE_COLUMNS
 BATCH_SIZE = 500
 QUEUE_SIZE = 50_000
-# ~5 snapshots/s: this is several minutes of buffer.
-BOOK_QUEUE_SIZE = 2_000
+# ~7 snapshots/s across both markets: this is several minutes of buffer.
+BOOK_QUEUE_SIZE = 4_000
 MAX_RETRY_DELAY = 30
 # Once shutdown has begun, give a failing ClickHouse this many attempts before
 # reporting the batch as unpersisted (instead of blocking shutdown forever).
@@ -89,6 +90,10 @@ class Storage:
         self.books_queued = 0
         self.books_dropped = 0
         self.latest_book: OrderBookSnapshot | None = None
+        self.latest_books: dict[tuple[str, str], OrderBookSnapshot] = {}
+        # Called synchronously with each stored trade (e.g. the alert engine); must be fast.
+        self.trade_listeners: list[Callable[[Trade], None]] = []
+        self.listener_errors = 0
 
     def apply_migrations(self) -> None:
         """Run the idempotent CREATE ... IF NOT EXISTS statements in backend/sql, in file order."""
@@ -153,7 +158,9 @@ class Storage:
             if self.publish_failures == 1 or self.publish_failures % 1000 == 0:
                 logger.warning("Redis publish failed (%d failures so far): %s", self.publish_failures, exc)
 
-    async def save_trade(self, trade: Trade):
+    async def save_trade(self, trade: Trade, *, live: bool = True):
+        """Queue a trade for ClickHouse. `live=False` (re-fetched history) stores it without
+        publishing it to live subscribers or listeners, which expect trades as they happen."""
         row = [
             trade.event_time, trade.received_at, trade.exchange, trade.symbol,
             trade.price, trade.quantity, trade.quote_quantity,
@@ -162,10 +169,20 @@ class Storage:
         # Bounded queue applies backpressure instead of silently dropping ticks.
         await self.trades.queue.put(row)
         self.queued += 1
+        if not live:
+            return
+        for listener in self.trade_listeners:
+            try:
+                listener(trade)
+            except Exception:
+                self.listener_errors += 1
+                if self.listener_errors == 1 or self.listener_errors % 1000 == 0:
+                    logger.exception("Trade listener failed (%d failures so far)", self.listener_errors)
         await self._publish(f"trades:{trade.exchange}:{trade.symbol}", orjson.dumps(trade.wire()).decode())
 
     async def save_book(self, book: OrderBookSnapshot):
         self.latest_book = book
+        self.latest_books[(book.exchange, book.symbol)] = book
         row = [
             book.event_time, book.received_at, book.exchange, book.symbol,
             [price for price, _ in book.bids], [quantity for _, quantity in book.bids],

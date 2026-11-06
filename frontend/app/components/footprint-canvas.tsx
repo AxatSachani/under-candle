@@ -106,6 +106,8 @@ export function FootprintCanvas({
   focus = null,
   selectedKey = null,
   onSelectSignal,
+  alertLevels = [],
+  onPriceMenu,
 }: {
   bars: FootprintBar[];
   view: FootprintView;
@@ -132,6 +134,10 @@ export function FootprintCanvas({
   selectedKey?: string | null;
   /** Called when a marker is clicked (null when the click hits empty chart). */
   onSelectSignal?: (signal: OrderFlowSignal | null) => void;
+  /** Prices of active price alerts, drawn as lines. */
+  alertLevels?: number[];
+  /** Right-click on the price plot: the price under the pointer and the viewport position. */
+  onPriceMenu?: (price: number, clientX: number, clientY: number) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<Viewport>({
@@ -161,8 +167,8 @@ export function FootprintCanvas({
     return null;
   }, [indexed, livePrice]);
 
-  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal });
-  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal };
+  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu });
+  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu };
 
   // A different aggregation means a different row index space; re-centre on price.
   useEffect(() => {
@@ -178,9 +184,11 @@ export function FootprintCanvas({
 
   useEffect(() => {
     scheduleRef.current();
-  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey]);
+  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels]);
 
-  // Centre on a signal picked from the list; stop following the live price.
+  // Centre on a signal picked from the list (or linked from research); stop following the
+  // live price. Re-applied once bars arrive, since a linked focus is set before they load.
+  const hasBars = indexed.length > 0;
   useEffect(() => {
     if (!focus) return;
     const canvas = canvasRef.current;
@@ -194,7 +202,7 @@ export function FootprintCanvas({
     viewport.follow = false;
     setFollowing(false);
     scheduleRef.current();
-  }, [focus, intervalSeconds, step]);
+  }, [focus, intervalSeconds, step, hasBars]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -225,7 +233,7 @@ export function FootprintCanvas({
       context.fillStyle = COLORS.background;
       context.fillRect(0, 0, width, height);
 
-      const { indexed: candles, indexedProfile: sessionProfile, lastPrice: last, view: mode, step: priceStep, heatmap: liquidity, heatmapContrast: contrast, book: liveBook, largeOrders: bigOrders, gaps: outages, intervalSeconds: barSeconds, signals: marks, selectedKey: selected } = dataRef.current;
+      const { indexed: candles, indexedProfile: sessionProfile, lastPrice: last, view: mode, step: priceStep, heatmap: liquidity, heatmapContrast: contrast, book: liveBook, largeOrders: bigOrders, gaps: outages, intervalSeconds: barSeconds, signals: marks, selectedKey: selected, alertLevels: alerts } = dataRef.current;
       const viewport = viewportRef.current;
       const hasTrades = candles.some((candle) => candle.rows.size > 0);
       if (!hasTrades) {
@@ -664,6 +672,20 @@ export function FootprintCanvas({
       }
       edgeChipsRef.current = chips;
 
+      // Price alerts: amber lines (TradingView-style) at each armed level.
+      context.setLineDash([2, 3]);
+      context.strokeStyle = "rgba(245, 185, 66, 0.85)";
+      context.lineWidth = 1;
+      for (const level of alerts) {
+        const y = Math.round(yOfPrice(level)) + 0.5;
+        if (y < 0 || y > plotHeight) continue;
+        context.beginPath();
+        context.moveTo(0, y);
+        context.lineTo(plotWidth, y);
+        context.stroke();
+      }
+      context.setLineDash([]);
+
       if (last !== null) {
         const y = Math.round(yOfPrice(last)) + 0.5;
         context.setLineDash([4, 4]);
@@ -822,6 +844,15 @@ export function FootprintCanvas({
         context.fillStyle = "#ffffff";
         context.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
         context.fillText(new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(last), width - 6, y);
+      }
+      for (const level of alerts) {
+        const y = yOfPrice(level);
+        if (y < 0 || y > plotHeight) continue;
+        context.fillStyle = "#f5b942";
+        context.fillRect(axisX + 2, y - 7, PRICE_AXIS_WIDTH - 4, 14);
+        context.fillStyle = "#1a1405";
+        context.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        context.fillText(`⏰ ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(level)}`, width - 6, y);
       }
 
       // ---- Session CVD pane -------------------------------------------------
@@ -1235,6 +1266,16 @@ export function FootprintCanvas({
       pointerRef.current = null;
       schedule();
     };
+    const onContextMenu = (event: MouseEvent) => {
+      const handler = dataRef.current.onPriceMenu;
+      const viewport = viewportRef.current;
+      const rect = canvas.getBoundingClientRect();
+      const { plotHeight } = layout();
+      const y = event.clientY - rect.top;
+      if (!handler || viewport.centerIndex === null || y > plotHeight) return;
+      event.preventDefault();
+      handler((viewport.centerIndex + (plotHeight / 2 - y) / viewport.rowHeight) * dataRef.current.step, event.clientX, event.clientY);
+    };
     const onDoubleClick = () => {
       viewportRef.current.offsetX = 0;
       setFollow(true);
@@ -1251,6 +1292,7 @@ export function FootprintCanvas({
     canvas.addEventListener("pointercancel", endDrag);
     canvas.addEventListener("pointerleave", onPointerLeave);
     canvas.addEventListener("dblclick", onDoubleClick);
+    canvas.addEventListener("contextmenu", onContextMenu);
     const observer = new ResizeObserver(schedule);
     observer.observe(canvas);
     schedule();
@@ -1264,6 +1306,7 @@ export function FootprintCanvas({
       canvas.removeEventListener("pointercancel", endDrag);
       canvas.removeEventListener("pointerleave", onPointerLeave);
       canvas.removeEventListener("dblclick", onDoubleClick);
+      canvas.removeEventListener("contextmenu", onContextMenu);
       if (frame) window.cancelAnimationFrame(frame);
       scheduleRef.current = () => undefined;
       controlsRef.current = null;
@@ -1286,7 +1329,7 @@ export function FootprintCanvas({
       </div>
       <canvas ref={canvasRef} className="chart" aria-label={`${view} footprint chart`} />
       <p className="chart-help">
-        Drag to pan · Wheel: price · Shift+wheel: time · ⌘/Ctrl+wheel: row zoom · Alt+wheel: candle width · Double-click: follow latest
+        Drag to pan · Wheel: price · Shift+wheel: time · ⌘/Ctrl+wheel: row zoom · Alt+wheel: candle width · Double-click: follow latest · Right-click: price alert
       </p>
     </div>
   );
