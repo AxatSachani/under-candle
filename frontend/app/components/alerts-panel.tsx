@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useEffect, useState } from "react";
+import { apiFetch } from "../lib/api";
 import { SIGNAL_LABELS } from "./footprint-data";
 import type { AlertEvent, AlertRule, AlertRuleType, SignalKind } from "./footprint-types";
 
@@ -38,7 +39,6 @@ export function describeRule(rule: AlertRule): string {
 
 /** Alert rules for the selected market, a form to add one, and the recent alert history. */
 export const AlertsPanel = memo(function AlertsPanel({
-  api,
   exchange,
   marketLabel,
   marketLabels,
@@ -52,7 +52,6 @@ export const AlertsPanel = memo(function AlertsPanel({
   notify,
   onNotifyChange,
 }: {
-  api: string;
   exchange: string;
   marketLabel: string;
   marketLabels: Record<string, string>;
@@ -103,7 +102,7 @@ export const AlertsPanel = memo(function AlertsPanel({
     setBusy(true);
     setError(null);
     try {
-      const response = await fetch(`${api}${path}`, { ...init, headers: { "content-type": "application/json" } });
+      const response = await apiFetch(path, { ...init, headers: { "content-type": "application/json" } });
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as { detail?: unknown } | null;
         const detail = Array.isArray(body?.detail) ? (body?.detail as { msg?: string; loc?: string[] }[]).map((item) => `${item.loc?.at(-1) ?? ""}: ${item.msg}`).join("; ") : JSON.stringify(body?.detail ?? response.status);

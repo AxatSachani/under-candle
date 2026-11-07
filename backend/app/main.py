@@ -1,11 +1,15 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
+from .account import router as account_router
 from .alerts import AlertEngine, router as alerts_router
-from .api import router
+from .api import router, ws_router
+from .auth import dev_router as auth_dev_router, require_user, router as auth_router
+from .db import create_pool, migrate
+from .ratelimit import research_limit
 from .research_api import router as research_router
 from .config import settings
 from .markets import MARKETS
@@ -20,14 +24,17 @@ logger = logging.getLogger("orderflow")
 async def lifespan(app: FastAPI):
     logger.info("Starting Order Flow Intelligence API")
     logger.info("INGEST_ENABLED=%s", settings.ingest_enabled)
+    app.state.pg = await create_pool()
+    await migrate(app.state.pg)
     app.state.storage = Storage()
     await app.state.storage.start()
+    app.state.redis = app.state.storage.redis
     logger.info("Storage started")
     app.state.feeds = {exchange: BinanceFeed(app.state.storage, market) for exchange, market in MARKETS.items()}
     # Rules can be edited from any API process; only an ingesting one evaluates them.
-    app.state.alerts = AlertEngine(app.state.storage, app.state.feeds, evaluate=settings.ingest_enabled and settings.alerts_enabled)
+    app.state.alerts = AlertEngine(app.state.storage, app.state.feeds, app.state.pg, evaluate=settings.ingest_enabled and settings.alerts_enabled)
     await app.state.alerts.start()
-    tasks: list[asyncio.Task] = []
+    tasks: list[asyncio.Task] = [asyncio.create_task(_expire_sessions(app))]
     if settings.ingest_enabled:
         for exchange, feed in app.state.feeds.items():
             logger.info("Starting %s ingestion task", exchange)
@@ -57,23 +64,90 @@ async def lifespan(app: FastAPI):
         finally:
             # Always flush queued trades to ClickHouse, even if a feed failed to stop cleanly.
             await app.state.storage.close()
+            await app.state.pg.close()
 
 
-app = FastAPI(title="Order Flow Intelligence API", version="0.5.0", lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+async def _expire_sessions(app: FastAPI) -> None:
+    while True:
+        try:
+            removed = await app.state.pg.execute("DELETE FROM sessions WHERE expires_at < now()")
+            logger.info("Session cleanup: %s", removed)
+        except Exception:
+            logger.exception("Session cleanup failed")
+        await asyncio.sleep(3600)
+
+
+app = FastAPI(
+    title="Order Flow Intelligence API", version="0.6.0", lifespan=lifespan,
+    # The schema documents every route; in production it is not published.
+    docs_url=None if settings.production else "/docs", redoc_url=None, openapi_url=None if settings.production else "/openapi.json",
 )
 # Footprint responses are large, highly repetitive JSON.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
-app.include_router(router)
-app.include_router(research_router)
-app.include_router(alerts_router)
+
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
-@app.get("/")
+@app.middleware("http")
+async def same_origin_writes(request: Request, call_next):
+    """State-changing API calls must come from our own pages (defence against CSRF on top of
+    SameSite=Lax cookies). Browsers always send Origin on these requests."""
+    if request.method in UNSAFE_METHODS and request.url.path.startswith("/api/"):
+        if request.headers.get("origin") != settings.public_origin:
+            return JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
+    return await call_next(request)
+
+
+signed_in = [Depends(require_user)]
+app.include_router(auth_router)
+if not settings.production:
+    app.include_router(auth_dev_router)
+app.include_router(account_router)
+app.include_router(router, dependencies=signed_in)
+app.include_router(ws_router)
+app.include_router(research_router, dependencies=[*signed_in, Depends(research_limit)])
+app.include_router(alerts_router, dependencies=signed_in)
+
+
+@app.get("/healthz")
+async def healthz() -> dict[str, str]:
+    """Liveness: the process is serving requests."""
+    return {"status": "ok"}
+
+
+def _clickhouse_ping() -> None:
+    from .api import client
+
+    ch = client()
+    try:
+        ch.query("SELECT 1")
+    finally:
+        ch.close()
+
+
+@app.get("/readyz")
+async def readyz(request: Request) -> JSONResponse:
+    """Readiness: Postgres, Redis and ClickHouse answer."""
+    checks: dict[str, str] = {}
+    try:
+        await request.app.state.pg.fetchval("SELECT 1")
+        checks["postgres"] = "ok"
+    except Exception as exc:
+        checks["postgres"] = f"error: {type(exc).__name__}"
+    try:
+        await request.app.state.redis.ping()
+        checks["redis"] = "ok"
+    except Exception as exc:
+        checks["redis"] = f"error: {type(exc).__name__}"
+    try:
+        await asyncio.to_thread(_clickhouse_ping)
+        checks["clickhouse"] = "ok"
+    except Exception as exc:
+        checks["clickhouse"] = f"error: {type(exc).__name__}"
+    ready = all(value == "ok" for value in checks.values())
+    return JSONResponse({"status": "ok" if ready else "degraded", "checks": checks}, status_code=200 if ready else 503)
+
+
+@app.get("/api")
 async def root():
-    return {"name": "Order Flow Intelligence API", "docs": "/docs"}
+    return {"name": "Order Flow Intelligence API"}

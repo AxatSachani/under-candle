@@ -44,6 +44,8 @@ import type {
   TapeTrade,
 } from "./components/footprint-types";
 import { SignalList } from "./components/signal-list";
+import { UserMenu } from "./components/user-menu";
+import { apiFetch, wsUrl } from "./lib/api";
 import { TimeAndSales } from "./components/time-and-sales";
 
 // Book snapshots arrive several times a second; the footprint must not re-render for them.
@@ -51,7 +53,6 @@ const Footprint = memo(FootprintCanvas);
 const EMPTY_ORDERS: LargeOrder[] = [];
 const EMPTY_SIGNALS: OrderFlowSignal[] = [];
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const DEFAULT_EXCHANGE = "BINANCE_USDM";
 const INTERVALS = ["1m", "3m", "5m", "15m", "30m", "1h"] as const;
 const INTERVAL_SECONDS: Record<(typeof INTERVALS)[number], number> = { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600 };
@@ -277,7 +278,7 @@ export default function Home() {
     let active = true;
     const loadMarkets = async () => {
       try {
-        const response = await fetch(`${API}/api/v1/markets`, { cache: "no-store" });
+        const response = await apiFetch(`/api/v1/markets`, { cache: "no-store" });
         if (!response.ok) throw new Error(`Markets returned HTTP ${response.status}`);
         const body = (await response.json()) as { markets?: unknown };
         if (!isMarketList(body.markets)) throw new Error("Markets returned an unexpected response");
@@ -336,7 +337,7 @@ export default function Home() {
       return parameters;
     };
     const getJson = async (path: string, parameters: URLSearchParams): Promise<unknown> => {
-      const response = await fetch(`${API}${path}?${parameters.toString()}`, { cache: "no-store" });
+      const response = await apiFetch(`${path}?${parameters.toString()}`, { cache: "no-store" });
       if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`);
       return response.json();
     };
@@ -545,8 +546,8 @@ export default function Home() {
     const seed = async () => {
       try {
         const [tradesResponse, bookResponse] = await Promise.all([
-          fetch(`${API}/api/v1/trades/recent?exchange=${exchange}&symbol=BTCUSDT&limit=${TAPE_LIMIT}`, { cache: "no-store" }),
-          fetch(`${API}/api/v1/orderbook/latest?exchange=${exchange}&symbol=BTCUSDT`, { cache: "no-store" }),
+          apiFetch(`/api/v1/trades/recent?exchange=${exchange}&symbol=BTCUSDT&limit=${TAPE_LIMIT}`, { cache: "no-store" }),
+          apiFetch(`/api/v1/orderbook/latest?exchange=${exchange}&symbol=BTCUSDT`, { cache: "no-store" }),
         ]);
         if (tradesResponse.ok) {
           const body = (await tradesResponse.json()) as { trades?: unknown[] };
@@ -575,8 +576,8 @@ export default function Home() {
   const refreshAlerts = useCallback(async () => {
     try {
       const [rulesResponse, eventsResponse] = await Promise.all([
-        fetch(`${API}/api/v1/alerts/rules`, { cache: "no-store" }),
-        fetch(`${API}/api/v1/alerts/events?limit=50`, { cache: "no-store" }),
+        apiFetch(`/api/v1/alerts/rules`, { cache: "no-store" }),
+        apiFetch(`/api/v1/alerts/events?limit=50`, { cache: "no-store" }),
       ]);
       if (rulesResponse.ok) setAlertRules(((await rulesResponse.json()) as { rules: AlertRule[] }).rules);
       if (eventsResponse.ok) setAlertEvents(((await eventsResponse.json()) as { events: AlertEvent[] }).events);
@@ -608,7 +609,7 @@ export default function Home() {
     let retry = 0;
     let stopped = false;
     const connect = () => {
-      socket = new WebSocket(`${API.replace(/^http/, "ws")}/ws/market?symbol=BTCUSDT&exchange=${exchange}`);
+      socket = new WebSocket(wsUrl(`/ws/market?symbol=BTCUSDT&exchange=${exchange}`));
       socket.onopen = () => setStreamStatus("live");
       socket.onmessage = (event) => {
         let incoming: unknown;
@@ -719,7 +720,7 @@ export default function Home() {
   const createPriceAlert = async (price: number) => {
     setPriceMenu(null);
     try {
-      const response = await fetch(`${API}/api/v1/alerts/rules`, {
+      const response = await apiFetch(`/api/v1/alerts/rules`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ type: "price", exchange, price: price.toFixed(1), direction: "cross", repeat: "once", cooldown_seconds: 0, name: "" }),
@@ -823,6 +824,7 @@ export default function Home() {
             {replaying ? <button type="button" onClick={goLive}>● Back to live</button> : <span className="live-dot" title="Live data">● Live</span>}
           </form>
           <a className="nav-link" href={`/research?exchange=${exchange}&interval=${interval}&aggregation=${aggregation}`}>Research ↗</a>
+          <UserMenu />
         </div>
       </header>
 
@@ -934,7 +936,6 @@ export default function Home() {
         {sideTab === "alerts" && (
           <section className="side-panel alerts" aria-label="Alerts">
             <AlertsPanel
-              api={API}
               exchange={exchange}
               marketLabel={market?.label ?? exchange}
               marketLabels={marketLabels}

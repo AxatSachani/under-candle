@@ -218,6 +218,7 @@ span.market-select { display: inline-block; border: 1px solid #1f2a38; border-ra
 
 /* Research page */
 .research { max-width: 1280px; margin: 0 auto; padding: 14px 16px 24px; display: flex; flex-direction: column; gap: 12px; }
+.research-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .research-head h1 { margin: 10px 0 2px; font-size: 22px; }
 .research-head .muted { margin: 0; }
 .research-panel, .research-card { background: #0a0e14; border: 1px solid #1a2330; border-radius: 8px; padding: 10px 12px; }
@@ -288,3 +289,25 @@ span.market-select { display: inline-block; border: 1px solid #1f2a38; border-ra
   .legend .units { margin-left: 0; }
   .chart { height: 480px; }
 }
+
+/* -- sign-in and account ------------------------------------------------------------ */
+.login-page { min-height: 100vh; display: grid; place-items: center; padding: 16px; background: radial-gradient(circle at 30% 20%, #102030 0, #070b10 60%); }
+.login-card { width: min(420px, 100%); display: grid; gap: 18px; padding: 32px 28px; background: #0c121a; border: 1px solid #1f2a38; border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
+.login-brand { display: flex; gap: 14px; align-items: flex-start; }
+.login-mark { font-size: 30px; line-height: 1; color: #22c98b; }
+.login-brand h1 { margin: 0 0 6px; font-size: 20px; color: #e6edf5; }
+.login-brand p { margin: 0; font-size: 13px; color: #8292a8; line-height: 1.5; }
+.google-button { display: flex; align-items: center; justify-content: center; gap: 10px; height: 44px; border-radius: 8px; background: #fff; color: #1f1f1f; font-weight: 600; font-size: 14px; text-decoration: none; border: 1px solid #dadce0; }
+.google-button:hover { background: #f4f6f8; }
+.google-button.disabled { opacity: .5; pointer-events: none; }
+.login-error { margin: 0; padding: 10px 12px; border-radius: 8px; background: #2a1215; border: 1px solid #5c2329; color: #ff9aa5; font-size: 13px; }
+.login-note { margin: 0; font-size: 12px; color: #6b7a8f; line-height: 1.5; }
+.user-menu { position: relative; }
+.user-menu .avatar { width: 28px; height: 28px; padding: 0; border-radius: 50%; overflow: hidden; border: 1px solid #2a3a4e; background: #142030; color: #cfe3f7; font-weight: 700; font-size: 12px; cursor: pointer; display: grid; place-items: center; }
+.user-menu .avatar img { width: 100%; height: 100%; object-fit: cover; }
+.user-dropdown { position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; min-width: 220px; background: #0e1620; border: 1px solid #243244; border-radius: 8px; box-shadow: 0 12px 30px rgba(0,0,0,.5); padding: 6px; }
+.user-identity { display: grid; gap: 2px; padding: 8px 10px 10px; border-bottom: 1px solid #1c2735; margin-bottom: 6px; }
+.user-identity b { color: #e6edf5; font-size: 13px; }
+.user-identity span { color: #7d8ca1; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.user-dropdown button { width: 100%; text-align: left; padding: 8px 10px; background: none; border: 0; color: #dbe5f0; font-size: 13px; border-radius: 6px; cursor: pointer; }
+.user-dropdown button:hover { background: #172333; }

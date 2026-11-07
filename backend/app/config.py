@@ -1,7 +1,19 @@
+from urllib.parse import urlsplit
+
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Placeholder secrets that are fine on a laptop and refused in production.
+DEV_POSTGRES_PASSWORD = "orderflow_dev"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # "development" or "production". Production refuses unsafe settings at startup.
+    environment: str = "development"
+    # The address users open (the gateway). Login redirects, cookies and the allowed
+    # request origin are all derived from it.
+    public_url: str = "http://localhost:3000"
     symbol: str = "BTCUSDT"
     ingest_enabled: bool = True
     default_interval: str = "5m"
@@ -24,7 +36,57 @@ class Settings(BaseSettings):
     clickhouse_user: str = "default"
     clickhouse_password: str = ""
     clickhouse_database: str = "orderflow"
-    # Comma-separated browser origins allowed to call the API.
-    cors_origins: str = "http://localhost:3000"
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_user: str = "orderflow"
+    postgres_password: str = DEV_POSTGRES_PASSWORD
+    postgres_db: str = "orderflow"
+    # Google sign-in (OAuth 2.0 web client). The redirect URI registered in the Google
+    # console must be {public_url}/api/v1/auth/google/callback.
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    session_days: int = 30
+    # Optional private-beta gate: comma-separated emails and/or @domains. Empty = any
+    # verified Google account.
+    auth_allowed_emails: str = ""
+    # Research requests per user per minute (they scan up to months of trades).
+    research_rate_per_minute: int = 20
+    max_alert_rules_per_user: int = 100
+
+    @property
+    def production(self) -> bool:
+        return self.environment == "production"
+
+    @property
+    def public_origin(self) -> str:
+        parts = urlsplit(self.public_url)
+        return f"{parts.scheme}://{parts.netloc}"
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.public_url.startswith("https://")
+
+    @property
+    def google_redirect_uri(self) -> str:
+        return f"{self.public_origin}/api/v1/auth/google/callback"
+
+    @model_validator(mode="after")
+    def production_is_safe(self) -> "Settings":
+        if self.environment not in ("development", "production"):
+            raise ValueError("ENVIRONMENT must be development or production")
+        if self.production:
+            problems = []
+            if not self.public_url.startswith("https://"):
+                problems.append("PUBLIC_URL must be https")
+            if not self.google_client_id or not self.google_client_secret:
+                problems.append("GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required")
+            if self.postgres_password in ("", DEV_POSTGRES_PASSWORD):
+                problems.append("POSTGRES_PASSWORD must be set to a strong secret")
+            if not self.clickhouse_password:
+                problems.append("CLICKHOUSE_PASSWORD must be set")
+            if problems:
+                raise ValueError("unsafe production settings: " + "; ".join(problems))
+        return self
+
 
 settings = Settings()

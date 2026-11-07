@@ -2,10 +2,11 @@
 
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { EquityChart } from "../components/equity-chart";
+import { UserMenu } from "../components/user-menu";
+import { apiFetch } from "../lib/api";
 import { SIGNAL_LABELS, isMarketList, rowSizeLabel, toLocalInput } from "../components/footprint-data";
 import type { Market, SignalKind } from "../components/footprint-types";
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const INTERVALS = ["1m", "3m", "5m", "15m", "30m", "1h"] as const;
 const KINDS = Object.keys(SIGNAL_LABELS) as SignalKind[];
 const PRESETS = [
@@ -148,7 +149,7 @@ export default function Research() {
     const now = Date.now();
     setEnd(toLocalInput(now));
     setStart(toLocalInput(now - 72 * 3_600_000));
-    void fetch(`${API}/api/v1/markets`, { cache: "no-store" })
+    void apiFetch(`/api/v1/markets`, { cache: "no-store" })
       .then((response) => response.json())
       .then((body: { markets?: unknown }) => {
         if (isMarketList(body.markets)) setMarkets(body.markets);
@@ -175,12 +176,12 @@ export default function Research() {
     try {
       if (tab === "stats") {
         const parameters = new URLSearchParams({ exchange, interval, aggregation, start: iso(start), end: iso(end), horizons });
-        const response = await fetch(`${API}/api/v1/research/signal-stats?${parameters.toString()}`, { cache: "no-store" });
+        const response = await apiFetch(`/api/v1/research/signal-stats?${parameters.toString()}`, { cache: "no-store" });
         const body = await response.json();
         if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail));
         setStats(body as SignalStats);
       } else {
-        const response = await fetch(`${API}/api/v1/research/backtest`, {
+        const response = await apiFetch(`/api/v1/research/backtest`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
@@ -226,6 +227,7 @@ export default function Research() {
           <h1>Research</h1>
           <p className="muted">Signal statistics and rule-based backtests on stored trades. Past results only; nothing here is advice and no orders are placed.</p>
         </div>
+        <UserMenu />
       </header>
 
       <section className="research-panel">

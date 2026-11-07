@@ -21,9 +21,9 @@ def trade(price: str, quantity: str = "0.1", side: str = "BUY", *, at: datetime 
 
 
 def engine_with(*definitions: dict) -> AlertEngine:
-    engine = AlertEngine(storage=None, feeds={}, evaluate=True)
+    engine = AlertEngine(storage=None, feeds={}, pg=None, evaluate=True)
     for index, definition in enumerate(definitions):
-        engine.rules[str(index)] = StoredRule(str(index), 1, RULE_ADAPTER.validate_python(definition))
+        engine.rules[str(index)] = StoredRule(str(index), "user-1", 1, RULE_ADAPTER.validate_python(definition))
     return engine
 
 

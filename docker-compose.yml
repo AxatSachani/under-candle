@@ -1,4 +1,29 @@
+# Local development stack. Open http://localhost:3000 (the gateway).
+# Production: see deploy/README.md (docker-compose.prod.yml overrides ports and secrets).
 services:
+  gateway:
+    image: caddy:2.8-alpine
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    ports: ["3000:80"]
+    depends_on: [backend, frontend]
+    restart: unless-stopped
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: orderflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orderflow_dev}
+      POSTGRES_DB: orderflow
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orderflow -d orderflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
@@ -8,6 +33,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    restart: unless-stopped
   clickhouse:
     image: clickhouse/clickhouse-server:24.8
     environment:
@@ -15,7 +41,8 @@ services:
       CLICKHOUSE_USER: default
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
-    ports: ["8123:8123", "9000:9000"]
+    # Published for local SQL tools only; production does not publish it.
+    ports: ["127.0.0.1:8123:8123", "127.0.0.1:9000:9000"]
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - ./backend/sql:/docker-entrypoint-initdb.d:ro
@@ -24,27 +51,28 @@ services:
       interval: 5s
       timeout: 3s
       retries: 30
+    restart: unless-stopped
   backend:
     build: ./backend
     env_file: .env
     environment:
       REDIS_URL: redis://redis:6379/0
       CLICKHOUSE_HOST: clickhouse
+      POSTGRES_HOST: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orderflow_dev}
     depends_on:
       redis: {condition: service_healthy}
       clickhouse: {condition: service_healthy}
-    ports: ["8000:8000"]
+      postgres: {condition: service_healthy}
+    # Direct API access for local debugging (bypasses the gateway); not published in production.
+    ports: ["127.0.0.1:8000:8000"]
     restart: unless-stopped
   frontend:
-    build:
-      context: ./frontend
-      args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
-    environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
+    build: ./frontend
     depends_on: [backend]
-    ports: ["3000:3000"]
     restart: unless-stopped
 volumes:
+  caddy_data:
+  postgres_data:
   redis_data:
   clickhouse_data:

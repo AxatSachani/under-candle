@@ -31,6 +31,8 @@ from .footprint import (
 )
 
 router = APIRouter()
+# The live WebSocket authenticates itself (see market_socket); HTTP routes use require_user.
+ws_router = APIRouter()
 # Fails at import (i.e. at startup) if a tick is invalid or the default row size is not a tick multiple.
 MARKET_AGGREGATIONS = {exchange: supported_aggregations(market.price_tick) for exchange, market in MARKETS.items()}
 DISPLAY_AGGREGATIONS = MARKET_AGGREGATIONS[DEFAULT_EXCHANGE]
@@ -1332,13 +1334,22 @@ async def feed_gaps(
     }
 
 
-@router.websocket("/ws/market")
+@ws_router.websocket("/ws/market")
 async def market_socket(ws: WebSocket, symbol: str = settings.symbol, exchange: str = DEFAULT_EXCHANGE) -> None:
+    # Browsers send cookies and Origin on the WebSocket handshake: require both, so another
+    # site cannot open a socket with the user's session (cross-site WebSocket hijacking).
+    from .auth import COOKIE, user_for_token
+
+    user = await user_for_token(ws.app.state.pg, ws.cookies.get(COOKIE))
+    if user is None or ws.headers.get("origin") != settings.public_origin:
+        await ws.close(code=4401 if user is None else 4403)
+        return
     await ws.accept()
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     pubsub = redis.pubsub()
     exchange = exchange if exchange in MARKETS else DEFAULT_EXCHANGE
-    channels = [f"trades:{exchange}:{symbol.upper()}", f"book:{exchange}:{symbol.upper()}", "alerts"]
+    symbol = symbol.upper() if symbol.upper() == MARKETS[exchange].symbol else MARKETS[exchange].symbol
+    channels = [f"trades:{exchange}:{symbol}", f"book:{exchange}:{symbol}", f"alerts:{user.id}"]
     async def forward() -> None:
         while True:
             message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)

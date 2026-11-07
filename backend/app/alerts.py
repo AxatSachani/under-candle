@@ -7,8 +7,9 @@ Rule types:
 - bar_delta: a bar closes with |delta| at or above a threshold.
 - feed: no market data from an exchange for a number of seconds.
 
-Rules and fired alerts are stored in ClickHouse; fired alerts are also published on the
-Redis `alerts` channel, which /ws/market forwards to the browser. Only trades that are
+Rules and fired alerts belong to a user and are stored in Postgres; a fired alert is also
+published on the user's Redis channel `alerts:<user id>`, which that user's /ws/market
+connections forward to the browser. Only trades that are
 live (not re-fetched history) are evaluated, and nothing is evaluated retroactively after
 a restart. Alerts describe market data; they are not trade instructions.
 """
@@ -24,10 +25,11 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal, Union
 
 import orjson
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
 from . import api
+from .auth import User, require_user
 from .config import settings
 from .footprint import aggregation_to_units
 from .markets import DEFAULT_EXCHANGE, MARKETS
@@ -42,7 +44,10 @@ LIVE_TRADE_SECONDS = 30
 BAR_SETTLE_SECONDS = 3
 RULE_REFRESH_SECONDS = 10
 SIGNAL_KINDS = Literal["absorption", "exhaustion", "trapped_traders", "liquidity_sweep", "delta_divergence"]
-CHANNEL = "alerts"
+
+
+def user_channel(user_id: str) -> str:
+    return f"alerts:{user_id}"
 
 
 class RuleBase(BaseModel):
@@ -101,6 +106,7 @@ RULE_ADAPTER: TypeAdapter = TypeAdapter(RuleDefinition)
 @dataclass
 class StoredRule:
     id: str
+    user_id: str
     version: int
     definition: Any  # one of the rule models
 
@@ -125,8 +131,9 @@ def _fmt(value: Decimal) -> str:
 
 
 class AlertEngine:
-    def __init__(self, storage: Any, feeds: dict[str, Any], *, evaluate: bool):
+    def __init__(self, storage: Any, feeds: dict[str, Any], pg: Any, *, evaluate: bool):
         self.storage = storage
+        self.pg = pg
         self.feeds = feeds
         self.evaluate = evaluate
         self.rules: dict[str, StoredRule] = {}
@@ -146,50 +153,45 @@ class AlertEngine:
 
     # -- rules ------------------------------------------------------------------------
 
-    def _load_rules(self) -> dict[str, StoredRule]:
-        ch = api.client()
-        try:
-            rows = ch.query("SELECT id, version, definition FROM alert_rules FINAL WHERE deleted = 0 ORDER BY id").result_rows
-        finally:
-            ch.close()
-        rules = {}
-        for rule_id, version, definition in rows:
-            try:
-                rules[rule_id] = StoredRule(rule_id, int(version), RULE_ADAPTER.validate_json(definition))
-            except Exception:
-                logger.exception("Ignoring unreadable alert rule %s", rule_id)
-        return rules
-
-    def _write_rule(self, rule_id: str, version: int, definition: Any | None) -> None:
-        ch = api.client()
-        try:
-            ch.insert(
-                "alert_rules",
-                [[rule_id, version, 0 if definition is not None else 1, datetime.now(timezone.utc),
-                  orjson.dumps(definition.model_dump(mode="json")).decode() if definition is not None else ""]],
-                column_names=["id", "version", "deleted", "updated_at", "definition"],
-            )
-        finally:
-            ch.close()
-
     async def refresh(self) -> None:
-        self.rules = await asyncio.to_thread(self._load_rules)
+        rows = await self.pg.fetch("SELECT id::text, user_id::text, version, definition FROM alert_rules")
+        rules = {}
+        for row in rows:
+            try:
+                rules[row["id"]] = StoredRule(row["id"], row["user_id"], row["version"], RULE_ADAPTER.validate_python(row["definition"]))
+            except Exception:
+                logger.exception("Ignoring unreadable alert rule %s", row["id"])
+        self.rules = rules
 
-    async def save(self, rule_id: str | None, definition: Any) -> StoredRule:
-        current = self.rules.get(rule_id) if rule_id else None
-        if rule_id and current is None:
-            raise KeyError(rule_id)
-        stored = StoredRule(rule_id or uuid.uuid4().hex, (current.version + 1) if current else 1, definition)
-        await asyncio.to_thread(self._write_rule, stored.id, stored.version, definition)
+    def rules_of(self, user_id: str) -> list[StoredRule]:
+        return sorted((rule for rule in self.rules.values() if rule.user_id == user_id), key=lambda rule: rule.id)
+
+    async def save(self, user_id: str, rule_id: str | None, definition: Any) -> StoredRule:
+        document = definition.model_dump(mode="json")
+        if rule_id is None:
+            count = await self.pg.fetchval("SELECT count(*) FROM alert_rules WHERE user_id = $1", user_id)
+            if count >= settings.max_alert_rules_per_user:
+                raise OverflowError(f"at most {settings.max_alert_rules_per_user} alert rules per user")
+            row = await self.pg.fetchrow(
+                "INSERT INTO alert_rules (user_id, definition) VALUES ($1, $2) RETURNING id::text, version", user_id, document,
+            )
+        else:
+            row = await self.pg.fetchrow(
+                """UPDATE alert_rules SET definition = $3, version = version + 1, updated_at = now()
+                   WHERE id = $1 AND user_id = $2 RETURNING id::text, version""",
+                rule_id, user_id, document,
+            )
+            if row is None:
+                raise KeyError(rule_id)
+        stored = StoredRule(row["id"], user_id, row["version"], definition)
         self.rules[stored.id] = stored
         self.last_fired.pop(stored.id, None)
         return stored
 
-    async def delete(self, rule_id: str) -> None:
-        current = self.rules.get(rule_id)
-        if current is None:
+    async def delete(self, user_id: str, rule_id: str) -> None:
+        deleted = await self.pg.fetchval("DELETE FROM alert_rules WHERE id = $1 AND user_id = $2 RETURNING id::text", rule_id, user_id)
+        if deleted is None:
             raise KeyError(rule_id)
-        await asyncio.to_thread(self._write_rule, rule_id, current.version + 1, None)
         self.rules.pop(rule_id, None)
 
     def _active(self, kind: str, exchange: str | None = None) -> list[StoredRule]:
@@ -317,19 +319,6 @@ class AlertEngine:
 
     # -- delivery ---------------------------------------------------------------------
 
-    def _store_event(self, event_id: str, fired: Fired, fired_at: datetime) -> None:
-        ch = api.client()
-        try:
-            definition = fired.rule.definition
-            ch.insert(
-                "alert_events",
-                [[event_id, fired.rule.id, definition.name, fired_at, fired.event_time, definition.exchange,
-                  MARKETS[definition.exchange].symbol, definition.type, fired.message, orjson.dumps(fired.details).decode()]],
-                column_names=["id", "rule_id", "rule_name", "fired_at", "event_time", "exchange", "symbol", "kind", "message", "details"],
-            )
-        finally:
-            ch.close()
-
     async def _deliver(self) -> None:
         while True:
             fired = await self.queue.get()
@@ -337,9 +326,14 @@ class AlertEngine:
             event_id = uuid.uuid4().hex
             definition = fired.rule.definition
             try:
-                await asyncio.to_thread(self._store_event, event_id, fired, fired_at)
+                event_id = await self.pg.fetchval(
+                    """INSERT INTO alert_events (user_id, rule_id, rule_name, fired_at, event_time, exchange, symbol, kind, message, details)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id::text""",
+                    fired.rule.user_id, fired.rule.id, definition.name, fired_at, fired.event_time, definition.exchange,
+                    MARKETS[definition.exchange].symbol, definition.type, fired.message, fired.details,
+                )
                 if definition.repeat == "once":
-                    await self.save(fired.rule.id, definition.model_copy(update={"enabled": False}))
+                    await self.save(fired.rule.user_id, fired.rule.id, definition.model_copy(update={"enabled": False}))
             except Exception as exc:
                 self.errors += 1
                 self.last_error = f"storing alert failed: {exc}"
@@ -350,7 +344,7 @@ class AlertEngine:
                 "kind": definition.type, "exchange": definition.exchange, "fired_at": fired_at.isoformat(),
                 "event_time": fired.event_time.isoformat(), "message": fired.message, "details": fired.details,
             }
-            await self.storage._publish(CHANNEL, orjson.dumps(payload).decode())
+            await self.storage._publish(user_channel(fired.rule.user_id), orjson.dumps(payload).decode())
 
     async def _loop(self) -> None:
         refreshed = datetime.min.replace(tzinfo=timezone.utc)
@@ -415,30 +409,33 @@ def _rule_json(rule: StoredRule) -> dict[str, object]:
 
 
 @router.get("/api/v1/alerts/rules")
-async def list_rules(request: Request) -> dict[str, object]:
+async def list_rules(request: Request, user: User = Depends(require_user)) -> dict[str, object]:
     engine = _engine(request)
-    return {"status": engine.status(), "rules": [_rule_json(rule) for rule in sorted(engine.rules.values(), key=lambda item: item.id)]}
+    return {"status": engine.status(), "rules": [_rule_json(rule) for rule in engine.rules_of(user.id)]}
 
 
 @router.post("/api/v1/alerts/rules", status_code=201)
-async def create_rule(request: Request, definition: RuleDefinition) -> dict[str, object]:
+async def create_rule(request: Request, definition: RuleDefinition, user: User = Depends(require_user)) -> dict[str, object]:
     _validate(definition)
-    return _rule_json(await _engine(request).save(None, definition))
+    try:
+        return _rule_json(await _engine(request).save(user.id, None, definition))
+    except OverflowError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.put("/api/v1/alerts/rules/{rule_id}")
-async def update_rule(request: Request, rule_id: str, definition: RuleDefinition) -> dict[str, object]:
+async def update_rule(request: Request, rule_id: uuid.UUID, definition: RuleDefinition, user: User = Depends(require_user)) -> dict[str, object]:
     _validate(definition)
     try:
-        return _rule_json(await _engine(request).save(rule_id, definition))
+        return _rule_json(await _engine(request).save(user.id, str(rule_id), definition))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="no such rule") from exc
 
 
 @router.delete("/api/v1/alerts/rules/{rule_id}", status_code=204)
-async def delete_rule(request: Request, rule_id: str) -> None:
+async def delete_rule(request: Request, rule_id: uuid.UUID, user: User = Depends(require_user)) -> None:
     try:
-        await _engine(request).delete(rule_id)
+        await _engine(request).delete(user.id, str(rule_id))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="no such rule") from exc
 
@@ -448,28 +445,16 @@ def _validate(definition: Any) -> None:
         api.parse_aggregation(definition.aggregation, definition.exchange)
 
 
-def query_events(limit: int) -> list[dict[str, object]]:
-    ch = api.client()
-    try:
-        rows = ch.query(
-            """
-            SELECT id, rule_id, rule_name, fired_at, event_time, exchange, kind, message, details
-            FROM alert_events ORDER BY fired_at DESC LIMIT {limit:UInt32}
-            """,
-            parameters={"limit": limit},
-        ).result_rows
-    finally:
-        ch.close()
-    return [
-        {
-            "type": "alert", "id": event_id, "rule_id": rule_id, "rule_name": rule_name,
-            "fired_at": api._utc(fired_at).isoformat(), "event_time": api._utc(event_time).isoformat(),
-            "exchange": exchange, "kind": kind, "message": message, "details": orjson.loads(details) if details else {},
-        }
-        for event_id, rule_id, rule_name, fired_at, event_time, exchange, kind, message, details in rows
-    ]
-
-
 @router.get("/api/v1/alerts/events")
-async def list_events(limit: int = Query(default=100, ge=1, le=1000)) -> dict[str, object]:
-    return {"events": await asyncio.to_thread(query_events, limit)}
+async def list_events(request: Request, limit: int = Query(default=100, ge=1, le=1000), user: User = Depends(require_user)) -> dict[str, object]:
+    rows = await request.app.state.pg.fetch(
+        """SELECT id::text, rule_id::text, rule_name, fired_at, event_time, exchange, kind, message, details
+           FROM alert_events WHERE user_id = $1 ORDER BY fired_at DESC LIMIT $2""",
+        user.id, limit,
+    )
+    return {"events": [
+        {"type": "alert", "id": row["id"], "rule_id": row["rule_id"], "rule_name": row["rule_name"],
+         "fired_at": row["fired_at"].isoformat(), "event_time": row["event_time"].isoformat(), "exchange": row["exchange"],
+         "kind": row["kind"], "message": row["message"], "details": row["details"]}
+        for row in rows
+    ]}
