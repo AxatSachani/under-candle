@@ -135,11 +135,21 @@ def test_heatmap_averages_resting_quantity_over_snapshots_in_each_slice(monkeypa
     def fake_heatmap(**kwargs):
         assert kwargs["slice_seconds"] == 30
         # Means are computed in ClickHouse; the endpoint maps slices to indexes and rows to prices.
+        # Full-depth book recorded only for the second slice; the first falls back to top levels.
+        if kwargs["tables"] == api.FULL_DEPTH:
+            return {second_slice: 2}, [(second_slice, 10_100_000_000, "0", "1.5")]
         counts = {start: 4, second_slice: 2}
-        cells = [(start, 10_000_000_000, "1.5", "0.25"), (second_slice, 10_100_000_000, "0", "1.5")]
+        cells = [(start, 10_000_000_000, "1.5", "0.25"), (second_slice, 10_100_000_000, "0", "0.5")]
         return counts, cells
 
     monkeypatch.setattr(api, "query_heatmap", fake_heatmap)
+    price_calls = []
+
+    def fake_prices(**kwargs):
+        price_calls.append(kwargs)
+        return {second_slice: (Decimal("100.5"), Decimal("101.20"), Decimal("100.1"), Decimal("101"), 7)}
+
+    monkeypatch.setattr(api, "query_bar_stats", fake_prices)
     result = asyncio.run(
         api.heatmap(
             symbol="BTCUSDT", exchange="BINANCE_USDM", interval="1m", candles=1, aggregation="1.00", slices=2,
@@ -147,7 +157,34 @@ def test_heatmap_averages_resting_quantity_over_snapshots_in_each_slice(monkeypa
         )
     )
     assert [item["snapshots"] for item in result["slices"]] == [4, 2]
+    assert [item["full"] for item in result["slices"]] == [False, True]
+    assert result["sources"] == {"top_levels": 1, "full_depth": 1}
     assert result["cells"] == [[0, "100", "1.5", "0.25"], [1, "101", "0", "1.5"]]
+    # The price path is per slice too: [slice index, open, high, low, close].
+    assert price_calls[0]["seconds"] == 30
+    assert result["prices"] == [[1, "100.5", "101.2", "100.1", "101"]]
+
+
+def test_bar_stats_shorter_than_a_minute_read_only_raw_trades(monkeypatch) -> None:
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    end = datetime(2026, 1, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(api, "trade_rollups_ready", lambda: True)
+    seen = []
+
+    class FakeClient:
+        def query(self, sql, parameters):
+            seen.append(parameters)
+            return SimpleNamespace(result_rows=[])
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(api, "client", FakeClient)
+    api.query_bar_stats(exchange="BINANCE_USDM", symbol="BTCUSDT", seconds=10, start=start, end=end)
+    api.query_bar_stats(exchange="BINANCE_USDM", symbol="BTCUSDT", seconds=60, start=start, end=end)
+    # 10 s buckets: no rollup minutes (m0 = m1 = end); 60 s buckets use the rollups.
+    assert (seen[0]["m0"], seen[0]["m1"]) == (end, end)
+    assert (seen[1]["m0"], seen[1]["m1"]) == (start, end)
 
 
 def test_heatmap_slices_must_divide_the_interval() -> None:

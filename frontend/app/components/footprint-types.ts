@@ -79,9 +79,12 @@ export type HeatmapResponse = {
   slice_seconds: number;
   /** Which order book data the cells come from (full depth or top levels). */
   depth_limit?: string;
-  slices: { time: string; snapshots: number }[];
+  /** `full`: the slice comes from the full-depth book (else only the top levels). */
+  slices: { time: string; snapshots: number; full?: boolean }[];
   /** [slice index, price row, mean resting bid, mean resting ask] */
   cells: [number, string, string, string][];
+  /** Traded price per slice with trades: [slice index, open, high, low, close]. */
+  prices?: [number, string, string, string, string][];
 };
 
 /** Fills sharing an event time and aggressor side, summed (the feed has no order IDs). */

@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { EquityChart } from "../components/equity-chart";
 import { UserMenu } from "../components/user-menu";
-import { apiFetch } from "../lib/api";
+import { apiFetch, apiJson, failureMessage } from "../lib/api";
 import { SIGNAL_LABELS, isMarketList, rowSizeLabel, toLocalInput } from "../components/footprint-data";
 import type { Market, SignalKind } from "../components/footprint-types";
 
@@ -183,12 +183,23 @@ export default function Research() {
     const now = Date.now();
     setEnd(toLocalInput(now));
     setStart(toLocalInput(now - 72 * 3_600_000));
-    void apiFetch(`/api/v1/markets`, { cache: "no-store" })
-      .then((response) => response.json())
-      .then((body: { markets?: unknown }) => {
-        if (isMarketList(body.markets)) setMarkets(body.markets);
-      })
-      .catch(() => setError("Markets unavailable: is the API running?"));
+    // The market list is needed for every request: retried (2 s, 4 s, … up to 15 s apart) until it arrives.
+    let active = true;
+    let timer = 0;
+    const loadMarkets = async (attempt: number) => {
+      try {
+        const body = await apiJson<{ markets?: unknown }>(`/api/v1/markets`, { cache: "no-store" });
+        if (active && isMarketList(body.markets)) setMarkets(body.markets);
+      } catch (failure) {
+        failureMessage(failure, "markets");
+        if (active) timer = window.setTimeout(() => void loadMarkets(attempt + 1), Math.min(15_000, 2_000 * 2 ** attempt));
+      }
+    };
+    void loadMarkets(0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, []);
 
   const market = markets.find((item) => item.exchange === exchange);
@@ -215,15 +226,14 @@ export default function Research() {
     try {
       const request = backtestRequest();
       const name = `${interval} · ${kinds.length === KINDS.length ? "all signals" : kinds.map((kind) => SIGNAL_LABELS[kind].name).join(", ")} · ${targetR}R`;
-      const response = await apiFetch("/api/v1/me/backtests", {
+      await apiJson("/api/v1/me/backtests", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name, request, summary: backtest.summary }),
       });
-      if (!response.ok) throw new Error(((await response.json()) as { detail?: string }).detail ?? `HTTP ${response.status}`);
       await loadSaved();
     } catch (failure) {
-      setError(failure instanceof Error ? `Could not save: ${failure.message}` : "Could not save");
+      setError(`Couldn't save the run. ${failureMessage(failure, "save run")}`);
     } finally {
       setSaving(false);
     }
@@ -260,25 +270,16 @@ export default function Research() {
     try {
       if (tab === "stats") {
         const parameters = new URLSearchParams({ exchange, interval, aggregation, start: iso(start), end: iso(end), horizons });
-        const response = await apiFetch(`/api/v1/research/signal-stats?${parameters.toString()}`, { cache: "no-store" });
-        const body = await response.json();
-        if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail));
-        setStats(body as SignalStats);
+        setStats(await apiJson<SignalStats>(`/api/v1/research/signal-stats?${parameters.toString()}`, { cache: "no-store" }));
       } else {
-        const response = await apiFetch(`/api/v1/research/backtest`, {
+        setBacktest(await apiJson<Backtest>(`/api/v1/research/backtest`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(backtestRequest()),
-        });
-        const body = await response.json();
-        if (!response.ok) {
-          const detail = Array.isArray(body.detail) ? body.detail.map((item: { loc?: string[]; msg?: string }) => `${item.loc?.at(-1)}: ${item.msg}`).join("; ") : body.detail;
-          throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
-        }
-        setBacktest(body as Backtest);
+        }));
       }
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Request failed");
+      setError(failureMessage(failure, "research"));
     } finally {
       setBusy(false);
     }

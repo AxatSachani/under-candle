@@ -4,8 +4,9 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertsPanel, type AlertDraft } from "./components/alerts-panel";
 import { DepthChart } from "./components/depth-chart";
 import { DepthLadder } from "./components/depth-ladder";
-import { FootprintCanvas, PANE_LABELS, type PaneKind } from "./components/footprint-canvas";
+import { DEPTH_BAND, FootprintCanvas, LEVEL_SWINGS, LIQUIDITY_STYLES, type ChartView, type LevelSwing, type LiquidityStyle, type PaneKind } from "./components/footprint-canvas";
 import { Popover } from "./components/popover";
+import { HELP, tip } from "./components/help-text";
 import {
   REPLAY_SPEEDS,
   advanceClock,
@@ -50,13 +51,12 @@ import type {
 } from "./components/footprint-types";
 import { SignalList } from "./components/signal-list";
 import { UserMenu } from "./components/user-menu";
-import { apiFetch, wsUrl } from "./lib/api";
+import { apiFetch, apiJson, failureMessage, wsUrl } from "./lib/api";
 import { TimeAndSales } from "./components/time-and-sales";
 
 // Book snapshots arrive several times a second; the footprint must not re-render for them.
 const Footprint = memo(FootprintCanvas);
 const EMPTY_ORDERS: LargeOrder[] = [];
-const EMPTY_SIGNALS: OrderFlowSignal[] = [];
 const EMPTY_LEVELS: { price: number; from: number; label: string }[] = [];
 
 const DEFAULT_EXCHANGE = "BINANCE_USDM";
@@ -76,7 +76,7 @@ const TAPE_LIMIT = 300;
 const TOAST_MS = 10_000;
 // v2: new defaults ($10 rows, heatmap off, delta + CVD panes); older saves are not migrated.
 const SETTINGS_KEY = "orderflow.terminal.settings.v2";
-const PANE_KINDS: PaneKind[] = ["delta", "volume", "cvd"];
+const PANE_KINDS: PaneKind[] = ["delta", "volume", "cvd", "depth"];
 // Rows per side of the grouped book (ladder, depth chart, book strip).
 const BOOK_ROW_COUNT = 60;
 const BIG_TRADE_OPTIONS = ["off", "0.5", "1", "2", "5", "10", "25"] as const;
@@ -92,11 +92,20 @@ type Settings = {
   aggregation: string;
   history: (typeof HISTORY)[number];
   view: FootprintView;
-  showHeatmap: boolean;
+  /** Footprint (traded volume per row) or liquidity map (resting orders over time). */
+  chartView: ChartView;
+  /** Liquidity-map brightness (upper cut-off). */
   brightness: number;
+  liquidityStyle: LiquidityStyle;
+  /** Liquidity-map lower cut-off, percent of full scale. */
+  liquidityFilter: number;
+  /** Levels style: bars each side of a swing high or low. */
+  levelSwing: LevelSwing;
   /** Big-trade threshold per market (typical order sizes differ by venue). */
   bigTrades: Record<string, BigTrades>;
   showSignals: boolean;
+  /** Absorption is its own layer (off by default), on either view. */
+  showAbsorption: boolean;
   signalKinds: SignalKind[];
   notify: { sound: boolean; desktop: boolean };
   panes: PaneKind[];
@@ -108,8 +117,8 @@ type Settings = {
 };
 
 const DEFAULT_SETTINGS: Settings = {
-  exchange: DEFAULT_EXCHANGE, interval: "5m", aggregation: "10", history: "100", view: "cluster", showHeatmap: false, brightness: 25,
-  bigTrades: {}, showSignals: true, signalKinds: SIGNAL_KINDS, notify: { sound: true, desktop: false },
+  exchange: DEFAULT_EXCHANGE, interval: "5m", aggregation: "10", history: "100", view: "cluster", chartView: "footprint", brightness: 25, liquidityStyle: "heat", liquidityFilter: 0, levelSwing: 3,
+  bigTrades: {}, showSignals: true, showAbsorption: false, signalKinds: SIGNAL_KINDS, notify: { sound: true, desktop: false },
   panes: ["delta", "cvd"], statsTable: false, showBook: true, showProfile: true, showVwap: true, showNakedPocs: true,
 };
 
@@ -123,8 +132,11 @@ function parseSettings(stored: Partial<Settings> | null): Settings {
       aggregation: typeof stored.aggregation === "string" ? stored.aggregation : DEFAULT_SETTINGS.aggregation,
       history: HISTORY.includes(stored.history as Settings["history"]) ? (stored.history as Settings["history"]) : DEFAULT_SETTINGS.history,
       view: stored.view === "hybrid" ? "hybrid" : "cluster",
-      showHeatmap: typeof stored.showHeatmap === "boolean" ? stored.showHeatmap : DEFAULT_SETTINGS.showHeatmap,
+      chartView: stored.chartView === "liquidity" ? "liquidity" : "footprint",
       brightness: typeof stored.brightness === "number" ? Math.min(100, Math.max(0, stored.brightness)) : DEFAULT_SETTINGS.brightness,
+      liquidityStyle: typeof stored.liquidityStyle === "string" && stored.liquidityStyle in LIQUIDITY_STYLES ? stored.liquidityStyle : DEFAULT_SETTINGS.liquidityStyle,
+      liquidityFilter: typeof stored.liquidityFilter === "number" ? Math.min(MAX_FILTER, Math.max(0, stored.liquidityFilter)) : DEFAULT_SETTINGS.liquidityFilter,
+      levelSwing: LEVEL_SWINGS.includes(stored.levelSwing as LevelSwing) ? (stored.levelSwing as LevelSwing) : DEFAULT_SETTINGS.levelSwing,
       bigTrades: Object.fromEntries(
         // Older saves held one threshold for a market that is no longer recorded; it is dropped.
         Object.entries(typeof stored.bigTrades === "object" && stored.bigTrades ? stored.bigTrades : {}).filter(
@@ -132,6 +144,7 @@ function parseSettings(stored: Partial<Settings> | null): Settings {
         ),
       ) as Record<string, BigTrades>,
       showSignals: typeof stored.showSignals === "boolean" ? stored.showSignals : DEFAULT_SETTINGS.showSignals,
+      showAbsorption: typeof stored.showAbsorption === "boolean" ? stored.showAbsorption : DEFAULT_SETTINGS.showAbsorption,
       signalKinds: Array.isArray(stored.signalKinds)
         ? SIGNAL_KINDS.filter((kind) => (stored.signalKinds as unknown[]).includes(kind))
         : DEFAULT_SETTINGS.signalKinds,
@@ -160,8 +173,11 @@ function loadLocalSettings(): Settings {
   }
 }
 
-/** Brightness 0–100 → the percentile of visible heatmap cells shown at full intensity (99.5% … 80%). */
-const brightnessToPercentile = (brightness: number) => 0.995 - (brightness / 100) * 0.195;
+// Liquidity-map lower cut-off: at most this percent of full scale is hidden.
+const MAX_FILTER = 60;
+/** Brightness 0–100 → the percentile of visible heatmap cells shown at full intensity (99.9% … 95%):
+ * only the largest resting orders reach the top of the scale, the rest of the book stays dark. */
+const brightnessToPercentile = (brightness: number) => 0.999 - (brightness / 100) * 0.049;
 // Heatmap time slices per candle (each must divide the interval evenly).
 const HEATMAP_SLICES: Record<(typeof INTERVALS)[number], number> = { "1m": 6, "3m": 6, "5m": 10, "15m": 15, "30m": 15, "1h": 12 };
 
@@ -172,7 +188,8 @@ const numberOrZero = (value: string | null | undefined): number => {
 
 const priceText = (value: string | number | null | undefined): string => {
   if (value === null || value === undefined) return "—";
-  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(Number(value));
+  // At least one decimal, so a price moving from 75,782 to 75,782.1 keeps its width.
+  return new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 2 }).format(Number(value));
 };
 
 const signed = (value: number) => (value > 0 ? `+${formatQuantity(value)}` : formatQuantity(value));
@@ -200,9 +217,26 @@ function beep() {
 
 type Replay = { clock: number; playing: boolean; speed: number };
 
+const PANE_CHIP_LABELS: Record<PaneKind, string> = { delta: "Delta", volume: "Volume", cvd: "CVD", depth: `Depth ±${DEPTH_BAND * 100}%` };
+
+/** A toggle button for a layer or pane, with its tooltip. */
+function Chip({ on, onToggle, help, count, children }: { on: boolean; onToggle: () => void; help: readonly [string, string]; count?: number; children: React.ReactNode }) {
+  return (
+    <button type="button" className={`chip${on ? " on" : ""}`} aria-pressed={on} onClick={onToggle} {...tip(help)}>
+      <i aria-hidden="true" />
+      {children}
+      {count !== undefined && count > 0 && <em>{count}</em>}
+    </button>
+  );
+}
+
 export default function Home() {
   const [data, setData] = useState<FootprintResponse | null>(null);
-  const [apiError, setApiError] = useState<string | null>(null);
+  // Consecutive failed data requests. Failures are retried quietly; only a run of them shows
+  // "Reconnecting" (never a raw error), and the last data received stays on screen.
+  const [dataFailures, setDataFailures] = useState(0);
+  // A short message for a user action that did not go through (e.g. creating an alert).
+  const [notice, setNotice] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState<"connecting" | "live" | "offline">("connecting");
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [markets, setMarkets] = useState<Market[]>([]);
@@ -217,8 +251,7 @@ export default function Home() {
   const [tape, setTape] = useState<TapeTrade[]>([]);
   const [book, setBook] = useState<BookSnapshot | null>(null);
   const [heatmap, setHeatmap] = useState<HeatmapResponse | null>(null);
-  const [heatmapError, setHeatmapError] = useState<string | null>(null);
-  const [showHeatmap, setShowHeatmap] = useState(DEFAULT_SETTINGS.showHeatmap);
+  const [chartView, setChartView] = useState<ChartView>(DEFAULT_SETTINGS.chartView);
   const [panes, setPanes] = useState<PaneKind[]>(DEFAULT_SETTINGS.panes);
   const [statsTable, setStatsTable] = useState(DEFAULT_SETTINGS.statsTable);
   const [showBook, setShowBook] = useState(DEFAULT_SETTINGS.showBook);
@@ -227,12 +260,16 @@ export default function Home() {
   const [showNakedPocs, setShowNakedPocs] = useState(DEFAULT_SETTINGS.showNakedPocs);
   const [bookRows, setBookRows] = useState<BookRows | null>(null);
   const [brightness, setBrightness] = useState(DEFAULT_SETTINGS.brightness);
+  const [liquidityStyle, setLiquidityStyle] = useState<LiquidityStyle>(DEFAULT_SETTINGS.liquidityStyle);
+  const [liquidityFilter, setLiquidityFilter] = useState(DEFAULT_SETTINGS.liquidityFilter);
+  const [levelSwing, setLevelSwing] = useState<LevelSwing>(DEFAULT_SETTINGS.levelSwing);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [bigTradesBy, setBigTradesBy] = useState<Record<string, BigTrades>>(DEFAULT_SETTINGS.bigTrades);
   const [largeOrders, setLargeOrders] = useState<LargeOrder[]>([]);
   const [gaps, setGaps] = useState<FeedGap[]>([]);
   const [signals, setSignals] = useState<OrderFlowSignal[]>([]);
   const [showSignals, setShowSignals] = useState(true);
+  const [showAbsorption, setShowAbsorption] = useState(DEFAULT_SETTINGS.showAbsorption);
   const [signalKinds, setSignalKinds] = useState<SignalKind[]>(SIGNAL_KINDS);
   const [focus, setFocus] = useState<{ time: number; price: number; nonce: number } | null>(null);
   const [sideTab, setSideTab] = useState<"tape" | "signals" | "alerts">("tape");
@@ -264,6 +301,8 @@ export default function Home() {
   const market = markets.find((item) => item.exchange === exchange) ?? null;
   const marketLabels = useMemo(() => Object.fromEntries(markets.map((item) => [item.exchange, item.label])), [markets]);
   const bigTrades = bigTradesBy[exchange] ?? DEFAULT_BIG_TRADES;
+  // Read by the chart's polling, which must not restart when only the threshold changes.
+  const bigTradesRef = useRef(bigTrades);
   const rowSizes = market?.display_aggregations ?? [];
   const priceTick = market?.price_tick ?? null;
 
@@ -282,10 +321,14 @@ export default function Home() {
     setAggregation(saved.aggregation);
     setHistory(saved.history);
     setView(saved.view);
-    setShowHeatmap(saved.showHeatmap);
+    setChartView(saved.chartView);
     setBrightness(saved.brightness);
+    setLiquidityStyle(saved.liquidityStyle);
+    setLiquidityFilter(saved.liquidityFilter);
+    setLevelSwing(saved.levelSwing);
     setBigTradesBy(saved.bigTrades);
     setShowSignals(saved.showSignals);
+    setShowAbsorption(saved.showAbsorption);
     setSignalKinds(saved.signalKinds);
     setNotify(saved.notify);
     setPanes(saved.panes);
@@ -305,10 +348,14 @@ export default function Home() {
     setAggregation(query.get("aggregation") ?? saved.aggregation);
     setHistory(saved.history);
     setView(saved.view);
-    setShowHeatmap(saved.showHeatmap);
+    setChartView(saved.chartView);
     setBrightness(saved.brightness);
+    setLiquidityStyle(saved.liquidityStyle);
+    setLiquidityFilter(saved.liquidityFilter);
+    setLevelSwing(saved.levelSwing);
     setBigTradesBy(saved.bigTrades);
     setShowSignals(saved.showSignals);
+    setShowAbsorption(saved.showAbsorption);
     setSignalKinds(saved.signalKinds);
     setNotify(saved.notify);
     setPanes(saved.panes);
@@ -338,7 +385,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!settingsLoaded) return undefined;
-    const settings: Settings = { exchange, interval, aggregation, history, view, showHeatmap, brightness, bigTrades: bigTradesBy, showSignals, signalKinds, notify, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs };
+    const settings: Settings = { exchange, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, bigTrades: bigTradesBy, showSignals, showAbsorption, signalKinds, notify, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs };
     try {
       window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch {
@@ -349,24 +396,29 @@ export default function Home() {
       void apiFetch("/api/v1/me/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(settings) }).catch(() => undefined);
     }, 1_000);
     return () => window.clearTimeout(timer);
-  }, [settingsLoaded, exchange, interval, aggregation, history, view, showHeatmap, brightness, bigTradesBy, showSignals, signalKinds, notify, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs]);
+  }, [settingsLoaded, exchange, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, bigTradesBy, showSignals, showAbsorption, signalKinds, notify, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs]);
 
+  // Nothing loads without the market list, so it is retried (2 s, 4 s, … up to 15 s apart)
+  // until it arrives.
   useEffect(() => {
     let active = true;
-    const loadMarkets = async () => {
+    let timer = 0;
+    const loadMarkets = async (attempt: number) => {
       try {
-        const response = await apiFetch(`/api/v1/markets`, { cache: "no-store" });
-        if (!response.ok) throw new Error(`Markets returned HTTP ${response.status}`);
-        const body = (await response.json()) as { markets?: unknown };
-        if (!isMarketList(body.markets)) throw new Error("Markets returned an unexpected response");
+        const body = await apiJson<{ markets?: unknown }>(`/api/v1/markets`, { cache: "no-store" });
+        if (!isMarketList(body.markets)) throw new Error("unexpected markets response");
         if (active) setMarkets(body.markets);
       } catch (error) {
-        if (active) setApiError(error instanceof Error ? error.message : "Markets unavailable");
+        if (!active) return;
+        failureMessage(error, "markets");
+        setDataFailures((count) => count + 1);
+        timer = window.setTimeout(() => void loadMarkets(attempt + 1), Math.min(15_000, 2_000 * 2 ** attempt));
       }
     };
-    void loadMarkets();
+    void loadMarkets(0);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
   }, []);
 
@@ -413,18 +465,14 @@ export default function Home() {
       }
       return parameters;
     };
-    const getJson = async (path: string, parameters: URLSearchParams): Promise<unknown> => {
-      const response = await apiFetch(`${path}?${parameters.toString()}`, { cache: "no-store" });
-      if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`);
-      return response.json();
-    };
+    const getJson = (path: string, parameters: URLSearchParams): Promise<unknown> => apiJson(`${path}?${parameters.toString()}`, { cache: "no-store" });
     const base = (candles: number) => new URLSearchParams({ exchange, symbol: "BTCUSDT", interval, candles: String(candles) });
 
     const fetchFootprint = async (candles: number, sessions: boolean, range: Range): Promise<FootprintResponse> => {
       const parameters = base(candles);
       for (const [key, value] of Object.entries({ aggregation, session_timezone: "UTC", session_start_hour: "0", sessions: String(sessions) })) parameters.set(key, value);
       const result = await getJson("/api/v1/footprint", withRange(parameters, range));
-      if (!isFootprintResponse(result)) throw new Error("Footprint API returned an unexpected response");
+      if (!isFootprintResponse(result)) throw new Error("unexpected footprint response");
       return result;
     };
 
@@ -433,7 +481,7 @@ export default function Home() {
       parameters.set("aggregation", aggregation);
       parameters.set("slices", String(slices));
       const result = await getJson("/api/v1/heatmap", withRange(parameters, range));
-      if (!isHeatmapResponse(result)) throw new Error("Heatmap API returned an unexpected response");
+      if (!isHeatmapResponse(result)) throw new Error("unexpected heatmap response");
       return result;
     };
     const settle = <T,>(promise: Promise<T>) =>
@@ -443,9 +491,10 @@ export default function Home() {
     // `replace` swaps the whole window's overlays; otherwise the fetched bars are merged in.
     const fetchOverlays = async (candles: number, replace: boolean, range: Range, includeGaps = replace) => {
       const requests: Promise<void>[] = [];
-      if (bigTrades !== "off") {
+      const threshold = bigTradesRef.current;
+      if (threshold !== "off") {
         const parameters = withRange(base(candles), range);
-        parameters.set("min_quantity", bigTrades);
+        parameters.set("min_quantity", threshold);
         requests.push(
           getJson("/api/v1/trades/large", parameters).then((body) => {
             const orders = (body as { orders?: LargeOrder[] }).orders;
@@ -495,19 +544,20 @@ export default function Home() {
       setBookRows(isBookRows(rows) ? rows : null);
     };
 
-    // The heatmap is optional: its failure must not hide the footprint.
+    // The heatmap is optional: a failed refresh keeps the last one and is retried on the next poll.
     const applyHeatmap = (outcome: PromiseSettledResult<HeatmapResponse>, merge: boolean) => {
       if (!active) return;
       if (outcome.status === "rejected") {
-        setHeatmapError(outcome.reason instanceof Error ? outcome.reason.message : "Heatmap unavailable");
+        failureMessage(outcome.reason, "heatmap");
         return;
       }
-      setHeatmapError(null);
       setHeatmap((current) => (merge && current ? mergeHeatmap(current, outcome.value) : outcome.value));
     };
 
     const handleError = (error: unknown) => {
-      if (active) setApiError(error instanceof Error ? error.message : "Footprint API unavailable");
+      if (!active) return;
+      failureMessage(error, "footprint");
+      setDataFailures((count) => count + 1);
     };
 
     const loadFull = async () => {
@@ -523,7 +573,7 @@ export default function Home() {
         setData(result);
         void heat.then((outcome) => applyHeatmap(outcome, false));
         void fetchOverlays(limit, true, range);
-        setApiError(null);
+        setDataFailures(0);
         setUpdatedAt(new Date());
       } catch (error) {
         handleError(error);
@@ -540,7 +590,7 @@ export default function Home() {
       setData((current) =>
         current ? { ...current, bars: mergeBars(current.bars, result.bars, limit), session_profiles: sessions ? result.session_profiles : current.session_profiles } : current,
       );
-      setApiError(null);
+      setDataFailures(0);
       setUpdatedAt(new Date());
     };
 
@@ -611,7 +661,40 @@ export default function Home() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [aggregation, history, interval, exchange, marketReady, bigTrades, mode, replaySession]);
+  }, [aggregation, history, interval, exchange, marketReady, mode, replaySession]);
+
+  // Changing the big-trade threshold reloads only the big trades, not the whole chart.
+  const bigTradesLoaded = useRef(false);
+  useEffect(() => {
+    bigTradesRef.current = bigTrades;
+    // The first run is covered by the chart's own load.
+    if (!bigTradesLoaded.current) {
+      bigTradesLoaded.current = true;
+      return undefined;
+    }
+    if (bigTrades === "off") {
+      setLargeOrders([]);
+      return undefined;
+    }
+    let active = true;
+    const limit = Number(history);
+    const parameters = new URLSearchParams({ exchange, symbol: "BTCUSDT", interval, candles: String(limit), min_quantity: bigTrades });
+    if (mode === "replay") {
+      const range = replayRange(replayRef.current.clock, INTERVAL_SECONDS[interval], limit);
+      parameters.set("start", range.start);
+      parameters.set("end", range.end);
+    }
+    apiJson<{ orders?: LargeOrder[] }>(`/api/v1/trades/large?${parameters.toString()}`, { cache: "no-store" })
+      .then((body) => {
+        if (active && Array.isArray(body.orders)) setLargeOrders(body.orders);
+      })
+      .catch((error) => failureMessage(error, "big trades"));
+    return () => {
+      active = false;
+    };
+    // Only the threshold triggers this; a market, interval or history change reloads the chart,
+    // big trades included.
+  }, [bigTrades]);
 
   // Live tape and book seed (the stream keeps them current afterwards).
   useEffect(() => {
@@ -769,12 +852,19 @@ export default function Home() {
   const profile = data?.session_profiles.at(-1);
   const step = Number(aggregation);
   const indexedHeatmap = useMemo(
-    () => (showHeatmap && heatmap ? indexHeatmap(heatmap, step, INTERVAL_SECONDS[interval]) : null),
-    [heatmap, showHeatmap, step, interval],
+    // Needed by the liquidity map and by the book depth pane (in either view).
+    () => ((chartView === "liquidity" || panes.includes("depth")) && heatmap ? indexHeatmap(heatmap, step, INTERVAL_SECONDS[interval]) : null),
+    [heatmap, chartView, panes, step, interval],
   );
   const sessionRows = useMemo(() => indexProfile(profile, step), [profile, step]);
   const nakedPocs = useMemo(() => findNakedPocs(data?.session_profiles ?? [], bars, step), [data, bars, step]);
   const visibleSignals = useMemo(() => signals.filter((signal) => signalKinds.includes(signal.kind)), [signals, signalKinds]);
+  // On the chart: absorption follows its own layer, the other kinds the signals layer.
+  const chartSignals = useMemo(
+    () => visibleSignals.filter((signal) => (signal.kind === "absorption" ? showAbsorption : showSignals)),
+    [visibleSignals, showSignals, showAbsorption],
+  );
+  const absorptionCount = visibleSignals.filter((signal) => signal.kind === "absorption").length;
   // Outages where trades were recovered by ID only lack the order book; the footprint is complete.
   const tradeGaps = useMemo(() => gaps.filter((gap) => gap.trades_complete !== true), [gaps]);
   const bookOnlyGaps = gaps.length - tradeGaps.length;
@@ -801,22 +891,27 @@ export default function Home() {
     (price: number, x: number, y: number) => setPriceMenu({ x, y, price: Math.round(price / tick) * tick }),
     [tick],
   );
+  const showNotice = useCallback((message: string) => {
+    setNotice(message);
+    window.setTimeout(() => setNotice((current) => (current === message ? null : current)), TOAST_MS);
+  }, []);
   const createPriceAlert = async (price: number) => {
     setPriceMenu(null);
     try {
-      const response = await apiFetch(`/api/v1/alerts/rules`, {
+      await apiJson(`/api/v1/alerts/rules`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ type: "price", exchange, price: price.toFixed(1), direction: "cross", repeat: "once", cooldown_seconds: 0, name: "" }),
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       void refreshAlerts();
     } catch (error) {
-      setApiError(`Could not create the alert: ${error instanceof Error ? error.message : "request failed"}`);
+      showNotice(`Couldn't create the alert. ${failureMessage(error, "alert")}`);
     }
   };
 
   const replaying = mode === "replay";
+  // Three failed requests in a row (about 6 s of live polling) before saying anything.
+  const reconnecting = dataFailures >= 3;
   const lastPrice = trade ? Number(trade.price) : stats.latest?.close ? Number(stats.latest.close) : null;
   const latestDelta = numberOrZero(stats.latest?.delta);
   const intervalMs = INTERVAL_SECONDS[interval] * 1000;
@@ -845,7 +940,13 @@ export default function Home() {
     ["Today 00:00 UTC", () => Math.floor(Date.now() / 86_400_000) * 86_400_000],
     ["Yesterday 00:00 UTC", () => Math.floor(Date.now() / 86_400_000) * 86_400_000 - 86_400_000],
   ];
-  const layerCount = [showHeatmap, showSignals, bigTrades !== "off", showVwap, showNakedPocs, showBook, showProfile].filter(Boolean).length;
+  const liquidityView = chartView === "liquidity";
+  // Big trades toggles between off and the last threshold used on this market.
+  const lastBigTrades = useRef<Record<string, BigTrades>>({});
+  const toggleBigTrades = () => {
+    if (bigTrades !== "off") lastBigTrades.current[exchange] = bigTrades;
+    setBigTradesBy((current) => ({ ...current, [exchange]: bigTrades === "off" ? lastBigTrades.current[exchange] ?? DEFAULT_BIG_TRADES : "off" }));
+  };
   const direction = stats.change >= 0 ? "up" : "down";
 
   return (
@@ -853,102 +954,51 @@ export default function Home() {
       <header className="topbar">
         <div className="instrument">
           <div className="symbol">
-            <h1>BTCUSDT <span>PERP</span></h1>
+            <h1 {...tip(HELP.symbol)}>BTCUSDT <span>PERP</span></h1>
             <small>{market?.label ?? "Connecting…"}</small>
           </div>
           <div className={`last ${direction}`}>
             <b>{priceText(trade ? trade.price : stats.latest?.close)}</b>
-            <span title="Change over the loaded bars">{stats.latest ? `${stats.change >= 0 ? "+" : ""}${stats.change.toFixed(1)} (${stats.change >= 0 ? "+" : ""}${stats.changePercent.toFixed(2)}%)` : "—"}</span>
+            <span {...tip(HELP.change)}>{stats.latest ? `${stats.change >= 0 ? "+" : ""}${stats.change.toFixed(1)} (${stats.change >= 0 ? "+" : ""}${stats.changePercent.toFixed(2)}%)` : "—"}</span>
           </div>
         </div>
 
         <div className="toolbar">
-          <div className="segmented" role="radiogroup" aria-label="Candle interval">
+          <div className="segmented view-switch" role="radiogroup" aria-label="Chart view">
+            <button type="button" role="radio" aria-checked={!liquidityView} className={!liquidityView ? "active" : ""} onClick={() => setChartView("footprint")} {...tip(HELP.footprint)}>Footprint</button>
+            <button type="button" role="radio" aria-checked={liquidityView} className={liquidityView ? "active" : ""} onClick={() => setChartView("liquidity")} {...tip(HELP.liquidity)}>Liquidity map</button>
+          </div>
+          <div className="segmented" role="radiogroup" aria-label="Candle interval" {...tip(HELP.interval)}>
             {INTERVALS.map((value) => (
               <button key={value} type="button" role="radio" aria-checked={interval === value} className={interval === value ? "active" : ""} onClick={() => setIntervalValue(value)}>
                 {value}
               </button>
             ))}
           </div>
-          <label className="tool-select" title={priceTick ? `Price row size: whole multiples of the ${rowSizeLabel(priceTick)} tick` : "Price row size"}>
+          <label className="tool-select" {...tip([HELP.rows[0], priceTick ? `${HELP.rows[1]} Rows are whole multiples of the ${rowSizeLabel(priceTick)} tick.` : HELP.rows[1]])}>
             <span>Rows</span>
             <select aria-label="Price row size" value={aggregation} disabled={!rowSizes.length} onChange={(event) => setAggregation(event.target.value)}>
               {(rowSizes.length ? rowSizes : [aggregation]).map((value) => <option key={value} value={value}>{rowSizeLabel(value)}</option>)}
             </select>
           </label>
-          <div className="segmented" role="radiogroup" aria-label="Footprint style">
-            <button type="button" role="radio" aria-checked={view === "cluster"} className={view === "cluster" ? "active" : ""} onClick={() => setView("cluster")} title="Bid × ask numbers per price row">Bid × Ask</button>
-            <button type="button" role="radio" aria-checked={view === "hybrid"} className={view === "hybrid" ? "active" : ""} onClick={() => setView("hybrid")} title="Volume profile per candle with delta">Profile</button>
-          </div>
-          <Popover label={`Layers · ${layerCount}`} title="What is drawn on the chart">
-            <div className="menu-section">
-              <h3>On the chart</h3>
-              <label className="switch-row">
-                <input type="checkbox" checked={showHeatmap} onChange={(event) => setShowHeatmap(event.target.checked)} />
-                <span><b>Liquidity heatmap</b><small>Average resting bids (blue) and asks (orange) behind the candles</small></span>
-              </label>
-              {showHeatmap && (
-                <label className="slider-row" title="Higher = more cells at full intensity">
-                  Brightness
-                  <input type="range" min={0} max={100} step={5} value={brightness} aria-label="Heatmap brightness" onChange={(event) => setBrightness(Number(event.target.value))} />
-                </label>
-              )}
-              <label className="switch-row">
-                <input type="checkbox" checked={showSignals} onChange={(event) => setShowSignals(event.target.checked)} />
-                <span><b>Order-flow signals {showSignals ? `(${visibleSignals.length})` : ""}</b><small>Absorption, exhaustion, trapped traders, sweeps, divergence — filter kinds in the Signals tab</small></span>
-              </label>
-              <label className="switch-row">
-                <input type="checkbox" checked={showVwap} onChange={(event) => setShowVwap(event.target.checked)} />
-                <span><b>Session VWAP ±1σ / ±2σ</b><small>Volume-weighted average of exact trade prices since 00:00 UTC, with deviation bands</small></span>
-              </label>
-              <label className="switch-row">
-                <input type="checkbox" checked={showNakedPocs} onChange={(event) => setShowNakedPocs(event.target.checked)} />
-                <span><b>Naked POCs</b><small>Earlier sessions&apos; points of control that price has not traded back through</small></span>
-              </label>
-              <label className="select-row">
-                <span><b>Big trades</b><small>Aggressive orders (fills sharing a timestamp and side) as bubbles</small></span>
-                <select aria-label="Big trade threshold" value={bigTrades} onChange={(event) => setBigTradesBy((current) => ({ ...current, [exchange]: event.target.value as BigTrades }))}>
-                  {BIG_TRADE_OPTIONS.map((value) => <option key={value} value={value}>{value === "off" ? "Off" : `≥ ${value} BTC`}</option>)}
-                </select>
-              </label>
-            </div>
-            <div className="menu-section">
-              <h3>Beside the chart</h3>
-              <label className="switch-row">
-                <input type="checkbox" checked={showBook} onChange={(event) => setShowBook(event.target.checked)} />
-                <span><b>Live book strip</b><small>Resting liquidity at each row, updated twice a second</small></span>
-              </label>
-              <label className="switch-row">
-                <input type="checkbox" checked={showProfile} onChange={(event) => setShowProfile(event.target.checked)} />
-                <span><b>Session volume profile</b><small>Volume at price since 00:00 UTC, with POC and value area</small></span>
-              </label>
-            </div>
-          </Popover>
-          <Popover label={`Panes · ${panes.length + (statsTable ? 1 : 0)}`} title="Indicator panes under the chart">
-            <div className="menu-section">
-              <h3>Under the chart</h3>
-              {PANE_KINDS.map((kind) => (
-                <label key={kind} className="switch-row">
-                  <input type="checkbox" checked={panes.includes(kind)} onChange={() => togglePane(kind)} />
-                  <span><b>{PANE_LABELS[kind]}</b><small>{kind === "delta" ? "Buy minus sell volume per bar" : kind === "volume" ? "Volume per bar, coloured by bar direction" : "Cumulative delta since 00:00 UTC"}</small></span>
-                </label>
-              ))}
-              <label className="switch-row">
-                <input type="checkbox" checked={statsTable} onChange={(event) => setStatsTable(event.target.checked)} />
-                <span><b>Bar statistics table</b><small>Volume, delta, delta %, trades and signals per bar</small></span>
-              </label>
-            </div>
-          </Popover>
-          <label className="tool-select" title="Bars loaded">
+          <label className="tool-select" {...tip(HELP.bars)}>
             <span>Bars</span>
             <select aria-label="Bars loaded" value={history} onChange={(event) => setHistory(event.target.value as typeof history)}>
               {HISTORY.map((value) => <option key={value} value={value}>{value}</option>)}
             </select>
           </label>
+          {/* Panes sit in the header row, which has the room; layers and styles get the chart toolbar. */}
+          <div className="chartbar-group header-panes" role="group" aria-label="Panes">
+            <span className="chartbar-label">Panes</span>
+            {PANE_KINDS.map((kind) => (
+              <Chip key={kind} on={panes.includes(kind)} onToggle={() => togglePane(kind)} help={HELP[kind]}>{PANE_CHIP_LABELS[kind]}</Chip>
+            ))}
+            <Chip on={statsTable} onToggle={() => setStatsTable((value) => !value)} help={HELP.stats}>Bar stats</Chip>
+          </div>
         </div>
 
         <div className="toolbar end">
-          <Popover label={replaying ? "Replay ⏵" : "⏵ Replay"} title="Replay stored market data from a past moment" active={replaying} align="right">
+          <Popover label={replaying ? "Replay ⏵" : "⏵ Replay"} help={HELP.replay} active={replaying} align="right">
             <form className="menu-section replay-form" onSubmit={(event) => { event.preventDefault(); startReplay(); }}>
               <h3>Replay from</h3>
               <div className="preset-grid">
@@ -966,51 +1016,128 @@ export default function Home() {
           </Popover>
           {replaying
             ? <button type="button" className="live-button" onClick={goLive}>● Back to live</button>
-            : <span className={`live-dot ${streamStatus}`} title={`Stream ${streamStatus}`}>● {streamStatus === "live" ? "Live" : streamStatus === "offline" ? "Offline" : "Connecting"}</span>}
-          <a className="nav-link" href={`/research?exchange=${exchange}&interval=${interval}&aggregation=${aggregation}`}>Research</a>
+            : <span className={`live-dot ${streamStatus === "live" ? "live" : "connecting"}`} tabIndex={0} {...tip(HELP.live)}>● {streamStatus === "live" ? "Live" : streamStatus === "offline" ? "Reconnecting…" : "Connecting…"}</span>}
+          <a className="nav-link" href={`/research?exchange=${exchange}&interval=${interval}&aggregation=${aggregation}`} {...tip(HELP.research)}>Research</a>
           <UserMenu />
         </div>
       </header>
 
       <section className="stats">
-        <div><label>{replaying ? "High / low (to replay time)" : "High / low"}</label><b>{stats.high !== null ? `${priceText(stats.high)} / ${priceText(stats.low)}` : "—"}</b></div>
-        <div><label>Current bar</label><b>Vol {formatQuantity(numberOrZero(stats.latest?.volume))} · <span className={latestDelta >= 0 ? "green" : "red"}>Δ {signed(latestDelta)}</span> · {stats.latest?.trades ?? 0} trades</b></div>
-        <div><label>Loaded {bars.length} bars</label><b>Vol {formatQuantity(stats.rangeVolume)} · <span className={stats.rangeDelta >= 0 ? "green" : "red"}>Δ {signed(stats.rangeDelta)}</span></b></div>
-        <div><label title="All trades in the UTC session (from 00:00) of the latest loaded bar">Session POC · VAH · VAL {profile && !profile.complete ? (replaying ? "(to replay time)" : "(developing)") : ""}</label><b className="gold">{priceText(profile?.poc)} · {priceText(profile?.vah)} · {priceText(profile?.val)}</b></div>
-        <div><label>Last print</label><b className={trade?.aggressor_side === "BUY" ? "green" : trade ? "red" : ""}>{trade ? `${trade.aggressor_side} ${priceText(trade.price)} × ${trade.quantity}` : "—"}</b></div>
-        <div className="status">
-          <span className={apiError ? "bad" : data ? "good" : ""}>Data {apiError ? "error" : data ? "ok" : "loading"}</span>
-          <span>{updatedAt ? `Updated ${updatedAt.toLocaleTimeString([], { hour12: false })}` : ""}</span>
+        <div {...tip(HELP.highLow)}><label>{replaying ? "High / low (to replay time)" : "High / low"}</label><b>{stats.high !== null ? `${priceText(stats.high)} / ${priceText(stats.low)}` : "—"}</b></div>
+        <div {...tip(HELP.currentBar)}><label>Current bar</label><b>Vol {formatQuantity(numberOrZero(stats.latest?.volume))} · <span className={latestDelta >= 0 ? "green" : "red"}>Δ {signed(latestDelta)}</span> · {stats.latest?.trades ?? 0} trades</b></div>
+        <div {...tip(HELP.loaded)}><label>Loaded {bars.length} bars</label><b>Vol {formatQuantity(stats.rangeVolume)} · <span className={stats.rangeDelta >= 0 ? "green" : "red"}>Δ {signed(stats.rangeDelta)}</span></b></div>
+        <div {...tip(HELP.session)}><label>Session POC · VAH · VAL {profile && !profile.complete ? (replaying ? "(to replay time)" : "(developing)") : ""}</label><b className="gold">{priceText(profile?.poc)} · {priceText(profile?.vah)} · {priceText(profile?.val)}</b></div>
+        <div {...tip(HELP.lastPrint)}><label>Last print</label><b className={trade?.aggressor_side === "BUY" ? "green" : trade ? "red" : ""}>{trade ? `${trade.aggressor_side} ${priceText(trade.price)} × ${trade.quantity}` : "—"}</b></div>
+        <div className="status" {...tip(HELP.status)}>
+          <label>{replaying ? "Data · replay" : "Data feed"}</label>
+          <b className={reconnecting ? "warn" : data ? "good" : "muted"}>
+            <i aria-hidden="true" />
+            {reconnecting ? "Delayed" : !data ? "Connecting…" : replaying ? "Historical" : "Real-time"}
+            {updatedAt && data ? <small>{updatedAt.toLocaleTimeString([], { hour12: false })}</small> : null}
+          </b>
         </div>
       </section>
 
-      {apiError && <p className="error-banner" role="alert">{apiError}. Showing the last data received.</p>}
+
+      <section className="chartbar" aria-label="Chart settings">
+        {liquidityView ? (
+          <div className="chartbar-group">
+            <span className="chartbar-label">Style</span>
+            <div className="segmented" role="radiogroup" aria-label="Liquidity map style">
+              {(Object.keys(LIQUIDITY_STYLES) as LiquidityStyle[]).map((key) => (
+                <button key={key} type="button" role="radio" aria-checked={liquidityStyle === key} className={liquidityStyle === key ? "active" : ""} onClick={() => setLiquidityStyle(key)} data-tip-title={LIQUIDITY_STYLES[key].name} data-tip={LIQUIDITY_STYLES[key].description}>
+                  {LIQUIDITY_STYLES[key].name}
+                </button>
+              ))}
+            </div>
+            {liquidityStyle === "levels" ? (
+              <label className="tool-select" {...tip(HELP.swing)}>
+                <span>Swing</span>
+                <select value={levelSwing} aria-label="Swing length" onChange={(event) => setLevelSwing(Number(event.target.value) as LevelSwing)}>
+                  {LEVEL_SWINGS.map((bars) => <option key={bars} value={bars}>{bars} bars</option>)}
+                </select>
+              </label>
+            ) : (
+              <label className="tool-select brightness" {...tip(HELP.brightness)}>
+                <span>Brightness</span>
+                <input type="range" min={0} max={100} step={5} value={brightness} aria-label="Liquidity map brightness" onChange={(event) => setBrightness(Number(event.target.value))} />
+              </label>
+            )}
+            {liquidityStyle !== "cumulative" && liquidityStyle !== "levels" && liquidityStyle !== "walllines" && (
+              <label className="tool-select brightness" {...tip([HELP.filter[0], `${HELP.filter[1]} Now: ${liquidityFilter}%.`])}>
+                <span>Filter</span>
+                <input type="range" min={0} max={MAX_FILTER} step={5} value={liquidityFilter} aria-label="Liquidity map filter" onChange={(event) => setLiquidityFilter(Number(event.target.value))} />
+              </label>
+            )}
+          </div>
+        ) : (
+          <div className="chartbar-group">
+            <span className="chartbar-label">Cells</span>
+            <div className="segmented" role="radiogroup" aria-label="Footprint style">
+              <button type="button" role="radio" aria-checked={view === "cluster"} className={view === "cluster" ? "active" : ""} onClick={() => setView("cluster")} {...tip(HELP.cluster)}>Bid × Ask</button>
+              <button type="button" role="radio" aria-checked={view === "hybrid"} className={view === "hybrid" ? "active" : ""} onClick={() => setView("hybrid")} {...tip(HELP.hybrid)}>Profile</button>
+            </div>
+          </div>
+        )}
+        <div className="chartbar-group" role="group" aria-label="Layers">
+          <span className="chartbar-label">Layers</span>
+          <Chip on={showSignals} onToggle={() => setShowSignals((value) => !value)} help={HELP.signals} count={visibleSignals.length - absorptionCount}>Signals</Chip>
+          <Chip on={showAbsorption} onToggle={() => setShowAbsorption((value) => !value)} help={HELP.absorption} count={absorptionCount}>Absorption</Chip>
+          <Chip on={showVwap} onToggle={() => setShowVwap((value) => !value)} help={HELP.vwap}>VWAP</Chip>
+          <Chip on={showNakedPocs} onToggle={() => setShowNakedPocs((value) => !value)} help={HELP.nakedPocs}>Naked POCs</Chip>
+          {!(liquidityView && liquidityStyle === "levels") && (
+            <span className={`chip-pair${bigTrades !== "off" ? " on" : ""}`}>
+              <Chip on={bigTrades !== "off"} onToggle={toggleBigTrades} help={HELP.bigTrades}>Big trades</Chip>
+              {bigTrades !== "off" && (
+                <select className="chip-select" aria-label="Big trade threshold" value={bigTrades} onChange={(event) => setBigTradesBy((current) => ({ ...current, [exchange]: event.target.value as BigTrades }))} {...tip(HELP.bigTrades)}>
+                  {BIG_TRADE_OPTIONS.filter((value) => value !== "off").map((value) => <option key={value} value={value}>≥ {value} BTC</option>)}
+                </select>
+              )}
+            </span>
+          )}
+          <Chip on={showBook} onToggle={() => setShowBook((value) => !value)} help={HELP.book}>Live book</Chip>
+          <Chip on={showProfile} onToggle={() => setShowProfile((value) => !value)} help={HELP.profile}>Session profile</Chip>
+        </div>
+      </section>
 
       <div className="workspace">
         <section className="chart-panel">
           <div className="legend">
-            {view === "cluster"
-              ? <span title="Left number = volume sold at the bid (aggressive sellers), right = bought at the ask; bold = diagonal imbalance ≥ 3:1"><i className="swatch bid" />Bid × <i className="swatch ask" />Ask · bold = imbalance</span>
-              : <span title="Bar = volume at price (sell | buy); number = delta; shaded = 70% value area"><i className="swatch bid" />Sell | <i className="swatch ask" />Buy volume · delta</span>}
-            <span><i className="swatch stack" />Stacked</span>
-            <span><i className="swatch poc" />POC</span>
-            {bigTrades !== "off" && <span title="Fills with the same timestamp and side, summed; bubble at the VWAP"><i className="swatch bubble" />≥ {bigTrades} BTC</span>}
-            {showSignals && (
-              <span className="signal-key" title="Below the candle = bullish, above = bearish. White outline = with the higher-timeframe flow; dashed = candle still forming.">
-                <i className="pill bullish">▲</i><i className="pill bearish">▼</i> A·E·T·S·D
+            {liquidityView ? (
+              <>
+                <span data-tip-title={LIQUIDITY_STYLES[liquidityStyle].name} data-tip={`${LIQUIDITY_STYLES[liquidityStyle].description}${heatmap?.depth_limit ? ` ${heatmap.depth_limit}` : ""}`}>
+                  {liquidityStyle === "bidask" ? <><i className="swatch heat-bid" />Resting bids <i className="swatch heat-ask" />asks</>
+                    : liquidityStyle === "walls" ? <><i className="swatch heat-dim" />Smaller · walls: <i className="swatch wall-bid" />bids <i className="swatch wall-ask" />asks</>
+                    : liquidityStyle === "cumulative" ? <><i className="swatch heat-bid" />Bid <i className="swatch heat-ask" />ask depth bands from price</>
+                    : liquidityStyle === "levels" ? <><i className="swatch level-ask" />Swing highs <i className="swatch level-bid" />lows · run until swept</>
+                    : liquidityStyle === "walllines" ? <><i className="swatch level-bid" />Bid <i className="swatch level-ask" />ask walls · ● traded into · × pulled</>
+                    : <><i className={`swatch ${liquidityStyle === "thermal" ? "thermal" : "heat"}`} />Resting size (bids + asks)</>}
+                  {!heatmap ? " (loading…)" : !heatmap.cells.length ? " (no book data in range)" : ""}
+                </span>
+                {liquidityStyle !== "levels" && liquidityStyle !== "walllines" && <span data-tip="Each time slice's traded high–low, and the last traded price"><i className="swatch price-path" />Traded price</span>}
+                {bigTrades !== "off" && liquidityStyle !== "levels" && <span data-tip="Fills with the same timestamp and side, summed; bubble at the VWAP"><i className="swatch bubble" />≥ {bigTrades} BTC</span>}
+              </>
+            ) : (
+              <>
+                {view === "cluster"
+                  ? <span data-tip="Left number = volume sold at the bid (aggressive sellers), right = bought at the ask; bold = diagonal imbalance ≥ 3:1"><i className="swatch bid" />Bid × <i className="swatch ask" />Ask · bold = imbalance</span>
+                  : <span data-tip="Bar = volume at price (sell | buy); number = delta; shaded = 70% value area"><i className="swatch bid" />Sell | <i className="swatch ask" />Buy volume · delta</span>}
+                <span data-tip="Three or more consecutive imbalances on the same side: aggressive participants committed through several levels; the zone is often defended on a retest."><i className="swatch stack" />Stacked</span>
+                <span data-tip="Point of control: the price with the most volume in each bar."><i className="swatch poc" />POC</span>
+                {bigTrades !== "off" && <span data-tip="Cell where an aggressive order of at least this size traded: green outline = buyer, red = seller; heavier outline = larger. Hover the cell for each order."><i className="swatch big-cell" />Big trade ≥ {bigTrades} BTC</span>}
+              </>
+            )}
+            {(showSignals || showAbsorption) && (
+              <span className="signal-key" data-tip-title="Signal markers" data-tip="Below the bar = bullish, above = bearish. White outline = aligned with the higher-timeframe flow; dashed = bar still forming. A absorption (ring size = absorbed volume), E exhaustion, T trapped traders, S sweep, D divergence.">
+                <i className="pill bullish">▲</i><i className="pill bearish">▼</i> {[showAbsorption && "A", ...(showSignals ? ["E", "T", "S", "D"] : [])].filter(Boolean).join("·")}
               </span>
             )}
-            {showHeatmap && (
-              <span title={heatmap?.depth_limit ?? "Average resting order book quantity per time slice and price row"}>
-                <i className="swatch heat-bid" /><i className="swatch heat-ask" />Resting liquidity{heatmapError ? ` (unavailable)` : heatmap && !heatmap.cells.length ? " (no book data in range)" : ""}
-              </span>
-            )}
-            {tradeGaps.length > 0 && <span title="No market data for ≥ 10 s: trades in that time may be missing"><i className="swatch gap" />Feed offline ({tradeGaps.length})</span>}
-            {bookOnlyGaps > 0 && <span title="The order book was not recorded for a while, but every trade was recovered by trade ID: the footprint is complete, the heatmap is not.">Book gaps ({bookOnlyGaps}, trades complete)</span>}
-            {alertLevels.length > 0 && <span><i className="swatch alert" />Alerts ({alertLevels.length})</span>}
-            <span className="units" title="Quantities in BTC · times in your local time zone">BTC · {rowSizeLabel(aggregation)} rows</span>
+            {tradeGaps.length > 0 && <span data-tip="No market data for ≥ 10 s: trades in that time may be missing"><i className="swatch gap" />Feed offline ({tradeGaps.length})</span>}
+            {liquidityView && bookOnlyGaps > 0 && <span data-tip="The order book was not recorded for a while, but every trade was recovered by trade ID: the footprint is complete, the heatmap is not.">Book gaps ({bookOnlyGaps}, trades complete)</span>}
+            {alertLevels.length > 0 && <span data-tip="Active price alerts on this market, drawn as lines."><i className="swatch alert" />Alerts ({alertLevels.length})</span>}
+            <span className="units" data-tip="Quantities in BTC; times in your local time zone.">BTC · {rowSizeLabel(aggregation)} rows</span>
           </div>
-          {data === null && !apiError ? <div className="loading">Loading footprint…</div> : null}
+          {data === null ? <div className="loading">{reconnecting ? "Connecting to market data…" : `Loading ${liquidityView ? "liquidity map" : "footprint"}…`}</div> : null}
           <Footprint
             bars={bars}
             view={view}
@@ -1023,7 +1150,7 @@ export default function Home() {
             largeOrders={bigTrades === "off" ? EMPTY_ORDERS : largeOrders}
             gaps={tradeGaps}
             intervalSeconds={INTERVAL_SECONDS[interval]}
-            signals={showSignals ? visibleSignals : EMPTY_SIGNALS}
+            signals={chartSignals}
             focus={focus}
             selectedKey={selectedSignal}
             onSelectSignal={selectFromChart}
@@ -1035,21 +1162,25 @@ export default function Home() {
             showProfile={showProfile}
             showVwap={showVwap}
             nakedPocs={showNakedPocs ? nakedPocs : EMPTY_LEVELS}
+            chartView={chartView}
+            liquidityStyle={liquidityStyle}
+            liquidityFilter={liquidityFilter / 100}
+            levelSwing={levelSwing}
           />
           {replaying && (
             <section className="replay-bar" aria-label="Replay controls">
               <b className="replay-tag">REPLAY</b>
-              <button type="button" title="Back one bar" onClick={() => jumpReplay(Math.floor((replay.clock - 1) / intervalMs) * intervalMs)}>⏮</button>
+              <button type="button" data-tip="Back one bar" onClick={() => jumpReplay(Math.floor((replay.clock - 1) / intervalMs) * intervalMs)}>⏮</button>
               <button type="button" className="play" aria-label={replay.playing ? "Pause" : "Play"} onClick={() => setReplayState({ playing: !replay.playing })} disabled={replay.clock >= Date.now() - 3_000}>
                 {replay.playing ? "⏸ Pause" : "⏵ Play"}
               </button>
-              <button type="button" title="Forward to the end of this bar" onClick={() => jumpReplay(Math.min(Date.now() - 2_000, Math.floor(replay.clock / intervalMs) * intervalMs + intervalMs))}>⏭</button>
+              <button type="button" data-tip="Forward to the end of this bar" onClick={() => jumpReplay(Math.min(Date.now() - 2_000, Math.floor(replay.clock / intervalMs) * intervalMs + intervalMs))}>⏭</button>
               <div className="segmented speeds" role="radiogroup" aria-label="Replay speed">
                 {REPLAY_SPEEDS.map((value) => (
                   <button key={value} type="button" role="radio" aria-checked={replay.speed === value} className={replay.speed === value ? "active" : ""} onClick={() => setReplayState({ speed: value })}>{value}×</button>
                 ))}
               </div>
-              <span className="replay-clock" title="Replay time (your local time zone)">{replay.clock ? clockFormat.format(new Date(replay.clock)) : "—"}</span>
+              <span className="replay-clock" data-tip="Replay time (your local time zone).">{replay.clock ? clockFormat.format(new Date(replay.clock)) : "—"}</span>
               <button type="button" className="live-button" onClick={goLive}>Exit replay</button>
             </section>
           )}
@@ -1058,9 +1189,9 @@ export default function Home() {
           <DepthLadder book={ladderBook} touch={book} step={step} session={sessionRows} lastPrice={lastPrice} source={bookRows?.source} />
           <DepthChart book={ladderBook} caption={ladderBook !== book && bookRows ? `${rowSizeLabel(aggregation)} rows · ${bookRows.source ?? "full depth"}` : undefined} />
           <div className="segmented side-tabs" role="tablist" aria-label="Sidebar">
-            <button role="tab" type="button" aria-selected={sideTab === "tape"} className={sideTab === "tape" ? "active" : ""} onClick={() => setSideTab("tape")}>Time &amp; sales</button>
-            <button role="tab" type="button" aria-selected={sideTab === "signals"} className={sideTab === "signals" ? "active" : ""} onClick={() => setSideTab("signals")}>Signals ({visibleSignals.length})</button>
-            <button role="tab" type="button" aria-selected={sideTab === "alerts"} className={sideTab === "alerts" ? "active" : ""} onClick={() => setSideTab("alerts")}>
+            <button role="tab" type="button" aria-selected={sideTab === "tape"} className={sideTab === "tape" ? "active" : ""} onClick={() => setSideTab("tape")} {...tip(HELP.tape)}>Time &amp; sales</button>
+            <button role="tab" type="button" aria-selected={sideTab === "signals"} className={sideTab === "signals" ? "active" : ""} onClick={() => setSideTab("signals")} {...tip(HELP.signalsTab)}>Signals ({visibleSignals.length})</button>
+            <button role="tab" type="button" aria-selected={sideTab === "alerts"} className={sideTab === "alerts" ? "active" : ""} onClick={() => setSideTab("alerts")} {...tip(HELP.alertsTab)}>
               Alerts ({alertRules.filter((rule) => rule.enabled && rule.exchange === exchange).length})
             </button>
           </div>
@@ -1109,6 +1240,11 @@ export default function Home() {
       )}
 
       <div className="toasts" aria-live="polite">
+        {notice && (
+          <button type="button" className="toast notice" onClick={() => setNotice(null)}>
+            <span>{notice}</span>
+          </button>
+        )}
         {toasts.map((event) => (
           <button key={event.id} type="button" className={`toast ${event.kind}`} onClick={() => { setToasts((current) => current.filter((item) => item.id !== event.id)); setSideTab("alerts"); }}>
             <b>{event.rule_name || "Alert"} · {markets.find((item) => item.exchange === event.exchange)?.label ?? event.exchange}</b>

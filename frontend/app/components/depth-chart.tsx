@@ -3,6 +3,7 @@
 import { memo, useEffect, useRef } from "react";
 import { formatQuantity } from "./footprint-data";
 import type { BookSnapshot } from "./footprint-types";
+import { HELP, tip } from "./help-text";
 
 const MAX_DPR = 2;
 
@@ -114,7 +115,7 @@ export const DepthChart = memo(function DepthChart({ book, caption }: { book: Bo
 
   return (
     <section className="side-panel depth" aria-label="Market depth">
-      <header><h2>Market depth</h2><span>{caption ?? (book ? `top ${Math.max(book.bids.length, book.asks.length)} levels per side` : "")}</span></header>
+      <header><h2 tabIndex={0} {...tip(HELP.marketDepth)}>Market depth</h2><span>{caption ?? (book ? `top ${Math.max(book.bids.length, book.asks.length)} levels per side` : "")}</span></header>
       <canvas ref={canvasRef} className="depth-canvas" aria-label="Cumulative order book depth chart" />
     </section>
   );

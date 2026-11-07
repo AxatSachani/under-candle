@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useState } from "react";
-import { apiFetch } from "../lib/api";
+import { apiJson, failureMessage } from "../lib/api";
 import { SIGNAL_LABELS } from "./footprint-data";
 import type { AlertEvent, AlertRule, AlertRuleType, SignalKind } from "./footprint-types";
 
@@ -102,16 +102,11 @@ export const AlertsPanel = memo(function AlertsPanel({
     setBusy(true);
     setError(null);
     try {
-      const response = await apiFetch(path, { ...init, headers: { "content-type": "application/json" } });
-      if (!response.ok) {
-        const body = (await response.json().catch(() => null)) as { detail?: unknown } | null;
-        const detail = Array.isArray(body?.detail) ? (body?.detail as { msg?: string; loc?: string[] }[]).map((item) => `${item.loc?.at(-1) ?? ""}: ${item.msg}`).join("; ") : JSON.stringify(body?.detail ?? response.status);
-        throw new Error(detail);
-      }
+      await apiJson(path, { ...init, headers: { "content-type": "application/json" } });
       onChanged();
       return true;
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Request failed");
+      setError(failureMessage(failure, "alerts"));
       return false;
     } finally {
       setBusy(false);
@@ -231,7 +226,7 @@ export const AlertsPanel = memo(function AlertsPanel({
                 <option value="once">once, then off</option>
               </select>
             </label>
-            <label title="Minimum time between two alerts from this rule">Cooldown (s)
+            <label data-tip="Minimum time between two alerts from this rule.">Cooldown (s)
               <input inputMode="numeric" value={cooldown} onChange={(event) => setCooldown(event.target.value)} disabled={repeat === "once"} />
             </label>
           </div>
@@ -249,7 +244,7 @@ export const AlertsPanel = memo(function AlertsPanel({
               <span>{describeRule(rule)}</span>
               <small>{rule.repeat === "once" ? "once" : `every time · ${rule.cooldown_seconds}s cooldown`}</small>
             </span>
-            <button type="button" className="icon" aria-label="Delete alert" title="Delete" disabled={busy} onClick={() => void request(`/api/v1/alerts/rules/${rule.id}`, { method: "DELETE" })}>✕</button>
+            <button type="button" className="icon" aria-label="Delete alert" data-tip="Delete this alert" disabled={busy} onClick={() => void request(`/api/v1/alerts/rules/${rule.id}`, { method: "DELETE" })}>✕</button>
           </li>
         ))}
         {!marketRules.length && <li className="empty">No alerts for this market. Right-click the chart to alert at a price.</li>}
@@ -257,7 +252,7 @@ export const AlertsPanel = memo(function AlertsPanel({
       {otherRules > 0 && <p className="muted">{otherRules} more on other markets.</p>}
       <div className="notify">
         <label><input type="checkbox" checked={notify.sound} onChange={(event) => onNotifyChange({ ...notify, sound: event.target.checked })} /> Sound</label>
-        <label title="Uses your browser's notification permission">
+        <label data-tip="Uses your browser's notification permission.">
           <input
             type="checkbox"
             checked={notify.desktop}

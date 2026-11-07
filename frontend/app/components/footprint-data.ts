@@ -329,6 +329,10 @@ export type IndexedHeatmap = {
   candles: Map<number, Map<number, { bid: number; ask: number }>[]>;
   slicesPerCandle: number;
   max: number;
+  /** Traded price per slice (slice start ms, oldest first), for the price path. */
+  prices: { time: number; open: number; high: number; low: number; close: number }[];
+  /** Start (ms) of every slice that comes from the full-depth book. */
+  full: Set<number>;
 };
 
 export function indexHeatmap(response: HeatmapResponse, step: number, intervalSeconds: number): IndexedHeatmap {
@@ -352,7 +356,232 @@ export function indexHeatmap(response: HeatmapResponse, step: number, intervalSe
     slices[sub]?.set(priceIndexOf(Number(priceText), step), { bid, ask });
     max = Math.max(max, bid + ask);
   }
-  return { sliceSeconds: response.slice_seconds, candles, slicesPerCandle, max };
+  const prices = (response.prices ?? [])
+    .filter(([sliceIndex]) => sliceTimes[sliceIndex] !== undefined)
+    .map(([sliceIndex, open, high, low, close]) => ({ time: sliceTimes[sliceIndex], open: Number(open), high: Number(high), low: Number(low), close: Number(close) }))
+    .sort((left, right) => left.time - right.time);
+  const full = new Set(response.slices.filter((slice) => slice.full).map((slice) => Date.parse(slice.time)));
+  return { sliceSeconds: response.slice_seconds, candles, slicesPerCandle, max, prices, full };
+}
+
+export type DepthPoint = { time: number; bid: number; ask: number };
+
+/**
+ * Resting bids and asks within ±`band` (a fraction, 0.001 = 0.1%) of each slice's last traded
+ * price: bid rows overlapping [price × (1 − band), price], ask rows overlapping
+ * [price, price × (1 + band)]. Only full-depth slices are used — the top levels alone cover
+ * a few dollars and would understate the depth.
+ */
+export function bookDepthSeries(heatmap: IndexedHeatmap, step: number, intervalSeconds: number, band: number): DepthPoint[] {
+  const intervalMs = intervalSeconds * 1000;
+  const sliceMs = heatmap.sliceSeconds * 1000;
+  const series: DepthPoint[] = [];
+  for (const point of heatmap.prices) {
+    if (!heatmap.full.has(point.time)) continue;
+    const candleTime = Math.floor(point.time / intervalMs) * intervalMs;
+    const slice = heatmap.candles.get(candleTime)?.[Math.floor((point.time - candleTime) / sliceMs)];
+    if (!slice) continue;
+    const low = point.close * (1 - band);
+    const high = point.close * (1 + band);
+    let bid = 0;
+    let ask = 0;
+    for (const [index, cell] of slice) {
+      const price = index * step;
+      if (price + step > low && price <= point.close) bid += cell.bid;
+      if (price + step > point.close && price <= high) ask += cell.ask;
+    }
+    series.push({ time: point.time, bid, ask });
+  }
+  return series;
+}
+
+/**
+ * The heatmap as cumulative depth (aggregated market depth): each row holds all resting size
+ * between the slice's traded close and that row, bids summed downward and asks upward, so a
+ * cell reads "this much must trade before price gets here". Only full-depth slices are kept:
+ * the top levels alone would understate the totals. Rows inside the book without orders keep
+ * the running total, so the map has no holes.
+ */
+export function cumulativeHeatmap(heatmap: IndexedHeatmap, step: number): IndexedHeatmap {
+  const sliceMs = heatmap.sliceSeconds * 1000;
+  const closes = new Map(heatmap.prices.map((point) => [point.time, point.close] as const));
+  const candles = new Map<number, Map<number, { bid: number; ask: number }>[]>();
+  let max = 0;
+  for (const [candleTime, slices] of heatmap.candles) {
+    candles.set(candleTime, slices.map((slice, sliceIndex) => {
+      const time = candleTime + sliceIndex * sliceMs;
+      const close = closes.get(time);
+      const cumulative = new Map<number, { bid: number; ask: number }>();
+      if (close === undefined || !heatmap.full.has(time) || !slice.size) return cumulative;
+      const closeRow = Math.floor(close / step + 1e-9);
+      const rows = [...slice.keys()];
+      const lowest = Math.min(...rows);
+      const highest = Math.max(...rows);
+      let total = 0;
+      for (let index = closeRow; index <= highest; index += 1) {
+        total += slice.get(index)?.ask ?? 0;
+        if (total > 0) cumulative.set(index, { bid: 0, ask: total });
+      }
+      total = 0;
+      for (let index = closeRow; index >= lowest; index -= 1) {
+        total += slice.get(index)?.bid ?? 0;
+        if (total > 0) cumulative.set(index, { bid: total, ask: cumulative.get(index)?.ask ?? 0 });
+      }
+      for (const cell of cumulative.values()) max = Math.max(max, cell.bid, cell.ask);
+      return cumulative;
+    }));
+  }
+  return { ...heatmap, candles, max };
+}
+
+export type SwingLevel = {
+  /** A swing high (buy-side liquidity above it) or swing low (sell-side below it). */
+  side: "high" | "low";
+  /** Bar index of the swing and its exact high or low. */
+  index: number;
+  price: number;
+  /** Traded volume of the swing bar (base asset). */
+  volume: number;
+  /** First later bar that traded through the price, or null while it holds. */
+  sweptAt: number | null;
+};
+
+/**
+ * Swing highs and lows: a bar whose high is above the highs of the `swing` bars before it and
+ * not below those after it (lows mirrored), so a double top yields one level, not two. Each
+ * level holds until a later bar trades beyond it (a high above it, or a low below it).
+ * Bars without trades are ignored as neighbours; the last `swing` bars are not yet confirmed.
+ */
+export function swingLevels(bars: IndexedBar[], swing: number): SwingLevel[] {
+  const levels: SwingLevel[] = [];
+  for (const side of ["high", "low"] as const) {
+    const value = (bar: IndexedBar) => (side === "high" ? bar.high : bar.low);
+    // Positive when `a` is beyond `b` in the swing's direction.
+    const beyond = (a: number, b: number) => (side === "high" ? a - b : b - a);
+    for (let index = swing; index < bars.length - swing; index += 1) {
+      const price = value(bars[index]);
+      if (price === null) continue;
+      let pivot = true;
+      for (let offset = 1; offset <= swing && pivot; offset += 1) {
+        const before = value(bars[index - offset]);
+        const after = value(bars[index + offset]);
+        if (before !== null && beyond(price, before) <= 0) pivot = false;
+        if (after !== null && beyond(price, after) < 0) pivot = false;
+      }
+      if (!pivot) continue;
+      let sweptAt: number | null = null;
+      for (let later = index + 1; later < bars.length; later += 1) {
+        const other = value(bars[later]);
+        if (other !== null && beyond(other, price) > 0) {
+          sweptAt = later;
+          break;
+        }
+      }
+      levels.push({ side, index, price, volume: bars[index].volume, sweptAt });
+    }
+  }
+  return levels;
+}
+
+export type LiquidityLevel = {
+  row: number;
+  side: "bid" | "ask";
+  /** First and last strong slice (start ms); the level spans [start, last + slice). */
+  start: number;
+  last: number;
+  /** Peak and latest mean resting size while strong. */
+  max: number;
+  latest: number;
+  /** Still standing at the newest recorded slice. */
+  active: boolean;
+  /** How it ended: price traded into the row, or the orders left first; null when active or
+   * when the book stopped being recorded. */
+  outcome: "traded" | "pulled" | null;
+};
+
+/**
+ * Resting-liquidity levels in [from, to): a level starts where a row holds at least `threshold`
+ * on one side and continues while that side keeps at least `keepShare` of it (hysteresis, so a
+ * wall hovering around the threshold is one level, not many). It survives up to `maxGap` weaker
+ * slices in a row (orders flicker) and must last `minSlices` strong slices to count; a slice
+ * without book data ends it with no outcome. When a level ends, the traded
+ * price over its last strong slice and the following `maxGap + 1` slices decides whether price
+ * reached the row ("traded") or the orders were withdrawn first ("pulled").
+ */
+export function liquidityLevels(
+  heatmap: IndexedHeatmap, step: number, intervalSeconds: number, from: number, to: number, threshold: number,
+  minSlices = 3, maxGap = 2, keepShare = 0.5,
+): LiquidityLevel[] {
+  const intervalMs = intervalSeconds * 1000;
+  const sliceMs = heatmap.sliceSeconds * 1000;
+  const sliceAt = (time: number) => {
+    const candleTime = Math.floor(time / intervalMs) * intervalMs;
+    return heatmap.candles.get(candleTime)?.[Math.round((time - candleTime) / sliceMs)];
+  };
+  let newest = -Infinity;
+  for (const [candleTime, slices] of heatmap.candles) {
+    slices.forEach((slice, index) => {
+      if (slice.size) newest = Math.max(newest, candleTime + index * sliceMs);
+    });
+  }
+  const prices = new Map(heatmap.prices.map((point) => [point.time, point] as const));
+  const levels: LiquidityLevel[] = [];
+  const open = new Map<number, LiquidityLevel & { strong: number; missed: number }>();
+  const close = (level: LiquidityLevel & { strong: number; missed: number }, recorded: boolean) => {
+    open.delete(level.row);
+    if (level.strong < minSlices) return;
+    const { strong: _strong, missed: _missed, ...result } = level;
+    if (level.last >= newest - maxGap * sliceMs) {
+      result.active = true;
+    } else if (recorded) {
+      const low = level.row * step;
+      const high = low + step;
+      let traded = false;
+      for (let time = level.last; time <= level.last + (maxGap + 1) * sliceMs; time += sliceMs) {
+        const point = prices.get(time);
+        if (point && point.low < high && point.high >= low) traded = true;
+      }
+      result.outcome = traded ? "traded" : "pulled";
+    }
+    levels.push(result);
+  };
+  const first = Math.ceil(from / sliceMs) * sliceMs;
+  for (let time = first; time < to; time += sliceMs) {
+    const slice = sliceAt(time);
+    if (!slice || !slice.size) {
+      for (const level of [...open.values()]) close(level, false);
+      continue;
+    }
+    for (const level of [...open.values()]) {
+      const quantity = slice.get(level.row)?.[level.side] ?? 0;
+      if (quantity >= threshold * keepShare) {
+        level.last = time;
+        level.max = Math.max(level.max, quantity);
+        level.latest = quantity;
+        level.strong += 1;
+        level.missed = 0;
+      } else {
+        level.missed += 1;
+        if (level.missed > maxGap) close(level, true);
+      }
+    }
+    for (const [row, cell] of slice) {
+      const quantity = Math.max(cell.bid, cell.ask);
+      if (quantity < threshold || open.has(row)) continue;
+      const side = cell.bid >= cell.ask ? "bid" : "ask";
+      open.set(row, { row, side, start: time, last: time, max: quantity, latest: quantity, active: false, outcome: null, strong: 1, missed: 0 });
+    }
+  }
+  // Levels still open at the end of the window: active if they reach the newest slice,
+  // otherwise they continue beyond the window and their outcome is not known here.
+  for (const level of [...open.values()]) {
+    open.delete(level.row);
+    if (level.strong < minSlices) continue;
+    const { strong: _strong, missed: _missed, ...result } = level;
+    result.active = level.last >= newest - maxGap * sliceMs;
+    levels.push(result);
+  }
+  return levels;
 }
 
 /** Replace slices of the same time, keep everything else (heatmap live merge). */
@@ -362,8 +591,8 @@ export function mergeHeatmap(current: HeatmapResponse, incoming: HeatmapResponse
   );
   const indexOf = new Map(times.map((time, index) => [time, index] as const));
   const replaced = new Set(incoming.slices.map((slice) => slice.time));
-  const snapshots = new Map(current.slices.map((slice) => [slice.time, slice.snapshots] as const));
-  for (const slice of incoming.slices) snapshots.set(slice.time, slice.snapshots);
+  const snapshots = new Map(current.slices.map((slice) => [slice.time, slice] as const));
+  for (const slice of incoming.slices) snapshots.set(slice.time, slice);
   const cells: HeatmapResponse["cells"] = [];
   for (const [index, price, bid, ask] of current.cells) {
     const time = current.slices[index]?.time;
@@ -373,7 +602,16 @@ export function mergeHeatmap(current: HeatmapResponse, incoming: HeatmapResponse
     const time = incoming.slices[index]?.time;
     if (time) cells.push([indexOf.get(time) as number, price, bid, ask]);
   }
-  return { ...incoming, slices: times.map((time) => ({ time, snapshots: snapshots.get(time) ?? 0 })), cells };
+  const prices: NonNullable<HeatmapResponse["prices"]> = [];
+  for (const [index, ...ohlc] of current.prices ?? []) {
+    const time = current.slices[index]?.time;
+    if (time && !replaced.has(time)) prices.push([indexOf.get(time) as number, ...ohlc]);
+  }
+  for (const [index, ...ohlc] of incoming.prices ?? []) {
+    const time = incoming.slices[index]?.time;
+    if (time) prices.push([indexOf.get(time) as number, ...ohlc]);
+  }
+  return { ...incoming, slices: times.map((time) => snapshots.get(time) ?? { time, snapshots: 0 }), cells, prices };
 }
 
 export type GroupedPrint = TapeTrade & { fills: number };

@@ -3,6 +3,7 @@
 import { memo, useMemo, useState } from "react";
 import { formatQuantity, groupTape, type GroupedPrint } from "./footprint-data";
 import type { TapeTrade } from "./footprint-types";
+import { HELP, tip } from "./help-text";
 
 const LARGE_TRADE_OPTIONS = ["0.1", "0.5", "1", "5"] as const;
 
@@ -24,8 +25,8 @@ export const TimeAndSales = memo(function TimeAndSales({ trades, live }: { trade
   return (
     <section className="side-panel tape" aria-label="Time and sales">
       <header>
-        <h2>Time &amp; sales</h2>
-        <label title="Show fills with the same timestamp and side as one aggressive order">
+        <h2 tabIndex={0} {...tip(HELP.tape)}>Time &amp; sales</h2>
+        <label data-tip="Show fills with the same timestamp and side as one aggressive order.">
           <input type="checkbox" checked={grouped} onChange={(event) => setGrouped(event.target.checked)} />
           Group fills
         </label>

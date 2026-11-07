@@ -3,6 +3,7 @@
 import { memo, useEffect, useMemo, useRef } from "react";
 import { bookRows, continuousLadder, formatQuantity, wallThreshold, type IndexedProfile } from "./footprint-data";
 import type { BookSnapshot } from "./footprint-types";
+import { HELP, tip } from "./help-text";
 
 const ROWS_PER_SIDE = 20;
 
@@ -67,7 +68,7 @@ export const DepthLadder = memo(function DepthLadder({
   return (
     <section className="side-panel ladder" aria-label="Bid ask footprint ladder">
       <header>
-        <h2>Depth ladder</h2>
+        <h2 tabIndex={0} {...tip(HELP.ladder)}>Depth ladder</h2>
         <span>{touch ? `spread ${spread?.toFixed(2)} · ${new Date(touch.event_time).toLocaleTimeString([], { hour12: false })}` : "waiting for book…"}</span>
       </header>
       <div className="ladder-head" aria-hidden="true">
@@ -80,9 +81,9 @@ export const DepthLadder = memo(function DepthLadder({
           return (
             <div key={row.index} role="row" className={`ladder-row${isLast ? " last" : ""}${row.index === touchIndex ? " touch" : ""}${row.ask > 0 && row.bid === 0 ? " ask-side" : row.bid > 0 && row.ask === 0 ? " bid-side" : ""}`}>
               <span className="traded sell" style={bar(traded?.bid ?? 0, tradedMax, "right", "239, 68, 88")}>{traded?.bid ? formatQuantity(traded.bid) : ""}</span>
-              <span className={`resting bid${row.bid >= wall ? " wall" : ""}`} title={row.bid >= wall ? "Liquidity wall: ≥ 3× the average resting row" : undefined} style={bar(row.bid, restingMax, "right", "56, 132, 255")}>{row.bid ? formatQuantity(row.bid) : ""}</span>
+              <span className={`resting bid${row.bid >= wall ? " wall" : ""}`} data-tip={row.bid >= wall ? "Liquidity wall: at least 3× the average resting row." : undefined} style={bar(row.bid, restingMax, "right", "56, 132, 255")}>{row.bid ? formatQuantity(row.bid) : ""}</span>
               <span className="price">{priceFormat.format(row.price)}</span>
-              <span className={`resting ask${row.ask >= wall ? " wall" : ""}`} title={row.ask >= wall ? "Liquidity wall: ≥ 3× the average resting row" : undefined} style={bar(row.ask, restingMax, "left", "255, 150, 60")}>{row.ask ? formatQuantity(row.ask) : ""}</span>
+              <span className={`resting ask${row.ask >= wall ? " wall" : ""}`} data-tip={row.ask >= wall ? "Liquidity wall: at least 3× the average resting row." : undefined} style={bar(row.ask, restingMax, "left", "255, 150, 60")}>{row.ask ? formatQuantity(row.ask) : ""}</span>
               <span className="traded buy" style={bar(traded?.ask ?? 0, tradedMax, "left", "22, 199, 132")}>{traded?.ask ? formatQuantity(traded.ask) : ""}</span>
             </div>
           );

@@ -315,9 +315,10 @@ def query_bar_stats(
     """Per-candle OHLC and trade count (bars_1m minutes + raw edges).
 
     Open and close follow trade order: event time, then aggregate trade ID for trades
-    sharing a millisecond.
+    sharing a millisecond. Buckets shorter than a minute (or not whole minutes) cannot be
+    built from per-minute rollups, so they are read from raw trades only.
     """
-    m0, m1 = rollup_split(start, end)
+    m0, m1 = rollup_split(start, end, ready=None if seconds % 60 == 0 else False)
     ch = client()
     sql = f"""
     SELECT bucket, argMinMerge(open), max(high), min(low), argMaxMerge(close), sum(trades) FROM (
@@ -579,18 +580,19 @@ def query_heatmap(
     return _run_heatmap(counts_sql, f"{rollup_levels} UNION ALL {raw_levels}", slice_seconds, parameters)
 
 
-def query_heatmap_best(**kwargs: Any) -> tuple[dict[datetime, int], HeatmapCells, dict[str, int]]:
+def query_heatmap_best(**kwargs: Any) -> tuple[dict[datetime, int], HeatmapCells, dict[str, int], set[datetime]]:
     """The heatmap from the best source per slice: rows of $1 or more use the full-depth
     book wherever it was recorded and the top levels elsewhere (e.g. before full-depth
-    recording began); finer rows always use the exact top levels."""
+    recording began); finer rows always use the exact top levels. Also returns the source
+    counts and the set of slices that come from the full-depth book."""
     top_counts, top_cells = query_heatmap(**kwargs, tables=TOP_LEVELS)
     if kwargs["aggregation_units"] < DEPTH_ROW_UNITS or kwargs["aggregation_units"] % DEPTH_ROW_UNITS:
-        return top_counts, top_cells, {"top_levels": len(top_counts), "full_depth": 0}
+        return top_counts, top_cells, {"top_levels": len(top_counts), "full_depth": 0}, set()
     depth_counts, depth_cells = query_heatmap(**kwargs, tables=FULL_DEPTH)
     full = {slice_start for slice_start, n in depth_counts.items() if n}
     counts = {**{key: value for key, value in top_counts.items() if key not in full}, **{key: depth_counts[key] for key in full}}
     cells = sorted([cell for cell in top_cells if cell[0] not in full] + [cell for cell in depth_cells if cell[0] in full], key=lambda cell: (cell[0], cell[1]))
-    return counts, cells, {"top_levels": len(counts) - len(full), "full_depth": len(full)}
+    return counts, cells, {"top_levels": len(counts) - len(full), "full_depth": len(full)}, full
 
 
 def _run_heatmap(counts_sql: str, levels_sql: str, slice_seconds: int, parameters: dict) -> tuple[dict[datetime, int], HeatmapCells]:
@@ -1327,7 +1329,7 @@ async def signals(
     resting: dict[tuple[datetime, int], tuple[Decimal, Decimal]] = {}
     snapshots: dict[datetime, int] = {}
     if any(signal.kind in ("absorption", "liquidity_sweep") for signal in found):
-        snapshots, cells, _ = await asyncio.to_thread(
+        snapshots, cells, _, _ = await asyncio.to_thread(
             query_heatmap_best,
             exchange=exchange, symbol=symbol,
             slice_seconds=seconds,
@@ -1460,7 +1462,8 @@ async def heatmap(
     Each candle is split into `slices` equal time slices. A cell's value is the summed
     resting quantity at that price row across the slice's snapshots, divided by the
     number of snapshots in the slice (a level absent from a snapshot counts as zero).
-    Only the levels the exchange publishes (top 25 per side) are visible.
+    Slices use the full-depth book where it was recorded, else the top levels. `prices` is
+    the traded OHLC per slice, for drawing the price path over the liquidity map.
     """
     if interval not in INTERVALS:
         raise HTTPException(status_code=422, detail=f"Unsupported interval: {interval}")
@@ -1473,13 +1476,16 @@ async def heatmap(
     first_epoch, end_epoch = resolve_range(interval_seconds=seconds, candles=candles, start=start, end=end)
     query_start = datetime.fromtimestamp(first_epoch, timezone.utc)
     query_end = datetime.fromtimestamp(end_epoch, timezone.utc)
-    counts, cells, sources = await asyncio.to_thread(
-        query_heatmap_best,
-        exchange=exchange, symbol=symbol,
-        slice_seconds=slice_seconds,
-        start=query_start,
-        end=query_end,
-        aggregation_units=aggregation_units,
+    (counts, cells, sources, full_slices), prices = await asyncio.gather(
+        asyncio.to_thread(
+            query_heatmap_best,
+            exchange=exchange, symbol=symbol,
+            slice_seconds=slice_seconds,
+            start=query_start,
+            end=query_end,
+            aggregation_units=aggregation_units,
+        ),
+        asyncio.to_thread(query_bar_stats, exchange=exchange, symbol=symbol, seconds=slice_seconds, start=query_start, end=query_end),
     )
     slice_times = [datetime.fromtimestamp(epoch, timezone.utc) for epoch in range(first_epoch, end_epoch, slice_seconds)]
     slice_index = {time: index for index, time in enumerate(slice_times)}
@@ -1495,8 +1501,15 @@ async def heatmap(
             if sources["full_depth"] else f"top {MARKETS[exchange].depth_levels} levels per side"
         ),
         "sources": sources,
+        # `full`: the slice comes from the full-depth book (else the top levels only).
         "slices": [
-            {"time": time.isoformat(), "snapshots": counts.get(time, 0)} for time in slice_times
+            {"time": time.isoformat(), "snapshots": counts.get(time, 0), "full": time in full_slices} for time in slice_times
+        ],
+        # Traded price path per slice: [slice index, open, high, low, close] (slices with trades).
+        "prices": [
+            [slice_index[slice_start], decimal_string(open_), decimal_string(high), decimal_string(low), decimal_string(close)]
+            for slice_start, (open_, high, low, close, _trades) in sorted(prices.items())
+            if slice_start in slice_index
         ],
         # Columnar cells: [slice index, price row, mean resting bid, mean resting ask].
         "cells": [

@@ -3,6 +3,7 @@
 import { memo, useEffect, useRef } from "react";
 import { SIGNAL_LABELS, signalKey } from "./footprint-data";
 import type { OrderFlowSignal, SignalKind } from "./footprint-types";
+import { SIGNAL_HELP } from "./help-text";
 
 const KINDS = Object.keys(SIGNAL_LABELS) as SignalKind[];
 const timeFormat = new Intl.DateTimeFormat([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
@@ -40,7 +41,8 @@ export const SignalList = memo(function SignalList({
             type="button"
             aria-pressed={kinds.includes(kind)}
             className={kinds.includes(kind) ? "active" : ""}
-            title={SIGNAL_LABELS[kind].name}
+            data-tip-title={SIGNAL_LABELS[kind].name}
+            data-tip={`${SIGNAL_HELP[kind]} Click to show or hide.`}
             onClick={() => onToggleKind(kind)}
           >
             <b>{SIGNAL_LABELS[kind].letter}</b> {SIGNAL_LABELS[kind].name}
@@ -57,7 +59,6 @@ export const SignalList = memo(function SignalList({
             aria-current={signalKey(signal) === selectedKey ? "true" : undefined}
             className={`signal-row ${signal.direction}${signal.provisional ? " provisional" : ""}${signalKey(signal) === selectedKey ? " selected" : ""}`}
             onClick={() => onFocus(signal)}
-            title="Show on chart"
           >
             <span className="signal-badge">{SIGNAL_LABELS[signal.kind].letter}</span>
             <span className="signal-main">

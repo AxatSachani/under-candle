@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { LEVEL_KINDS, SIGNAL_LABELS, bookRows, signalKey, formatQuantity, indexBars, indexProfile, mergeGapsForDisplay, percentile, wallThreshold, type IndexedHeatmap } from "./footprint-data";
+import { LEVEL_KINDS, SIGNAL_LABELS, bookDepthSeries, cumulativeHeatmap, liquidityLevels, rowIndexOfRawPrice, swingLevels, bookRows, signalKey, formatQuantity, indexBars, indexProfile, mergeGapsForDisplay, percentile, wallThreshold, type IndexedHeatmap, type LiquidityLevel, type SwingLevel } from "./footprint-data";
+import { HELP, type Help } from "./help-text";
 import type { BookSnapshot, FeedGap, FootprintBar, FootprintView, LargeOrder, OrderFlowSignal, SessionProfile } from "./footprint-types";
 
 // Layout, in CSS pixels. The canvas backing store is always viewport-sized
@@ -14,8 +15,12 @@ const TIME_AXIS_HEIGHT = 22;
 const SUMMARY_ROW_HEIGHT = 16;
 const SUMMARY_LABELS = ["Volume", "Delta", "Delta %", "Trades", "Signals"] as const;
 const PANE_HEIGHT = 64;
-export type PaneKind = "delta" | "volume" | "cvd";
-export const PANE_LABELS: Record<PaneKind, string> = { delta: "Bar delta", volume: "Volume", cvd: "Session CVD" };
+export type PaneKind = "delta" | "volume" | "cvd" | "depth";
+// Book depth pane: resting size within this fraction of the traded price, per side.
+export const DEPTH_BAND = 0.001;
+export const PANE_LABELS: Record<PaneKind, string> = { delta: "Bar delta", volume: "Volume", cvd: "Session CVD", depth: `Book depth ±${DEPTH_BAND * 100}%` };
+// Resting-liquidity walls labelled with their size on the liquidity map.
+const MAX_WALL_LABELS = 10;
 const SIGNAL_COLORS = { bullish: "#14a86e", bearish: "#e0435a" } as const;
 // How many of the newest level signals draw a level line (older ones only keep their marker).
 const MAX_LEVEL_LINES = 12;
@@ -23,6 +28,10 @@ const CANDLE_STRIP_WIDTH = 9;
 const MAX_DPR = 2;
 const ROW_HEIGHT = { min: 2, max: 40, initial: 18 };
 const COLUMN_WIDTH = { min: 6, max: 320, initial: { cluster: 124, hybrid: 96 } };
+// The liquidity map reads best with much more time on screen than the footprint numbers allow.
+const LIQUIDITY_COLUMN_WIDTH = 16;
+/** Footprint: traded volume per row (numbers). Liquidity map: resting orders over time. */
+export type ChartView = "footprint" | "liquidity";
 
 /** Width taken by the panels right of the candles. */
 const sideWidth = (showBook: boolean, showProfile: boolean) => PRICE_AXIS_WIDTH + (showBook ? LIVE_BOOK_WIDTH : 0) + (showProfile ? PROFILE_WIDTH : 0);
@@ -57,43 +66,145 @@ type Viewport = {
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
+/** 1234 → "1.2K", 2500000 → "2.5M": for table cells too narrow for the full number. */
+const compactNumber = (value: number): string => {
+  const magnitude = Math.abs(value);
+  if (magnitude >= 1e6) return `${Number((value / 1e6).toFixed(magnitude >= 1e7 ? 0 : 1))}M`;
+  if (magnitude >= 1e3) return `${Number((value / 1e3).toFixed(magnitude >= 1e4 ? 0 : 1))}K`;
+  return String(Math.round(value));
+};
+
 const formatSigned = (value: number): string => (value > 0 ? `+${formatQuantity(value)}` : formatQuantity(value));
 
 const rgba = (rgb: readonly [number, number, number], alpha: number) => `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
 
-// Resting-liquidity colour scales: bids cool (blue → white), asks warm (orange → white).
-// Intensity is relative to a percentile of the visible cells (the contrast control), so a
-// single very large order does not wash out everything else.
-type Stop = [at: number, rgb: [number, number, number], alpha: number];
+/** One dataset (mean resting size per row and time slice), four ways to read it. */
+export type LiquidityStyle = "heat" | "thermal" | "bidask" | "walls" | "levels" | "walllines" | "cumulative";
+export const LIQUIDITY_STYLES: Record<LiquidityStyle, { name: string; description: string }> = {
+  heat: {
+    name: "Heat",
+    description: "Resting size on one colour scale regardless of side: the cleanest read of where liquidity is concentrated. Spot walls and thin areas at a glance; bids sit below the price line, asks above.",
+  },
+  thermal: {
+    name: "Thermal",
+    description: "The classic order-book heatmap palette (navy, cyan, yellow, red). Same data as Heat; best for following the gradual build-up and withdrawal of liquidity.",
+  },
+  bidask: {
+    name: "Bid / Ask",
+    description: "Bids blue, asks orange; brighter means more size. Use it when side matters: which side is stacking, and liquidity flipping as price passes through.",
+  },
+  walls: {
+    name: "Walls",
+    description: "Only rows at or above full-scale size are coloured; the rest of the book is grey. Isolates significant walls so you can watch whether they hold, get absorbed or are pulled.",
+  },
+  levels: {
+    name: "Levels",
+    description: "Swing highs and lows extended until price sweeps them, labelled with the swing candle's volume. Maps resting stop liquidity (buy-side above highs, sell-side below lows) and likely sweep targets.",
+  },
+  walllines: {
+    name: "Wall lines",
+    description: "Lasting order-book walls as lines, labelled in BTC and USD. ● price traded into the wall, × pulled before price arrived: separates real liquidity from spoofed size.",
+  },
+  cumulative: {
+    name: "Depth bands",
+    description: "Cumulative resting size from price outward, in round-size bands. Shows how far price can travel for a given amount of aggressive volume: narrow bands mean a thin book and fast moves.",
+  },
+};
+
+// Colour scales run from the chart background, so small orders fade out instead of
+// painting the whole plot. Intensity is relative to a percentile of the visible cells (the
+// Brightness control), so a single very large order does not wash out everything else.
+type Stop = [at: number, rgb: [number, number, number]];
+const BACKGROUND_RGB: [number, number, number] = [10, 14, 20];
+// Perceptually ordered (lightness rises monotonically), close to matplotlib's "inferno".
+const HEAT_STOPS: Stop[] = [
+  [0, BACKGROUND_RGB],
+  [0.12, [27, 12, 65]],
+  [0.3, [74, 12, 107]],
+  [0.48, [120, 28, 109]],
+  [0.64, [187, 55, 84]],
+  [0.78, [237, 105, 37]],
+  [0.9, [251, 180, 26]],
+  [1, [252, 255, 164]],
+];
+// The classic order-book heatmap scale: navy → cyan → yellow → orange → red → white.
+const THERMAL_STOPS: Stop[] = [
+  [0, BACKGROUND_RGB],
+  [0.25, [10, 36, 72]],
+  [0.45, [14, 90, 140]],
+  [0.62, [30, 170, 200]],
+  [0.76, [236, 222, 70]],
+  [0.88, [250, 150, 30]],
+  [0.96, [236, 52, 36]],
+  [1, [255, 236, 226]],
+];
 const BID_STOPS: Stop[] = [
-  [0, [16, 44, 110], 0.22],
-  [0.45, [28, 110, 245], 0.62],
-  [0.8, [90, 190, 255], 0.86],
-  [1, [225, 245, 255], 0.96],
+  [0, BACKGROUND_RGB],
+  [0.35, [18, 52, 120]],
+  [0.7, [36, 124, 240]],
+  [0.9, [110, 196, 255]],
+  [1, [225, 245, 255]],
 ];
 const ASK_STOPS: Stop[] = [
-  [0, [96, 38, 12], 0.22],
-  [0.45, [230, 110, 25], 0.62],
-  [0.8, [255, 175, 60], 0.86],
-  [1, [255, 245, 210], 0.96],
+  [0, BACKGROUND_RGB],
+  [0.35, [110, 44, 12]],
+  [0.7, [232, 112, 24]],
+  [0.9, [255, 182, 70]],
+  [1, [255, 245, 210]],
+];
+const GREY_STOPS: Stop[] = [
+  [0, BACKGROUND_RGB],
+  [1, [70, 80, 96]],
 ];
 
 function scaleColor(stops: Stop[], share: number): string {
   const t = clamp(share, 0, 1);
   for (let index = 1; index < stops.length; index += 1) {
-    const [end, endRgb, endAlpha] = stops[index];
+    const [end, endRgb] = stops[index];
     if (t <= end) {
-      const [start, startRgb, startAlpha] = stops[index - 1];
+      const [start, startRgb] = stops[index - 1];
       const f = (t - start) / (end - start);
       const mix = (a: number, b: number) => Math.round(a + (b - a) * f);
-      return `rgba(${mix(startRgb[0], endRgb[0])}, ${mix(startRgb[1], endRgb[1])}, ${mix(startRgb[2], endRgb[2])}, ${(startAlpha + (endAlpha - startAlpha) * f).toFixed(3)})`;
+      return `rgb(${mix(startRgb[0], endRgb[0])}, ${mix(startRgb[1], endRgb[1])}, ${mix(startRgb[2], endRgb[2])})`;
     }
   }
-  const [, rgb, alpha] = stops[stops.length - 1];
-  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
+  const [, rgb] = stops[stops.length - 1];
+  return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
 }
 
-export const liquidityColor = (side: "bid" | "ask", share: number) => scaleColor(side === "bid" ? BID_STOPS : ASK_STOPS, share);
+// Cumulative style: round sizes for the depth bands, and the band shades (nearest band brightest).
+const DEPTH_BAND_SIZES = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000];
+const DEPTH_BAND_SHADES = [0.86, 0.62, 0.42, 0.2];
+
+/** Up to three round sizes between 10% and 100% of the colour scale. */
+const depthBandSizes = (scale: number) => DEPTH_BAND_SIZES.filter((size) => size >= scale * 0.1 && size <= scale).slice(-3);
+
+/** Depth band colour: band 0 is nearest to price (less than the first size). */
+const depthBandColor = (side: "bid" | "ask", band: number) =>
+  scaleColor(side === "bid" ? BID_STOPS : ASK_STOPS, DEPTH_BAND_SHADES[Math.min(band, DEPTH_BAND_SHADES.length - 1)]);
+
+/** Levels style: bars on each side a swing high or low must beat. */
+export const LEVEL_SWINGS = [2, 3, 5, 10] as const;
+export type LevelSwing = (typeof LEVEL_SWINGS)[number];
+
+// Line styles: colours per side (bids / swing lows blue, asks / swing highs yellow).
+const LEVEL_RGB = { bid: [84, 182, 236], ask: [236, 214, 84] } as const;
+// At most this many levels are drawn (the largest), so the chart stays readable.
+const MAX_LEVELS = 40;
+// Levels style: empty space right of the latest candle for the value labels.
+const LEVEL_LABEL_MARGIN = 200;
+
+/** USD amount in K / M / B. */
+const formatUsd = (value: number): string =>
+  value >= 1e9 ? `$${(value / 1e9).toFixed(2)}B` : value >= 1e6 ? `$${(value / 1e6).toFixed(2)}M` : value >= 1e3 ? `$${(value / 1e3).toFixed(0)}K` : `$${value.toFixed(0)}`;
+
+/** Cell colour for a share of full intensity (≥ 1 = at or above the full-scale size). */
+export function liquidityColor(style: LiquidityStyle, side: "bid" | "ask", share: number): string {
+  const sideStops = side === "bid" ? BID_STOPS : ASK_STOPS;
+  if (style === "bidask") return scaleColor(sideStops, Math.pow(share, 0.85));
+  if (style === "walls") return share >= 1 ? scaleColor(sideStops, 0.9) : scaleColor(GREY_STOPS, Math.pow(share, 0.85));
+  return scaleColor(style === "thermal" ? THERMAL_STOPS : HEAT_STOPS, share);
+}
 
 export function FootprintCanvas({
   bars,
@@ -119,12 +230,16 @@ export function FootprintCanvas({
   showProfile = true,
   showVwap = false,
   nakedPocs = [],
+  chartView = "footprint",
+  liquidityStyle = "heat",
+  liquidityFilter = 0,
+  levelSwing = 3,
 }: {
   bars: FootprintBar[];
   view: FootprintView;
   step: number;
   profile: SessionProfile | undefined;
-  /** Resting liquidity per time slice; null hides the overlay. */
+  /** Resting liquidity per time slice, drawn in the liquidity-map view only. */
   heatmap?: IndexedHeatmap | null;
   /** Percentile (0.5–1) of visible heatmap cells that maps to full intensity. */
   heatmapContrast?: number;
@@ -132,7 +247,7 @@ export function FootprintCanvas({
   book?: BookSnapshot | null;
   /** Price of the latest streamed trade; preferred over the polled candle close when present. */
   livePrice?: number | null;
-  /** Large aggressive orders to mark as bubbles. */
+  /** Large aggressive orders, drawn as bubbles on the liquidity map. */
   largeOrders?: LargeOrder[];
   /** Feed outages to shade (no order book stream). */
   gaps?: FeedGap[];
@@ -161,11 +276,16 @@ export function FootprintCanvas({
   showVwap?: boolean;
   /** Earlier sessions' POCs not traded through since: price row start, session end (ms), label. */
   nakedPocs?: { price: number; from: number; label: string }[];
+  chartView?: ChartView;
+  liquidityStyle?: LiquidityStyle;
+  /** Liquidity map lower cut-off: cells under this share of full intensity are not drawn. */
+  liquidityFilter?: number;
+  levelSwing?: LevelSwing;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<Viewport>({
     rowHeight: ROW_HEIGHT.initial,
-    columnWidth: COLUMN_WIDTH.initial[view],
+    columnWidth: chartView === "liquidity" ? LIQUIDITY_COLUMN_WIDTH : COLUMN_WIDTH.initial[view],
     centerIndex: null,
     offsetX: 0,
     follow: true,
@@ -178,10 +298,20 @@ export function FootprintCanvas({
   const scheduleRef = useRef<() => void>(() => undefined);
   const controlsRef = useRef<{ zoomRows: (factor: number) => void; zoomColumns: (factor: number) => void; follow: () => void } | null>(null);
   const [following, setFollowing] = useState(true);
+  // Levels style: fit the visible candles' price range on the next frame; the zoom before the
+  // fit comes back when another style is chosen.
+  const fitRef = useRef(false);
+  const beforeFitRef = useRef<{ rowHeight: number; follow: boolean; offsetX: number } | null>(null);
 
   const indexed = useMemo(() => indexBars(bars, step), [bars, step]);
   const indexedProfile = useMemo(() => indexProfile(profile, step), [profile, step]);
   const displayGaps = useMemo(() => mergeGapsForDisplay(gaps), [gaps]);
+  const depthSeries = useMemo(() => (heatmap ? bookDepthSeries(heatmap, step, intervalSeconds, DEPTH_BAND) : []), [heatmap, step, intervalSeconds]);
+  const swings = useMemo(() => swingLevels(indexed, levelSwing), [indexed, levelSwing]);
+  const cumulative = useMemo(
+    () => (heatmap && chartView === "liquidity" && liquidityStyle === "cumulative" ? cumulativeHeatmap(heatmap, step) : null),
+    [heatmap, chartView, liquidityStyle, step],
+  );
   const lastPrice = useMemo(() => {
     if (livePrice !== null && Number.isFinite(livePrice)) return livePrice;
     for (let index = indexed.length - 1; index >= 0; index -= 1) {
@@ -190,8 +320,8 @@ export function FootprintCanvas({
     return null;
   }, [indexed, livePrice]);
 
-  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs });
-  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs };
+  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings });
+  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings };
 
   // A different aggregation means a different row index space; re-centre on price.
   useEffect(() => {
@@ -201,13 +331,41 @@ export function FootprintCanvas({
   }, [step]);
 
   useEffect(() => {
-    viewportRef.current.columnWidth = COLUMN_WIDTH.initial[view];
+    const viewport = viewportRef.current;
+    const next = chartView === "liquidity" ? LIQUIDITY_COLUMN_WIDTH : COLUMN_WIDTH.initial[view];
+    // Keep the candle at the centre of the plot where it is when the column width changes;
+    // a chart showing the latest candle at the right edge (offset ≤ 0) stays there.
+    const canvas = canvasRef.current;
+    if (canvas && viewport.columnWidth !== next && viewport.offsetX > 0) {
+      const plotWidth = canvas.getBoundingClientRect().width - sideWidth(dataRef.current.showBook, dataRef.current.showProfile);
+      const count = dataRef.current.indexed.length;
+      const centreFromRight = (viewport.offsetX + plotWidth / 2) / viewport.columnWidth;
+      viewport.offsetX = clamp(centreFromRight * next - plotWidth / 2, 0, Math.max(0, count * next - next * 2));
+    }
+    viewport.columnWidth = next;
     scheduleRef.current();
-  }, [view]);
+  }, [view, chartView]);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (chartView === "liquidity" && liquidityStyle === "levels") {
+      if (!beforeFitRef.current) beforeFitRef.current = { rowHeight: viewport.rowHeight, follow: viewport.follow, offsetX: viewport.offsetX };
+      fitRef.current = true;
+    } else if (beforeFitRef.current) {
+      viewport.rowHeight = beforeFitRef.current.rowHeight;
+      viewport.follow = beforeFitRef.current.follow;
+      // The label margin goes away again; a chart panned elsewhere since stays where it is.
+      if (viewport.offsetX === -LEVEL_LABEL_MARGIN) viewport.offsetX = beforeFitRef.current.offsetX;
+      setFollowing(viewport.follow);
+      beforeFitRef.current = null;
+      fitRef.current = false;
+    }
+    scheduleRef.current();
+  }, [chartView, liquidityStyle]);
 
   useEffect(() => {
     scheduleRef.current();
-  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs]);
+  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings]);
 
   // Centre on a signal picked from the list (or linked from research); stop following the
   // live price. Re-applied once bars arrive, since a linked focus is set before they load.
@@ -260,7 +418,30 @@ export function FootprintCanvas({
       context.fillStyle = COLORS.background;
       context.fillRect(0, 0, width, height);
 
-      const { indexed: candles, indexedProfile: sessionProfile, lastPrice: last, view: mode, step: priceStep, heatmap: liquidity, heatmapContrast: contrast, book: liveBook, largeOrders: bigOrders, gaps: outages, intervalSeconds: barSeconds, signals: marks, selectedKey: selected, alertLevels: alerts, panes: paneKinds, statsTable: stats, showVwap: vwapOn, nakedPocs: naked } = dataRef.current;
+      const { indexed: candles, indexedProfile: sessionProfile, lastPrice: last, view: mode, step: priceStep, heatmap: heatmapData, heatmapContrast: contrast, book: liveBook, largeOrders: orders, gaps: outages, intervalSeconds: barSeconds, signals: marks, selectedKey: selected, alertLevels: alerts, panes: paneKinds, statsTable: stats, showVwap: vwapOn, nakedPocs: naked, chartView: chartMode, depthSeries: depth, liquidityStyle: style, liquidityFilter: filter, cumulative: cumulativeBook, swings: swingList } = dataRef.current;
+      // The footprint keeps its cells clean; resting liquidity and trade bubbles have their own view.
+      const liquidityView = chartMode === "liquidity";
+      const liquidity = liquidityView ? heatmapData : null;
+      // Line styles draw candles and lines instead of heatmap cells and the price path.
+      const lineStyle = liquidityView && (style === "levels" || style === "walllines");
+      // The book as drawn: per-row resting size, or its running total out from price.
+      const drawn = liquidityView ? (style === "cumulative" ? cumulativeBook : heatmapData) : null;
+      // Levels is candles and lines only, like a level indicator; the bubbles would bury the candles.
+      const bigOrders = liquidityView && style !== "levels" ? orders : [];
+      // The footprint marks big trades on their cell instead, so the numbers stay readable.
+      const cellOrders = new Map<string, { candle: number; row: number; buy: number; sell: number; orders: LargeOrder[] }>();
+      if (!liquidityView) {
+        for (const order of orders) {
+          const candle = Math.floor((Date.parse(order.event_time) - (candles[0]?.time.getTime() ?? 0)) / (barSeconds * 1000));
+          const row = rowIndexOfRawPrice(Number(order.vwap), priceStep);
+          const key = `${candle}:${row}`;
+          const cell = cellOrders.get(key) ?? { candle, row, buy: 0, sell: 0, orders: [] };
+          if (order.aggressor_side === "BUY") cell.buy += Number(order.quantity);
+          else cell.sell += Number(order.quantity);
+          cell.orders.push(order);
+          cellOrders.set(key, cell);
+        }
+      }
       const viewport = viewportRef.current;
       const hasTrades = candles.some((candle) => candle.rows.size > 0);
       if (!hasTrades) {
@@ -278,6 +459,26 @@ export function FootprintCanvas({
         viewport.centerIndex = (anchor?.close ?? 0) / priceStep;
       }
 
+      if (fitRef.current) {
+        fitRef.current = false;
+        // At the live edge, leave room right of the latest candle for the level labels.
+        if (viewport.offsetX <= 0) viewport.offsetX = -LEVEL_LABEL_MARGIN;
+        const from = clamp(Math.floor(candles.length - (plotWidth + viewport.offsetX) / viewport.columnWidth), 0, candles.length);
+        const to = clamp(Math.ceil(candles.length - viewport.offsetX / viewport.columnWidth), 0, candles.length);
+        let high = -Infinity;
+        let low = Infinity;
+        for (const candle of candles.slice(from, to)) {
+          if (candle.high !== null) high = Math.max(high, candle.high);
+          if (candle.low !== null) low = Math.min(low, candle.low);
+        }
+        if (high > low) {
+          viewport.rowHeight = clamp((plotHeight * 0.9) / ((high - low) / priceStep + 1), ROW_HEIGHT.min, ROW_HEIGHT.max);
+          viewport.centerIndex = (high + low) / 2 / priceStep;
+          viewport.follow = false;
+          setFollowing(false);
+        }
+      }
+
       const { rowHeight, columnWidth } = viewport;
       const center = viewport.centerIndex;
       const midY = plotHeight / 2;
@@ -289,7 +490,10 @@ export function FootprintCanvas({
       const xOfCandle = (index: number) => plotWidth - (count - index) * columnWidth + viewport.offsetX;
       const firstTime = candles[0]?.time.getTime() ?? 0;
       const xOfTime = (time: number) => xOfCandle(0) + ((time - firstTime) / (barSeconds * 1000)) * columnWidth;
-      const bubbleRadius = (quantity: number) => clamp(3 + Math.sqrt(quantity) * 5, 4, 24);
+      // Area proportional to size; kept small so the liquidity behind stays readable, and no
+      // wider than about one bar so narrow bars do not disappear under their bubbles.
+      const bubbleMax = clamp(columnWidth * 0.75, 4, 22);
+      const bubbleRadius = (quantity: number) => clamp(1.5 + Math.sqrt(quantity) * 2, Math.min(4, bubbleMax), bubbleMax);
       const firstCandle = clamp(Math.floor(count - (plotWidth + viewport.offsetX) / columnWidth), 0, count);
       const lastCandle = clamp(Math.ceil(count - viewport.offsetX / columnWidth), 0, count);
       const fontSize = clamp(Math.floor(rowHeight * 0.62), 8, 12);
@@ -297,14 +501,6 @@ export function FootprintCanvas({
 
       // ---- Plot: price grid, cells, candles --------------------------------
       context.save();
-      // Dark outline keeps numbers legible over bright heatmap cells.
-      const outline = (text: string, x: number, y: number, maxWidth: number) => {
-        context.strokeStyle = "rgba(4, 8, 14, 0.85)";
-        context.lineWidth = 3;
-        context.lineJoin = "round";
-        context.strokeText(text, x, y, maxWidth);
-        context.lineWidth = 1;
-      };
       context.beginPath();
       context.rect(0, 0, plotWidth, plotHeight);
       context.clip();
@@ -321,10 +517,18 @@ export function FootprintCanvas({
         context.stroke();
       }
 
-      if (liquidity) {
+      // Full-intensity size of the liquidity colour scale (BTC per row), for its legend.
+      let heatScale = 0;
+      // Cumulative style: the band sizes in use, for the legend.
+      let bandSizes: number[] = [];
+      // Wall lines style: lasting resting levels (largest MAX_LEVELS), drawn as lines.
+      let levels: LiquidityLevel[] = [];
+      // Runs of consecutive slices where a row holds at least full-intensity liquidity.
+      const walls: { row: number; side: "bid" | "ask"; max: number; end: number; slices: number }[] = [];
+      if (drawn) {
         const visible: number[] = [];
         for (let candleIndex = firstCandle; candleIndex < lastCandle; candleIndex += 1) {
-          const slices = liquidity.candles.get(candles[candleIndex].time.getTime());
+          const slices = drawn.candles.get(candles[candleIndex].time.getTime());
           if (!slices) continue;
           for (const slice of slices) {
             for (let index = bottomIndex; index <= topIndex; index += 1) {
@@ -333,22 +537,75 @@ export function FootprintCanvas({
             }
           }
         }
-        const fullIntensity = percentile(visible, contrast);
-        if (fullIntensity > 0) {
+        // Levels reach further down (Brightness 0–100 → the top 0.3%–15% of cells), so the
+        // slider can bring in the merely large levels too, not only the extreme ones.
+        const fullIntensity = percentile(visible, style === "walllines" ? 1 - (1 - contrast) * 3 : contrast);
+        heatScale = fullIntensity;
+        bandSizes = depthBandSizes(fullIntensity);
+        if (fullIntensity > 0 && style === "walllines" && firstCandle < lastCandle) {
+          // Start well before the window so a level shows where it really began.
+          const from = candles[Math.max(0, firstCandle - 30)].time.getTime();
+          const to = candles[lastCandle - 1].time.getTime() + barSeconds * 1000;
+          levels = liquidityLevels(drawn, priceStep, barSeconds, from, to, fullIntensity)
+            .sort((left, right) => right.max - left.max)
+            .slice(0, MAX_LEVELS);
+        }
+        if (fullIntensity > 0 && !lineStyle) {
           for (let candleIndex = firstCandle; candleIndex < lastCandle; candleIndex += 1) {
-            const slices = liquidity.candles.get(candles[candleIndex].time.getTime());
+            const slices = drawn.candles.get(candles[candleIndex].time.getTime());
             if (!slices) continue;
             const x = xOfCandle(candleIndex);
-            const sliceWidth = columnWidth / liquidity.slicesPerCandle;
+            const sliceWidth = columnWidth / drawn.slicesPerCandle;
             slices.forEach((slice, sliceIndex) => {
               for (let index = bottomIndex; index <= topIndex; index += 1) {
                 const cell = slice.get(index);
                 if (!cell) continue;
+                const quantity = Math.max(cell.bid, cell.ask);
                 const side = cell.bid >= cell.ask ? "bid" : "ask";
-                context.fillStyle = liquidityColor(side, Math.pow(Math.max(cell.bid, cell.ask) / fullIntensity, 0.6));
+                if (style === "cumulative") {
+                  const band = bandSizes.findIndex((size) => quantity < size);
+                  context.fillStyle = depthBandColor(side, band === -1 ? bandSizes.length : band);
+                } else {
+                  // Lower cut-off: small orders are left out entirely.
+                  if (quantity < fullIntensity * filter) continue;
+                  context.fillStyle = liquidityColor(style, side, quantity / fullIntensity);
+                }
                 context.fillRect(x + sliceIndex * sliceWidth, rowTop(index), Math.ceil(sliceWidth), rowHeight);
               }
             });
+          }
+          // Walls: per row, consecutive slices at or above full intensity, broken by a weaker
+          // slice or a slice without book data. A running total has no walls of its own.
+          if (style !== "cumulative") {
+            const open = new Map<number, (typeof walls)[number]>();
+            const sliceWidth = columnWidth / drawn.slicesPerCandle;
+            for (let candleIndex = firstCandle; candleIndex < lastCandle; candleIndex += 1) {
+              const slices = drawn.candles.get(candles[candleIndex].time.getTime());
+              for (let sliceIndex = 0; sliceIndex < drawn.slicesPerCandle; sliceIndex += 1) {
+                const slice = slices?.[sliceIndex];
+                const end = xOfCandle(candleIndex) + (sliceIndex + 1) * sliceWidth;
+                for (let index = bottomIndex; index <= topIndex; index += 1) {
+                  const cell = slice?.get(index);
+                  const quantity = cell ? Math.max(cell.bid, cell.ask) : 0;
+                  const run = open.get(index);
+                  if (cell && quantity >= fullIntensity) {
+                    const side = cell.bid >= cell.ask ? "bid" : "ask";
+                    if (run && run.side === side) {
+                      run.max = Math.max(run.max, quantity);
+                      run.end = end;
+                      run.slices += 1;
+                    } else {
+                      if (run) walls.push(run);
+                      open.set(index, { row: index, side, max: quantity, end, slices: 1 });
+                    }
+                  } else if (run) {
+                    walls.push(run);
+                    open.delete(index);
+                  }
+                }
+              }
+            }
+            walls.push(...open.values());
           }
         }
       }
@@ -393,21 +650,155 @@ export function FootprintCanvas({
         }
       }
 
+      if (liquidityView && liquidity && liquidity.prices.length && !lineStyle) {
+        // Traded price path over the liquidity: each slice's high–low range, and the last
+        // price as a step line (it holds until the next slice's trades).
+        const sliceMs = liquidity.sliceSeconds * 1000;
+        const sliceWidth = columnWidth / liquidity.slicesPerCandle;
+        const visibleFrom = firstTime + (firstCandle - 1) * barSeconds * 1000;
+        const visibleTo = firstTime + (lastCandle + 1) * barSeconds * 1000;
+        const points = liquidity.prices.filter((point) => point.time >= visibleFrom && point.time < visibleTo);
+        context.fillStyle = "rgba(241, 245, 249, 0.3)";
+        const rangeWidth = clamp(sliceWidth * 0.45, 1, 4);
+        for (const point of points) {
+          const left = xOfTime(point.time) + sliceWidth / 2 - rangeWidth / 2;
+          const top = yOfPrice(point.high);
+          context.fillRect(left, top, rangeWidth, Math.max(1, yOfPrice(point.low) - top));
+        }
+        const path = new Path2D();
+        points.forEach((point, index) => {
+          const left = xOfTime(point.time);
+          const previous = points[index - 1];
+          // A slice without trades (or a feed gap) is not bridged with a diagonal.
+          if (!previous || point.time - previous.time > sliceMs * 1.5) path.moveTo(left, yOfPrice(point.open));
+          else path.lineTo(left, yOfPrice(previous.close));
+          path.lineTo(left, yOfPrice(point.close));
+          path.lineTo(left + sliceWidth, yOfPrice(point.close));
+        });
+        context.lineJoin = "round";
+        context.strokeStyle = "rgba(4, 8, 14, 0.9)";
+        context.lineWidth = 3.5;
+        context.stroke(path);
+        context.strokeStyle = "#f8fafc";
+        context.lineWidth = 1.5;
+        context.stroke(path);
+        context.lineWidth = 1;
+      }
+
+      if (liquidityView && walls.length) {
+        // The largest walls that lasted at least three slices, labelled with their peak size
+        // at the right end of the wall; a label that would overlap another is skipped.
+        const placed: { left: number; top: number; right: number; bottom: number }[] = [];
+        context.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        context.textBaseline = "middle";
+        context.textAlign = "center";
+        // One label per row: a wall that dips briefly is split into runs, only its biggest is labelled.
+        const labelledRows = new Set<number>();
+        const largest = walls
+          .filter((wall) => wall.slices >= 3)
+          .sort((left, right) => right.max - left.max)
+          .filter((wall) => !labelledRows.has(wall.row) && labelledRows.add(wall.row))
+          .slice(0, MAX_WALL_LABELS);
+        for (const wall of largest) {
+          const text = formatQuantity(wall.max);
+          const labelWidth = context.measureText(text).width + 8;
+          const centerY = rowTop(wall.row) + rowHeight / 2;
+          const box = { left: Math.min(wall.end, plotWidth) - labelWidth - 2, top: centerY - 7, right: Math.min(wall.end, plotWidth) - 2, bottom: centerY + 7 };
+          if (box.left < 0 || placed.some((other) => box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top)) continue;
+          placed.push(box);
+          context.fillStyle = "rgba(5, 8, 12, 0.88)";
+          context.beginPath();
+          context.roundRect(box.left, box.top, labelWidth, 14, 3);
+          context.fill();
+          context.strokeStyle = wall.side === "bid" ? "rgba(90, 190, 255, 0.9)" : "rgba(255, 175, 60, 0.9)";
+          context.stroke();
+          context.fillStyle = wall.side === "bid" ? "#bfe6ff" : "#ffe2b0";
+          context.fillText(text, box.left + labelWidth / 2, centerY + 0.5);
+        }
+      }
+
+      // Wall lines style: one line per lasting level, from where it formed to where it ended (or
+      // to the right edge while it still stands); brighter and thicker = larger.
+      const levelY = (level: LiquidityLevel) => rowTop(level.row) + rowHeight / 2;
+      const levelEnd = (level: LiquidityLevel) => (level.active ? plotWidth : xOfTime(level.last + (liquidity?.sliceSeconds ?? 0) * 1000));
+      const levelPeak = levels.reduce((peak, level) => Math.max(peak, level.max), 0);
+      const levelShare = (level: LiquidityLevel) => (levelPeak > heatScale ? (level.max - heatScale) / (levelPeak - heatScale) : 1);
+      for (const level of [...levels].reverse()) {
+        const y = Math.round(levelY(level)) + 0.5;
+        const left = xOfTime(level.start);
+        const right = levelEnd(level);
+        if (right < 0 || left > plotWidth || y < 0 || y > plotHeight) continue;
+        const share = levelShare(level);
+        const rgb = LEVEL_RGB[level.side];
+        context.strokeStyle = rgba(rgb, 0.6 + 0.4 * share);
+        context.lineWidth = 1.25 + 1.5 * share;
+        context.beginPath();
+        context.moveTo(left, y);
+        context.lineTo(right, y);
+        context.stroke();
+        if (level.outcome === "traded") {
+          context.fillStyle = rgba(rgb, 1);
+          context.beginPath();
+          context.arc(right, y, 3, 0, Math.PI * 2);
+          context.fill();
+        } else if (level.outcome === "pulled") {
+          context.strokeStyle = rgba(rgb, 1);
+          context.lineWidth = 1.5;
+          context.beginPath();
+          context.moveTo(right - 3, y - 3);
+          context.lineTo(right + 3, y + 3);
+          context.moveTo(right + 3, y - 3);
+          context.lineTo(right - 3, y + 3);
+          context.stroke();
+        }
+      }
+      context.lineWidth = 1;
+
+      // Levels style: swing highs and lows, each from its swing candle to the candle that swept
+      // it (or the right edge while it holds); brighter and thicker = more volume.
+      const swingX = (index: number) => xOfCandle(index) + columnWidth / 2;
+      // Holding levels end where their label starts, just right of the latest candle.
+      const swingLabelX = Math.min(plotWidth - 140, xOfCandle(count) + 6);
+      const swingRight = (level: SwingLevel) => (level.sweptAt === null ? Math.max(swingLabelX, swingX(level.index)) : swingX(level.sweptAt));
+      const swings = liquidityView && style === "levels"
+        ? swingList.filter((level) => swingRight(level) >= 0 && swingX(level.index) <= plotWidth)
+        : [];
+      const swingPeak = swings.reduce((peak, level) => Math.max(peak, level.volume * level.price), 0);
+      const swingShare = (level: SwingLevel) => (swingPeak > 0 ? (level.volume * level.price) / swingPeak : 1);
+      for (const level of [...swings].sort((left, right) => left.volume - right.volume)) {
+        const y = Math.round(yOfPrice(level.price)) + 0.5;
+        if (y < 0 || y > plotHeight) continue;
+        const share = swingShare(level);
+        const rgb = LEVEL_RGB[level.side === "high" ? "ask" : "bid"];
+        // Swept levels stay as context, quieter than the ones still holding.
+        const holding = level.sweptAt === null;
+        context.strokeStyle = rgba(rgb, holding ? 0.6 + 0.4 * share : 0.38 + 0.3 * share);
+        context.lineWidth = holding ? 1.25 + 1.5 * share : 1;
+        context.beginPath();
+        context.moveTo(swingX(level.index), y);
+        context.lineTo(swingRight(level), y);
+        context.stroke();
+      }
+      context.lineWidth = 1;
+
       for (let candleIndex = firstCandle; candleIndex < lastCandle; candleIndex += 1) {
         const candle = candles[candleIndex];
         const x = xOfCandle(candleIndex);
+        // The liquidity map shows the price path above instead of cells and candles; it falls
+        // back to the candles only when no price path was returned.
+        if (liquidityView && liquidity?.prices.length && !lineStyle) continue;
         const cellsX = x + CANDLE_STRIP_WIDTH + 2;
         const cellsWidth = Math.max(4, columnWidth - CANDLE_STRIP_WIDTH - 5);
         const half = cellsWidth / 2;
 
-        if (mode === "hybrid" && candle.vahIndex !== null && candle.valIndex !== null) {
+        if (!liquidityView && mode === "hybrid" && candle.vahIndex !== null && candle.valIndex !== null) {
           const top = rowTop(candle.vahIndex);
           const bottom = rowTop(candle.valIndex) + rowHeight;
           context.fillStyle = COLORS.valueArea;
           context.fillRect(cellsX, top, cellsWidth, bottom - top);
         }
 
-        for (let index = bottomIndex; index <= topIndex; index += 1) {
+        for (let index = bottomIndex; index <= topIndex && !liquidityView; index += 1) {
           const row = candle.rows.get(index);
           if (!row) continue;
           const y = rowTop(index);
@@ -417,34 +808,27 @@ export function FootprintCanvas({
           if (mode === "cluster") {
             const bidShare = candle.maxSide ? row.bid / candle.maxSide : 0;
             const askShare = candle.maxSide ? row.ask / candle.maxSide : 0;
-            // In heatmap mode the cells are not shaded, so resting liquidity is the background;
-            // traded size is still readable from the numbers.
-            if (!liquidity) {
-              context.fillStyle = rgba(COLORS.bid, 0.06 + bidShare * 0.62);
-              context.fillRect(cellsX, y + 0.5, half - 0.5, cellHeight);
-              context.fillStyle = rgba(COLORS.ask, 0.06 + askShare * 0.62);
-              context.fillRect(cellsX + half + 0.5, y + 0.5, half - 0.5, cellHeight);
-            }
+            context.fillStyle = rgba(COLORS.bid, 0.06 + bidShare * 0.62);
+            context.fillRect(cellsX, y + 0.5, half - 0.5, cellHeight);
+            context.fillStyle = rgba(COLORS.ask, 0.06 + askShare * 0.62);
+            context.fillRect(cellsX + half + 0.5, y + 0.5, half - 0.5, cellHeight);
             if (showNumbers && half >= 20) {
               const textY = y + rowHeight / 2;
               context.textBaseline = "middle";
               context.font = `${flags.sell_imbalance ? 700 : 500} ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
               context.textAlign = "right";
               context.fillStyle = flags.sell_imbalance ? COLORS.bidStrong : row.bid === 0 ? COLORS.dimText : COLORS.text;
-              if (liquidity) outline(formatQuantity(row.bid), cellsX + half - 4, textY, half - 6);
               context.fillText(formatQuantity(row.bid), cellsX + half - 4, textY, half - 6);
               context.font = `${flags.buy_imbalance ? 700 : 500} ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
               context.textAlign = "left";
               context.fillStyle = flags.buy_imbalance ? COLORS.askStrong : row.ask === 0 ? COLORS.dimText : COLORS.text;
-              if (liquidity) outline(formatQuantity(row.ask), cellsX + half + 4, textY, half - 6);
               context.fillText(formatQuantity(row.ask), cellsX + half + 4, textY, half - 6);
             }
           } else {
             const share = candle.maxVolume ? row.volume / candle.maxVolume : 0;
             const barWidth = cellsWidth * share;
             const bidWidth = row.volume ? barWidth * (row.bid / row.volume) : 0;
-            // Over the heatmap the bars are thinner so the liquidity behind them stays visible.
-            const inset = Math.max(1, rowHeight * (liquidity ? 0.3 : 0.12));
+            const inset = Math.max(1, rowHeight * 0.12);
             const barY = y + inset;
             const barHeight = Math.max(1, rowHeight - 1 - inset * 2);
             context.fillStyle = rgba(COLORS.bid, 0.78);
@@ -456,7 +840,6 @@ export function FootprintCanvas({
               context.font = `500 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
               context.textAlign = "right";
               context.fillStyle = row.delta > 0 ? COLORS.askStrong : row.delta < 0 ? COLORS.bidStrong : COLORS.axisText;
-              if (liquidity) outline(formatSigned(row.delta), cellsX + cellsWidth - 3, y + rowHeight / 2, cellsWidth * 0.55);
               context.fillText(formatSigned(row.delta), cellsX + cellsWidth - 3, y + rowHeight / 2, cellsWidth * 0.55);
             }
             if (flags.buy_imbalance || flags.sell_imbalance) {
@@ -481,7 +864,9 @@ export function FootprintCanvas({
         // Candle body and wick from exact raw OHLC prices.
         if (candle.open !== null && candle.close !== null && candle.high !== null && candle.low !== null) {
           const up = candle.close >= candle.open;
-          const centerX = x + 2 + CANDLE_STRIP_WIDTH / 2;
+          // The liquidity map has no cells, so its candles fill the column.
+          const bodyWidth = liquidityView ? clamp(Math.round(columnWidth * 0.6), 3, 24) : CANDLE_STRIP_WIDTH - 2;
+          const centerX = liquidityView ? x + columnWidth / 2 : x + 2 + CANDLE_STRIP_WIDTH / 2;
           context.strokeStyle = up ? rgba(COLORS.ask, 0.9) : rgba(COLORS.bid, 0.9);
           context.lineWidth = 1;
           context.beginPath();
@@ -491,15 +876,125 @@ export function FootprintCanvas({
           const bodyTop = yOfPrice(Math.max(candle.open, candle.close));
           const bodyBottom = yOfPrice(Math.min(candle.open, candle.close));
           context.fillStyle = up ? rgba(COLORS.ask, 0.9) : rgba(COLORS.bid, 0.9);
-          context.fillRect(x + 3, bodyTop, CANDLE_STRIP_WIDTH - 2, Math.max(1.5, bodyBottom - bodyTop));
+          context.fillRect(Math.round(centerX) + 0.5 - bodyWidth / 2, bodyTop, bodyWidth, Math.max(1.5, bodyBottom - bodyTop));
         }
 
+        if (liquidityView) continue;
         context.strokeStyle = COLORS.separator;
         context.lineWidth = 1;
         context.beginPath();
         context.moveTo(Math.round(x + columnWidth) - 0.5, 0);
         context.lineTo(Math.round(x + columnWidth) - 0.5, plotHeight);
         context.stroke();
+      }
+
+      if (levels.length) {
+        // Standing levels: boxed label at the right edge (latest size, BTC and USD), nudged
+        // apart when they would overlap. Ended levels: their peak size and outcome beside the
+        // end marker, largest first, skipped where they would overlap.
+        const placed: { top: number; bottom: number; left: number; right: number }[] = [];
+        const overlaps = (box: (typeof placed)[number]) => placed.some((other) => box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top);
+        context.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        context.textBaseline = "middle";
+        const standing = levels.filter((level) => level.active).sort((left, right) => levelY(left) - levelY(right));
+        for (const level of standing) {
+          const text = `${formatQuantity(level.latest)} BTC · ${formatUsd(level.latest * (level.row + 0.5) * priceStep)}`;
+          const width = context.measureText(text).width + 10;
+          const box = { left: plotWidth - width - 4, right: plotWidth - 4, top: levelY(level) - 8, bottom: levelY(level) + 8 };
+          const previous = placed[placed.length - 1];
+          if (previous && box.top < previous.bottom + 1) {
+            const shift = previous.bottom + 1 - box.top;
+            if (shift > 12) continue;
+            box.top += shift;
+            box.bottom += shift;
+          }
+          if (box.top < 0 || box.bottom > plotHeight) continue;
+          placed.push(box);
+          context.fillStyle = rgba(LEVEL_RGB[level.side], 0.92);
+          context.beginPath();
+          context.roundRect(box.left, box.top, width, 16, 3);
+          context.fill();
+          context.fillStyle = "#0a0e14";
+          context.textAlign = "left";
+          context.fillText(text, box.left + 5, box.top + 8.5);
+        }
+        context.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+        // The marker shows the outcome; the ten largest ended levels also get their peak size.
+        for (const level of levels.filter((item) => !item.active && item.outcome).slice(0, 10)) {
+          const text = formatQuantity(level.max);
+          const width = context.measureText(text).width + 6;
+          const x = levelEnd(level) + 6;
+          const box = { left: x, right: x + width, top: levelY(level) - 6, bottom: levelY(level) + 6 };
+          if (box.right > plotWidth || box.left < 0 || box.top < 0 || box.bottom > plotHeight || overlaps(box)) continue;
+          placed.push(box);
+          context.fillStyle = "rgba(5, 8, 12, 0.8)";
+          context.fillRect(box.left, box.top, width, 12);
+          context.fillStyle = rgba(LEVEL_RGB[level.side], 1);
+          context.textAlign = "left";
+          context.fillText(text, box.left + 3, levelY(level) + 0.5);
+        }
+      }
+
+      if (swings.length) {
+        // Levels still holding: boxed label right of the latest candle (USD and BTC volume of the
+        // swing candle), nudged apart when they would overlap, skipped when they cannot fit.
+        const placed: { top: number; bottom: number }[] = [];
+        context.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        context.textBaseline = "middle";
+        context.textAlign = "left";
+        const holding = swings.filter((level) => level.sweptAt === null).sort((left, right) => yOfPrice(left.price) - yOfPrice(right.price));
+        for (const level of holding) {
+          const y = yOfPrice(level.price);
+          const text = `${formatUsd(level.volume * level.price)} · ${formatQuantity(level.volume)} BTC`;
+          const width = context.measureText(text).width + 10;
+          const box = { top: y - 8, bottom: y + 8 };
+          const previous = placed[placed.length - 1];
+          if (previous && box.top < previous.bottom + 1) {
+            const shift = previous.bottom + 1 - box.top;
+            if (shift > 12) continue;
+            box.top += shift;
+            box.bottom += shift;
+          }
+          if (box.top < 0 || box.bottom > plotHeight) continue;
+          placed.push(box);
+          const left = Math.min(swingLabelX, plotWidth - width - 4);
+          context.fillStyle = rgba(LEVEL_RGB[level.side === "high" ? "ask" : "bid"], 0.92);
+          context.beginPath();
+          context.roundRect(left, box.top, width, 16, 3);
+          context.fill();
+          context.fillStyle = "#0a0e14";
+          context.fillText(text, left + 5, box.top + 8.5);
+        }
+      }
+
+      // Footprint big trades: an outline inside the cell in the aggressor's colour (the larger
+      // side when both traded there) with a corner tab; heavier outline = more size. It sits
+      // inside the cell edge, so a POC or imbalance outline on the same cell stays visible.
+      if (cellOrders.size) {
+        const largest = Math.max(...[...cellOrders.values()].map((cell) => cell.buy + cell.sell));
+        for (const cell of cellOrders.values()) {
+          if (cell.candle < firstCandle || cell.candle >= lastCandle || cell.row < bottomIndex || cell.row > topIndex) continue;
+          const cellsX = xOfCandle(cell.candle) + CANDLE_STRIP_WIDTH + 2;
+          const cellsWidth = Math.max(4, columnWidth - CANDLE_STRIP_WIDTH - 5);
+          const top = rowTop(cell.row);
+          const color = cell.buy >= cell.sell ? COLORS.askStrong : COLORS.bidStrong;
+          const weight = largest > 0 ? (cell.buy + cell.sell) / largest : 1;
+          context.strokeStyle = color;
+          context.lineWidth = 1.25 + 1.25 * weight;
+          const edge = rowHeight >= 10 ? 2.5 : 0;
+          const inset = edge + context.lineWidth / 2;
+          context.strokeRect(cellsX + inset, top + inset, cellsWidth - inset * 2, Math.max(1, rowHeight - inset * 2));
+          const tab = clamp(rowHeight * 0.5, 4, 8);
+          const right = cellsX + cellsWidth - edge;
+          context.fillStyle = color;
+          context.beginPath();
+          context.moveTo(right - tab, top + edge);
+          context.lineTo(right, top + edge);
+          context.lineTo(right, top + edge + tab);
+          context.closePath();
+          context.fill();
+        }
+        context.lineWidth = 1;
       }
 
       // Large aggressive orders: bubble at the order's VWAP, area proportional to size.
@@ -513,12 +1008,12 @@ export function FootprintCanvas({
         const buy = order.aggressor_side === "BUY";
         context.beginPath();
         context.arc(x, y, radius, 0, Math.PI * 2);
-        context.fillStyle = buy ? "rgba(22, 199, 132, 0.42)" : "rgba(239, 68, 88, 0.42)";
+        context.fillStyle = buy ? "rgba(22, 199, 132, 0.35)" : "rgba(239, 68, 88, 0.35)";
         context.fill();
         context.lineWidth = 1.5;
         context.strokeStyle = buy ? COLORS.askStrong : COLORS.bidStrong;
         context.stroke();
-        if (radius >= 10) {
+        if (radius >= 13) {
           context.fillStyle = "#ffffff";
           context.font = "700 9px ui-monospace, SFMono-Regular, Menlo, monospace";
           context.textAlign = "center";
@@ -590,6 +1085,14 @@ export function FootprintCanvas({
       const levelSignals = marks.filter((signal) => LEVEL_KINDS.includes(signal.kind)).slice(0, MAX_LEVEL_LINES);
       const boxes: typeof markerBoxesRef.current = [];
       const emphasis = (signal: OrderFlowSignal) => (!selected ? 1 : signalKey(signal) === selected ? 1 : 0.3);
+      // Absorption rings: area proportional to the absorbed aggressive volume, relative to the
+      // largest absorption loaded, so the biggest one is the biggest ring.
+      const absorbed = (signal: OrderFlowSignal) => (signal.kind === "absorption" ? Number(signal.evidence.row_aggressive_volume) || 0 : 0);
+      const maxAbsorbed = marks.reduce((largest, signal) => Math.max(largest, absorbed(signal)), 0);
+      const ringLimit = clamp(columnWidth * 0.5, 10, 38);
+      const ringRadius = (quantity: number) => (maxAbsorbed > 0 ? clamp(Math.sqrt(quantity / maxAbsorbed) * ringLimit, 6, ringLimit) : 0);
+      // Signal prices are row starts at the display row size; a row spans [price, price + step).
+      const rowCenter = (price: number) => yOfPrice(price + priceStep / 2);
 
       for (const signal of levelSignals) {
         const index = candleOf(signal);
@@ -606,7 +1109,7 @@ export function FootprintCanvas({
         const fromX = xOfCandle(index) + columnWidth;
         const toX = endIndex === count ? plotWidth : xOfCandle(endIndex) + columnWidth / 2;
         if (toX < 0 || fromX > plotWidth) continue;
-        const y = Math.round(yOfPrice(level)) + 0.5;
+        const y = Math.round(rowCenter(level)) + 0.5;
         context.globalAlpha = 0.85 * emphasis(signal);
         context.strokeStyle = SIGNAL_COLORS[signal.direction];
         context.lineWidth = signalKey(signal) === selected ? 2 : 1.25;
@@ -646,22 +1149,36 @@ export function FootprintCanvas({
         const alpha = emphasis(signal) * (signal.provisional ? 0.7 : 1);
         const isSelected = signalKey(signal) === selected;
 
-        // Where in the candle: outline the level row or the zone.
+        // Where in the candle: outline the level row or the zone's rows.
         const low = Number(signal.zone_low ?? signal.price);
         const high = Number(signal.zone_high ?? signal.price);
-        const zoneTop = yOfPrice(Math.max(low, high)) - rowHeight / 2;
-        const zoneBottom = yOfPrice(Math.min(low, high)) + rowHeight / 2;
+        const zoneTop = rowTop(Math.floor(Math.max(low, high) / priceStep + 1e-9));
+        const zoneBottom = rowTop(Math.floor(Math.min(low, high) / priceStep + 1e-9)) + rowHeight;
         context.globalAlpha = alpha;
         context.strokeStyle = SIGNAL_COLORS[signal.direction];
         context.lineWidth = isSelected ? 2.5 : 1.75;
         context.strokeRect(cellsX - 1, zoneTop, cellsWidth + 2, Math.max(rowHeight, zoneBottom - zoneTop));
+        const quantity = absorbed(signal);
+        if (quantity > 0) {
+          // A ring (faint fill) keeps the numbers under it readable.
+          const radius = ringRadius(quantity);
+          const ringY = rowCenter(Number(signal.price));
+          const ringX = liquidityView ? centerX : cellsX + cellsWidth / 2;
+          context.beginPath();
+          context.arc(ringX, ringY, radius, 0, Math.PI * 2);
+          context.fillStyle = signal.direction === "bullish" ? "rgba(20, 168, 110, 0.12)" : "rgba(224, 67, 90, 0.12)";
+          context.fill();
+          context.lineWidth = isSelected ? 2.5 : 2;
+          context.stroke();
+        }
 
         // Marker: arrow-shaped pill outside the candle, stacked when several share a side.
         const stackKey = `${index}|${signal.direction}`;
         const depth = stacks.get(stackKey) ?? 0;
         stacks.set(stackKey, depth + 1);
         const name = SIGNAL_LABELS[signal.kind];
-        const text = `${bullish ? "▲" : "▼"} ${columnWidth >= 92 ? name.name : name.letter}`;
+        const size = quantity > 0 ? ` ${formatQuantity(quantity)}` : "";
+        const text = `${bullish ? "▲" : "▼"} ${columnWidth >= 92 ? name.name : name.letter}${columnWidth >= 44 ? size : ""}`;
         context.font = "700 10px Inter, system-ui, sans-serif";
         const pillWidth = Math.min(Math.max(26, context.measureText(text).width + 12), Math.max(26, columnWidth - 4));
         const pillHeight = 18;
@@ -908,6 +1425,20 @@ export function FootprintCanvas({
 
       // ---- Price axis ---------------------------------------------------------
       const axisX = plotWidth + bookWidth + profileWidth;
+      // The last-price line continues through the live book and session profile to its axis label.
+      if (last !== null && axisX > plotWidth) {
+        const y = Math.round(yOfPrice(last)) + 0.5;
+        if (y >= 0 && y <= plotHeight) {
+          context.setLineDash([4, 4]);
+          context.strokeStyle = "rgba(226, 232, 240, 0.45)";
+          context.lineWidth = 1;
+          context.beginPath();
+          context.moveTo(plotWidth, y);
+          context.lineTo(axisX + 2, y);
+          context.stroke();
+          context.setLineDash([]);
+        }
+      }
       const decimals = priceStep < 1 ? 2 : 0;
       const priceFormat = new Intl.NumberFormat("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
       const labelEvery = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500].find((value) => value * rowHeight >= 15) ?? 1000;
@@ -927,7 +1458,8 @@ export function FootprintCanvas({
         context.fillRect(axisX + 2, y - 8, PRICE_AXIS_WIDTH - 4, 16);
         context.fillStyle = "#ffffff";
         context.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
-        context.fillText(new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(last), width - 6, y);
+        // Always one decimal at least, so the label does not change width as the price ticks.
+        context.fillText(new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 2 }).format(last), width - 6, y);
       }
       const latestVwap = vwapOn ? [...candles].reverse().find((candle) => candle.bar.vwap)?.bar.vwap : null;
       if (latestVwap) {
@@ -1003,6 +1535,66 @@ export function FootprintCanvas({
       const signedColor = (value: number) => (value > 0 ? COLORS.askStrong : value < 0 ? COLORS.bidStrong : COLORS.axisText);
 
       // ---- Indicator panes ------------------------------------------------------
+      // Book depth: resting bids (up, blue) and asks (down, orange) within DEPTH_BAND of the
+      // traded price, per heatmap slice; the slice under the pointer (else the latest) is read out.
+      const drawDepthPane = (top: number) => {
+        const zero = top + PANE_HEIGHT / 2;
+        const from = firstTime + firstCandle * barSeconds * 1000;
+        const to = firstTime + lastCandle * barSeconds * 1000;
+        const visible = depth.filter((point) => point.time >= from && point.time < to);
+        const sliceWidth = heatmapData ? columnWidth / heatmapData.slicesPerCandle : columnWidth;
+        const limit = visible.reduce((largest, point) => Math.max(largest, point.bid, point.ask), 0) || 1;
+        const scale = (PANE_HEIGHT / 2 - 5) / limit;
+        context.save();
+        context.beginPath();
+        context.rect(0, top + 1, plotWidth, PANE_HEIGHT - 1);
+        context.clip();
+        context.strokeStyle = "rgba(148, 163, 184, 0.22)";
+        context.beginPath();
+        context.moveTo(0, Math.round(zero) + 0.5);
+        context.lineTo(plotWidth, Math.round(zero) + 0.5);
+        context.stroke();
+        const barWidth = Math.max(1, sliceWidth - (sliceWidth > 4 ? 1 : 0));
+        for (const point of visible) {
+          const x = xOfTime(point.time);
+          context.fillStyle = "rgba(56, 132, 255, 0.8)";
+          context.fillRect(x, zero - point.bid * scale, barWidth, point.bid * scale);
+          context.fillStyle = "rgba(255, 150, 60, 0.8)";
+          context.fillRect(x, zero, barWidth, point.ask * scale);
+        }
+        if (!visible.length) {
+          context.font = "10px Inter, system-ui, sans-serif";
+          context.fillStyle = COLORS.axisText;
+          context.textAlign = "left";
+          context.textBaseline = "middle";
+          context.fillText(heatmapData ? "No full-depth order book recorded for the candles in view" : "Loading order book…", 12, zero);
+        }
+        context.restore();
+        const pointerTime = pointerNow && pointerNow.x < plotWidth ? firstTime + ((pointerNow.x - xOfCandle(0)) / columnWidth) * barSeconds * 1000 : Infinity;
+        let focused: (typeof depth)[number] | undefined;
+        for (const point of depth) {
+          if (point.time > pointerTime) break;
+          focused = point;
+        }
+        context.font = "9px Inter, system-ui, sans-serif";
+        context.textAlign = "left";
+        context.textBaseline = "top";
+        context.fillStyle = COLORS.axisText;
+        context.fillText(PANE_LABELS.depth.toUpperCase(), plotWidth + 8, top + 5);
+        if (focused) {
+          const total = focused.bid + focused.ask;
+          const imbalance = total ? ((focused.bid - focused.ask) / total) * 100 : 0;
+          context.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+          context.fillStyle = "#8cc8ff";
+          context.fillText(`Bids ${formatQuantity(focused.bid)}`, plotWidth + 8, top + 18);
+          context.fillStyle = "#ffc58a";
+          context.fillText(`Asks ${formatQuantity(focused.ask)}`, plotWidth + 8, top + 32);
+          context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+          context.fillStyle = signedColor(imbalance);
+          context.fillText(`${imbalance > 0 ? "+" : ""}${imbalance.toFixed(1)}% ${imbalance > 0 ? "bid heavy" : imbalance < 0 ? "ask heavy" : "balanced"}`, plotWidth + 8, top + 46);
+        }
+      };
+
       const drawPane = (kind: PaneKind, top: number) => {
         const bottom = top + PANE_HEIGHT;
         context.strokeStyle = COLORS.separator;
@@ -1010,6 +1602,10 @@ export function FootprintCanvas({
         context.moveTo(0, top + 0.5);
         context.lineTo(width, top + 0.5);
         context.stroke();
+        if (kind === "depth") {
+          drawDepthPane(top);
+          return;
+        }
         const values = candles.map((candle) => (kind === "delta" ? candle.delta : kind === "volume" ? candle.volume : candle.cvd));
         let low = Infinity;
         let high = -Infinity;
@@ -1111,7 +1707,13 @@ export function FootprintCanvas({
       const summaryY = paneTop;
       if (stats) {
         let maxAbsDelta = 0;
-        for (let index = firstCandle; index < lastCandle; index += 1) maxAbsDelta = Math.max(maxAbsDelta, Math.abs(candles[index].delta));
+        let maxVolume = 0;
+        let maxTrades = 0;
+        for (let index = firstCandle; index < lastCandle; index += 1) {
+          maxAbsDelta = Math.max(maxAbsDelta, Math.abs(candles[index].delta));
+          maxVolume = Math.max(maxVolume, candles[index].volume);
+          maxTrades = Math.max(maxTrades, candles[index].bar.trades ?? 0);
+        }
         context.save();
         context.beginPath();
         context.rect(0, summaryY, plotWidth, height - summaryY);
@@ -1121,11 +1723,12 @@ export function FootprintCanvas({
           const x = xOfCandle(candleIndex);
           const centerX = x + columnWidth / 2;
           const share = candle.volume ? (candle.delta / candle.volume) * 100 : 0;
-          const values: [string, string][] = [
-            [formatQuantity(candle.volume), COLORS.text],
-            [formatSigned(candle.delta), signedColor(candle.delta)],
-            [candle.volume ? `${share > 0 ? "+" : ""}${share.toFixed(1)}%` : "—", signedColor(share)],
-            [String(candle.bar.trades ?? 0), COLORS.axisText],
+          // Full text, then a compact form for narrower bars; below that only the shading.
+          const values: [string, string, string][] = [
+            [formatQuantity(candle.volume), compactNumber(candle.volume), COLORS.text],
+            [formatSigned(candle.delta), `${candle.delta > 0 ? "+" : ""}${compactNumber(candle.delta)}`, signedColor(candle.delta)],
+            candle.volume ? [`${share > 0 ? "+" : ""}${share.toFixed(1)}%`, `${share > 0 ? "+" : ""}${Math.round(share)}`, signedColor(share)] : ["—", "—", COLORS.axisText],
+            [String(candle.bar.trades ?? 0), compactNumber(candle.bar.trades ?? 0), COLORS.axisText],
           ];
           const candleSignals = marks.filter((signal) => Math.round((Date.parse(signal.time) - firstTime) / (barSeconds * 1000)) === candleIndex);
           if (candleSignals.length) {
@@ -1150,17 +1753,27 @@ export function FootprintCanvas({
               context.globalAlpha = 1;
             });
           }
-          if (maxAbsDelta > 0 && candle.delta !== 0) {
-            context.fillStyle = rgba(candle.delta > 0 ? COLORS.ask : COLORS.bid, 0.08 + 0.32 * (Math.abs(candle.delta) / maxAbsDelta));
-            context.fillRect(x + 1, summaryY + SUMMARY_ROW_HEIGHT, columnWidth - 2, SUMMARY_ROW_HEIGHT);
-          }
+          // Shading carries the table when bars are too narrow for numbers: volume and trades
+          // scale with the window's maximum, delta and delta % with their size and sign.
+          const shade = (row: number, color: string) => {
+            context.fillStyle = color;
+            context.fillRect(x + 1, summaryY + row * SUMMARY_ROW_HEIGHT + 1, Math.max(1, columnWidth - 2), SUMMARY_ROW_HEIGHT - 2);
+          };
+          if (maxVolume > 0 && candle.volume > 0) shade(0, `rgba(148, 163, 184, ${(0.04 + 0.26 * (candle.volume / maxVolume)).toFixed(3)})`);
+          if (maxAbsDelta > 0 && candle.delta !== 0) shade(1, rgba(candle.delta > 0 ? COLORS.ask : COLORS.bid, 0.08 + 0.32 * (Math.abs(candle.delta) / maxAbsDelta)));
+          if (candle.volume && share !== 0) shade(2, rgba(share > 0 ? COLORS.ask : COLORS.bid, 0.06 + 0.3 * Math.min(1, Math.abs(share) / 50)));
+          if (maxTrades > 0 && (candle.bar.trades ?? 0) > 0) shade(3, `rgba(148, 163, 184, ${(0.04 + 0.22 * ((candle.bar.trades ?? 0) / maxTrades)).toFixed(3)})`);
           context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
           context.textAlign = "center";
           context.textBaseline = "middle";
-          // Narrow candles keep the delta tint but drop text that would overlap.
-          if (columnWidth >= 44) values.forEach(([text, color], row) => {
+          // Below ~30 px a bar cannot hold a readable number: shading only (exact values beside the labels).
+          const room = columnWidth >= 30 ? columnWidth - 4 : 0;
+          values.forEach(([full, compact, color], row) => {
+            const empty = !candle.rows.size && row !== 3;
+            const text = empty ? "—" : context.measureText(full).width <= room ? full : context.measureText(compact).width <= room ? compact : null;
+            if (text === null || room === 0) return;
             context.fillStyle = color;
-            context.fillText(candle.rows.size || row === 3 ? text : "—", centerX, summaryY + row * SUMMARY_ROW_HEIGHT + SUMMARY_ROW_HEIGHT / 2, columnWidth - 6);
+            context.fillText(text, centerX, summaryY + row * SUMMARY_ROW_HEIGHT + SUMMARY_ROW_HEIGHT / 2);
           });
           context.strokeStyle = COLORS.grid;
           context.beginPath();
@@ -1172,9 +1785,31 @@ export function FootprintCanvas({
         context.font = "9px Inter, system-ui, sans-serif";
         context.textAlign = "left";
         context.textBaseline = "middle";
+        // The focused bar's exact values beside the labels, whatever the bar width.
+        const focusedBar = candles[focusIndex];
+        const focusedShare = focusedBar?.volume ? (focusedBar.delta / focusedBar.volume) * 100 : 0;
+        const focusedSignals = focusedBar ? marks.filter((signal) => Math.round((Date.parse(signal.time) - firstTime) / (barSeconds * 1000)) === focusIndex) : [];
+        const exact: [string, string][] = focusedBar
+          ? [
+            [focusedBar.volume.toLocaleString("en-US", { maximumFractionDigits: 3 }), COLORS.text],
+            [formatSigned(focusedBar.delta), signedColor(focusedBar.delta)],
+            [focusedBar.volume ? `${focusedShare > 0 ? "+" : ""}${focusedShare.toFixed(1)}%` : "—", signedColor(focusedShare)],
+            [(focusedBar.bar.trades ?? 0).toLocaleString("en-US"), COLORS.text],
+            [focusedSignals.map((signal) => SIGNAL_LABELS[signal.kind].letter).join(" ") || "—", COLORS.text],
+          ]
+          : [];
         SUMMARY_LABELS.forEach((label, row) => {
+          const rowY = summaryY + row * SUMMARY_ROW_HEIGHT + SUMMARY_ROW_HEIGHT / 2;
+          if (exact[row]) {
+            context.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+            context.textAlign = "right";
+            context.fillStyle = exact[row][1];
+            context.fillText(exact[row][0], width - 8, rowY);
+            context.font = "9px Inter, system-ui, sans-serif";
+            context.textAlign = "left";
+          }
           context.fillStyle = COLORS.axisText;
-          context.fillText(label.toUpperCase(), plotWidth + 8, summaryY + row * SUMMARY_ROW_HEIGHT + SUMMARY_ROW_HEIGHT / 2);
+          context.fillText(label.toUpperCase(), plotWidth + 8, rowY);
           context.strokeStyle = COLORS.grid;
           context.beginPath();
           context.moveTo(0, Math.round(summaryY + row * SUMMARY_ROW_HEIGHT) + 0.5);
@@ -1214,6 +1849,134 @@ export function FootprintCanvas({
           cursor += context.measureText(text).width + gapAfter(index);
         });
       }
+
+      // ---- Liquidity colour scale (BTC per row) ------------------------------------
+      // Bottom-left, above the signal chips: the right edge belongs to the level and wall labels.
+      context.save();
+      context.translate(0, plotHeight - 100);
+      if (liquidityView && style === "cumulative" && bandSizes.length) {
+        // Depth bands: one swatch per band, asks over bids, labelled with the size range.
+        const labels = [`<${formatQuantity(bandSizes[0])}`, ...bandSizes.slice(1).map((size, index) => `${formatQuantity(bandSizes[index])}–${formatQuantity(size)}`), `>${formatQuantity(bandSizes[bandSizes.length - 1])}`];
+        const boxWidth = 196;
+        const boxX = 8;
+        const cellWidth = (boxWidth - 12) / labels.length;
+        context.fillStyle = "rgba(10, 14, 20, 0.88)";
+        context.fillRect(boxX, 6, boxWidth, 48);
+        context.font = "9px Inter, system-ui, sans-serif";
+        context.textAlign = "left";
+        context.textBaseline = "middle";
+        context.fillStyle = COLORS.axisText;
+        context.fillText("BTC TO TRADE THROUGH, FROM PRICE", boxX + 6, 13, boxWidth - 12);
+        labels.forEach((label, band) => {
+          const x = boxX + 6 + band * cellWidth;
+          context.fillStyle = depthBandColor("ask", band);
+          context.fillRect(x, 20, cellWidth - 2, 7);
+          context.fillStyle = depthBandColor("bid", band);
+          context.fillRect(x, 28, cellWidth - 2, 7);
+          context.font = "9px ui-monospace, SFMono-Regular, Menlo, monospace";
+          context.fillStyle = COLORS.text;
+          context.textAlign = "center";
+          context.fillText(label, x + (cellWidth - 2) / 2, 45);
+        });
+      } else if (liquidityView && style === "levels") {
+        const boxWidth = 196;
+        const boxX = 8;
+        const barX = boxX + 30;
+        const barWidth = boxWidth - 38;
+        context.fillStyle = "rgba(10, 14, 20, 0.88)";
+        context.fillRect(boxX, 6, boxWidth, 58);
+        context.font = "9px Inter, system-ui, sans-serif";
+        context.textAlign = "left";
+        context.textBaseline = "middle";
+        context.fillStyle = COLORS.axisText;
+        context.fillText("SWING LEVELS · VOLUME OF SWING CANDLE", boxX + 6, 13, boxWidth - 12);
+        for (const [y, side, label] of [[22, "ask", "Highs"], [31, "bid", "Lows"]] as const) {
+          context.fillStyle = COLORS.axisText;
+          context.fillText(label, boxX + 6, y + 3);
+          for (let offset = 0; offset < barWidth; offset += 2) {
+            context.fillStyle = rgba(LEVEL_RGB[side], 0.55 + 0.45 * (offset / barWidth));
+            context.fillRect(barX + offset, y, 2, 6);
+          }
+        }
+        context.font = "9px ui-monospace, SFMono-Regular, Menlo, monospace";
+        context.fillStyle = COLORS.text;
+        context.fillText("$0", barX, 45);
+        context.textAlign = "right";
+        context.fillText(`${formatUsd(swingPeak)} max`, barX + barWidth, 45);
+        context.textAlign = "left";
+        context.fillStyle = COLORS.axisText;
+        context.fillText("Faint line: already swept by price", boxX + 6, 57, boxWidth - 12);
+      } else if (liquidityView && style === "walllines" && heatScale > 0) {
+        const boxWidth = 196;
+        const boxX = 8;
+        const barX = boxX + 30;
+        const barWidth = boxWidth - 38;
+        context.fillStyle = "rgba(10, 14, 20, 0.88)";
+        context.fillRect(boxX, 6, boxWidth, 58);
+        context.font = "9px Inter, system-ui, sans-serif";
+        context.textAlign = "left";
+        context.textBaseline = "middle";
+        context.fillStyle = COLORS.axisText;
+        const rowLabel = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(priceStep);
+        context.fillText(`LEVELS ≥ ${formatQuantity(heatScale)} BTC PER ${rowLabel} ROW`, boxX + 6, 13, boxWidth - 12);
+        for (const [y, side, label] of [[22, "bid", "Bids"], [31, "ask", "Asks"]] as const) {
+          context.fillStyle = COLORS.axisText;
+          context.fillText(label, boxX + 6, y + 3);
+          for (let offset = 0; offset < barWidth; offset += 2) {
+            context.fillStyle = rgba(LEVEL_RGB[side], 0.45 + 0.55 * (offset / barWidth));
+            context.fillRect(barX + offset, y, 2, 6);
+          }
+        }
+        context.font = "9px ui-monospace, SFMono-Regular, Menlo, monospace";
+        context.fillStyle = COLORS.text;
+        context.fillText(formatQuantity(heatScale), barX, 45);
+        context.textAlign = "right";
+        context.fillText(`${formatQuantity(Math.max(levelPeak, heatScale))} max`, barX + barWidth, 45);
+        context.textAlign = "left";
+        context.fillStyle = COLORS.axisText;
+        context.fillText("●  traded into     ×  pulled first", boxX + 6, 57);
+      } else if (liquidityView && heatScale > 0) {
+        const boxWidth = 180;
+        const boxX = 8;
+        const twoSided = style === "bidask" || style === "walls";
+        const barX = boxX + (twoSided ? 30 : 6);
+        const barWidth = boxX + boxWidth - 8 - barX;
+        // Walls: the last 15% of the bar stands for "at or above full scale".
+        const fullX = barWidth * (style === "walls" ? 0.85 : 1);
+        context.fillStyle = "rgba(10, 14, 20, 0.88)";
+        context.fillRect(boxX, 6, boxWidth, 44);
+        context.font = "9px Inter, system-ui, sans-serif";
+        context.textAlign = "left";
+        context.textBaseline = "middle";
+        context.fillStyle = COLORS.axisText;
+        const rowLabel = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(priceStep);
+        context.fillText(style === "cumulative" ? `BTC BETWEEN PRICE AND ROW (${rowLabel} ROWS)` : `RESTING BTC PER ${rowLabel} ROW (AVG)`, boxX + 6, 13, boxWidth - 12);
+        const bars = twoSided ? ([[22, 6, "bid", "Bids"], [31, 6, "ask", "Asks"]] as const) : ([[22, 15, "bid", ""]] as const);
+        for (const [y, barHeight, side, label] of bars) {
+          if (label) {
+            context.fillStyle = COLORS.axisText;
+            context.fillText(label, boxX + 6, y + 3);
+          }
+          // Linear in BTC; the part under the lower cut-off is not drawn on the map either.
+          for (let offset = 0; offset < barWidth; offset += 2) {
+            const share = offset / fullX;
+            context.fillStyle = share < filter ? COLORS.background : liquidityColor(style, side, share);
+            context.fillRect(barX + offset, y, 2, barHeight);
+          }
+        }
+        if (filter > 0) {
+          context.fillStyle = COLORS.axisText;
+          context.fillRect(barX + filter * fullX, 21, 1, 17);
+        }
+        context.font = "9px ui-monospace, SFMono-Regular, Menlo, monospace";
+        context.fillStyle = COLORS.text;
+        context.fillText(filter > 0 ? `≥${formatQuantity(heatScale * filter)}` : "0", barX, 45);
+        context.textAlign = "center";
+        if (filter < 0.4) context.fillText(formatQuantity(heatScale / 2), barX + fullX / 2, 45);
+        context.textAlign = "right";
+        context.fillText(style === "walls" ? `≥ ${formatQuantity(heatScale)}` : `${formatQuantity(heatScale)}+`, barX + barWidth, 45);
+      }
+      context.restore();
 
       // ---- Crosshair and tooltip ------------------------------------------
       const pointer = pointerRef.current;
@@ -1258,12 +2021,28 @@ export function FootprintCanvas({
         context.textBaseline = "middle";
         context.fillText(priceFormat.format(hoveredIndex * priceStep), width - 6, rowY + rowHeight / 2);
 
-        const restingLine = (candleTime: number, offsetInColumn: number, index: number) => {
+        // Resting size at the hovered row in the hovered slice, and the total resting between
+        // that row and the slice's last traded price (what price must trade through to get there).
+        const restingLines = (candleTime: number, offsetInColumn: number, index: number): string[] => {
           const slices = liquidity?.candles.get(candleTime);
-          if (!liquidity || !slices) return "";
-          const slice = slices[clamp(Math.floor((offsetInColumn / columnWidth) * liquidity.slicesPerCandle), 0, liquidity.slicesPerCandle - 1)];
+          if (!liquidity || !slices) return [];
+          const sliceIndex = clamp(Math.floor((offsetInColumn / columnWidth) * liquidity.slicesPerCandle), 0, liquidity.slicesPerCandle - 1);
+          const slice = slices[sliceIndex];
           const cell = slice?.get(index);
-          return cell ? `Resting avg  bid ${formatQuantity(cell.bid)}  ask ${formatQuantity(cell.ask)}` : "Resting avg  none in book";
+          const lines = [cell ? `Resting (slice avg)  bid ${formatQuantity(cell.bid)}  ask ${formatQuantity(cell.ask)} BTC` : "Resting (slice avg)  none in book"];
+          const sliceTime = candleTime + sliceIndex * liquidity.sliceSeconds * 1000;
+          const traded = liquidity.prices.find((point) => point.time === sliceTime);
+          if (slice && traded) {
+            const priceIndex = Math.floor(traded.close / priceStep);
+            let total = 0;
+            for (const [row, resting] of slice) {
+              if (index < priceIndex && row >= index && row <= priceIndex) total += resting.bid;
+              if (index > priceIndex && row <= index && row >= priceIndex) total += resting.ask;
+            }
+            if (index !== priceIndex) lines.push(`${index < priceIndex ? "Bids from here up to" : "Asks from"} ${priceFormat.format(traded.close)}${index < priceIndex ? "" : " up to here"}  ${formatQuantity(total)} BTC`);
+            if (!liquidity.full.has(sliceTime)) lines.push("Top order book levels only at this time");
+          }
+          return lines;
         };
         const signalLines = () => {
           const hit = [...markerBoxesRef.current].reverse().find((box) => pointer.x >= box.left && pointer.x <= box.right && pointer.y >= box.top && pointer.y <= box.bottom);
@@ -1289,6 +2068,16 @@ export function FootprintCanvas({
           }
           return lines;
         };
+        const cellOrderLines = () => {
+          const cell = cellOrders.get(`${candleIndex}:${hoveredIndex}`);
+          if (!cell) return [];
+          return cell.orders.map((order) => {
+            const time = new Date(order.event_time);
+            // One order often sweeps several rows; it is marked on its average-price row.
+            const swept = order.low !== order.high ? ` (swept ${order.low}–${order.high})` : "";
+            return `Big ${order.aggressor_side.toLowerCase()} ${formatQuantity(Number(order.quantity))} BTC @ ${order.vwap} avg${swept} · ${time.toLocaleTimeString([], { hour12: false })} · ${order.fills} fills`;
+          });
+        };
         const bubbleLines = () => {
           let nearest: LargeOrder | null = null;
           let nearestDistance = Infinity;
@@ -1309,12 +2098,44 @@ export function FootprintCanvas({
         const candle = candles[candleIndex];
         if (candle) {
           const row = candle.rows.get(hoveredIndex);
+          // The liquidity map leads with resting size; the footprint with traded size.
+          const traded = [
+            row ? `Traded  bid ${formatQuantity(row.bid)}  ×  ask ${formatQuantity(row.ask)}` : "No trades at this level",
+            row ? `Δ ${formatSigned(row.delta)}   Vol ${formatQuantity(row.volume)}` : "",
+          ];
+          const resting = restingLines(candle.time.getTime(), pointer.x - xOfCandle(candleIndex), hoveredIndex);
+          const clock = (time: number) => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+          const level = levels.find((item) => item.row === hoveredIndex && pointer.x >= xOfTime(item.start) && pointer.x <= levelEnd(item) + 4);
+          const swing = swings.find((item) => Math.abs(yOfPrice(item.price) - pointer.y) <= 4 && pointer.x >= swingX(item.index) - 4 && pointer.x <= swingRight(item) + 4);
+          const bookRow = swing && liveBook ? bookRows(liveBook, priceStep).get(rowIndexOfRawPrice(swing.price, priceStep)) : undefined;
+          const swingInfo = swing
+            ? [
+              `Swing ${swing.side} ${priceFormat.format(swing.price)} · ${clock(candles[swing.index].time.getTime())} candle`,
+              `Candle volume ${formatQuantity(swing.volume)} BTC (${formatUsd(swing.volume * swing.price)})`,
+              swing.sweptAt === null
+                ? "Not swept yet"
+                : `Swept by the ${clock(candles[swing.sweptAt].time.getTime())} candle (${swing.sweptAt - swing.index} bars later)`,
+              ...(bookRow ? [`Book now at this row: bid ${formatQuantity(bookRow.bid)}  ask ${formatQuantity(bookRow.ask)} BTC`] : []),
+            ]
+            : [];
+          const levelInfo = level
+            ? [
+              `${level.side === "bid" ? "Bid" : "Ask"} level since ${clock(level.start)} · peak ${formatQuantity(level.max)} BTC (${formatUsd(level.max * (level.row + 0.5) * priceStep)})`,
+              level.active
+                ? `Still standing, latest slice ${formatQuantity(level.latest)} BTC`
+                : level.outcome === "traded"
+                  ? `Ended ${clock(level.last)}: price traded into it`
+                  : level.outcome === "pulled"
+                    ? `Ended ${clock(level.last)}: pulled before price reached it`
+                    : `Ended ${clock(level.last)}`,
+            ]
+            : [];
           const lines = [
             `Row ${priceFormat.format(hoveredIndex * priceStep)} – ${priceFormat.format((hoveredIndex + 1) * priceStep)}`,
-            row ? `Bid ${formatQuantity(row.bid)}  ×  Ask ${formatQuantity(row.ask)}` : "No trades at this level",
-            row ? `Δ ${formatSigned(row.delta)}   Vol ${formatQuantity(row.volume)}` : "",
-            restingLine(candle.time.getTime(), pointer.x - xOfCandle(candleIndex), hoveredIndex),
+            // Levels is about price and traded volume; the resting-book lines would only distract.
+            ...(liquidityView ? [...swingInfo, ...levelInfo, ...(style === "levels" ? [] : resting), ...traded] : traded),
             ...bubbleLines(),
+            ...cellOrderLines(),
           ].filter(Boolean);
           const signalInfo = signalLines();
           if (signalInfo.length) lines.splice(0, lines.length, ...signalInfo);
@@ -1451,6 +2272,35 @@ export function FootprintCanvas({
       canvas.style.cursor = drag.zone === "price-axis" ? "ns-resize" : drag.zone === "time-axis" ? "ew-resize" : "grabbing";
       canvas.focus({ preventScroll: true });
     };
+    // Tooltips for the regions around the price plot (the plot has its own crosshair tooltip).
+    const regionHelp = (x: number, y: number): Help | null => {
+      const { plotWidth, plotHeight, width, bookWidth } = layout();
+      const { panes: paneKinds, statsTable: stats, showProfile: profileOn } = dataRef.current;
+      if (y < plotHeight) {
+        if (x < plotWidth) return null;
+        if (x >= width - PRICE_AXIS_WIDTH) return HELP.priceAxis;
+        if (x < plotWidth + bookWidth) return HELP.liveBook;
+        return profileOn ? HELP.sessionProfile : null;
+      }
+      if (y < plotHeight + TIME_AXIS_HEIGHT) return x < plotWidth ? HELP.timeAxis : null;
+      // Panes and the stats table: on their labels only, so reading the bars is not covered.
+      if (x < plotWidth) return null;
+      const paneIndex = Math.floor((y - plotHeight - TIME_AXIS_HEIGHT) / PANE_HEIGHT);
+      if (paneIndex < paneKinds.length) return HELP[paneKinds[paneIndex]];
+      if (!stats) return null;
+      const row = Math.floor((y - plotHeight - TIME_AXIS_HEIGHT - paneKinds.length * PANE_HEIGHT) / SUMMARY_ROW_HEIGHT);
+      return [HELP.statVolume, HELP.statDelta, HELP.statDeltaPct, HELP.statTrades, HELP.statSignals][row] ?? null;
+    };
+    const setRegionTip = (help: Help | null) => {
+      if (help) {
+        canvas.dataset.tipTitle = help[0];
+        canvas.dataset.tip = help[1];
+      } else {
+        delete canvas.dataset.tipTitle;
+        delete canvas.dataset.tip;
+      }
+    };
+
     const onPointerMove = (event: PointerEvent) => {
       const rect = canvas.getBoundingClientRect();
       pointerRef.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
@@ -1467,6 +2317,7 @@ export function FootprintCanvas({
         const zone = zoneAt(x, y);
         const over = [...markerBoxesRef.current, ...edgeChipsRef.current].some((box) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
         canvas.style.cursor = over ? "pointer" : zone === "price-axis" ? "ns-resize" : zone === "time-axis" ? "ew-resize" : zone === "side" ? "default" : "crosshair";
+        setRegionTip(regionHelp(x, y));
         schedule();
       }
     };
@@ -1501,6 +2352,7 @@ export function FootprintCanvas({
     };
     const onPointerLeave = () => {
       pointerRef.current = null;
+      setRegionTip(null);
       schedule();
     };
     const onContextMenu = (event: MouseEvent) => {
@@ -1590,9 +2442,9 @@ export function FootprintCanvas({
 
   return (
     <div className="chart-wrap">
-      <canvas ref={canvasRef} className="chart" tabIndex={0} aria-label={`${view} footprint chart`} />
+      <canvas ref={canvasRef} className="chart" tabIndex={0} aria-label={chartView === "liquidity" ? "Liquidity map chart" : `${view} footprint chart`} data-tip-follow="" />
       {!following && (
-        <button type="button" className="chart-live" onClick={() => controlsRef.current?.follow()} title="Back to the latest candle and default zoom (double-click or Esc)">
+        <button type="button" className="chart-live" onClick={() => controlsRef.current?.follow()} data-tip-title="Back to latest" data-tip="Return to the latest bar at the default zoom (double-click the chart or press Esc).">
           ⤓ Latest
         </button>
       )}
