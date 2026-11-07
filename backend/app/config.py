@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     research_prewarm: str = "5m:1"
     research_prewarm_days: int = 30
     max_alert_rules_per_user: int = 100
+    # Order book history retention in days (0 = keep everything). Trades are always kept;
+    # they can also be re-imported from Binance's archives.
+    orderbook_retention_days: int = 0
 
     @property
     def production(self) -> bool:

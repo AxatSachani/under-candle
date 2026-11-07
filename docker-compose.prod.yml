@@ -1,0 +1,35 @@
+# Production overrides. Use with the base file:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.production up -d --build
+# See deploy/README.md. Only the gateway is reachable from outside (80/443, HTTPS by Caddy).
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "20m", max-file: "5"}
+
+services:
+  gateway:
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS to your domain, e.g. app.example.com}
+    ports: !override ["80:80", "443:443", "443:443/udp"]
+    logging: *logging
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    logging: *logging
+  redis:
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "1gb", "--maxmemory-policy", "volatile-lru"]
+    logging: *logging
+  clickhouse:
+    environment:
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
+    ports: !reset []
+    logging: *logging
+  backend:
+    env_file: !reset [.env.production]
+    environment:
+      ENVIRONMENT: production
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
+    ports: !reset []
+    logging: *logging
+  frontend:
+    logging: *logging

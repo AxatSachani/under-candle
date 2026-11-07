@@ -7,30 +7,21 @@ The authoritative scope, architecture, roadmap, current implementation status, a
 ## Quick start
 
 ```bash
-cp .env.example .env
-docker compose up --build
+cp .env.example .env        # then set GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET
+docker compose -p order-flow-intelligence1 up -d --build
 ```
 
-Frontend: http://localhost:3000 · API docs: http://localhost:8000/docs
+Open http://localhost:3000 and sign in with Google. Register
+`http://localhost:3000/api/v1/auth/google/callback` as an authorized redirect URI of the OAuth
+web client in Google Cloud console. Without Google keys, a developer can sign in locally with
+a one-time link: `docker compose -p order-flow-intelligence1 exec backend python -m app.devtools login-link --email you@example.com`
+(disabled in production). API docs (development only): http://localhost:8000/docs.
 
-### Without Docker
+The gateway (Caddy) serves the app and `/api` on one origin, so no API URL or CORS setting is
+needed. Production deployment, backups and scaling: [deploy/README.md](deploy/README.md).
 
-Needs Redis (`brew install redis`) and ClickHouse on `localhost:8123` (`brew install --cask clickhouse`, then load `backend/sql/001_market_data.sql`).
-
-```bash
-# Backend (Python 3.12)
-cd backend
-python3.12 -m venv .venv312 && .venv312/bin/pip install -r requirements-dev.txt
-REDIS_URL=redis://localhost:6379/0 CLICKHOUSE_HOST=localhost \
-  .venv312/bin/uvicorn app.main:app --port 8000
-
-# Frontend
-cd frontend
-npm ci
-NEXT_PUBLIC_API_URL=http://localhost:8000 npm run dev
-```
-
-Run only one ingesting backend per ClickHouse database; two would store every trade twice. A second, read-only backend can run with `INGEST_ENABLED=false`. `CORS_ORIGINS` (comma-separated) sets the browser origins allowed to call the API; the default is `http://localhost:3000`.
+Run only one ingesting backend per ClickHouse database; two would store every trade twice.
+Extra API processes run with `INGEST_ENABLED=false`.
 
 ### Tests
 
@@ -39,19 +30,28 @@ cd backend && .venv312/bin/python -m pytest -q
 cd frontend && npm test && npm run typecheck && npm run build
 ```
 
+## Platform (accounts, security, data)
+
+- **Accounts:** sign in with Google (OAuth code flow with PKCE; ID token verified against Google's keys). Sessions are HttpOnly cookies; only token hashes are stored. Optional allowlist (`AUTH_ALLOWED_EMAILS`) for a private beta.
+- **Per-user data (Postgres):** terminal settings (synced across devices), alert rules and fired alerts (delivered only to their owner's live connection), saved backtests. Migrations in `backend/pg`.
+- **Protection:** every data route and the WebSocket require a session; writes must come from the app's own origin; per-user research rate limit; security headers from the gateway; production refuses unsafe settings.
+- **Market data (ClickHouse):** raw trades (with `agg_trade_id`), per-minute rollups (`footprint_1m`, `bars_1m`) kept current by materialized views, the exact top-20 book every 500 ms and the full-depth book (local book from snapshot + diff stream) in $1 rows every 2 s, each with 10 s heatmap rollups. `ORDERBOOK_RETENTION_DAYS` limits book history (default: keep everything).
+- **Research performance:** whole minutes come from rollups and closed days of built bars from a signed Redis cache (validated by each day's trade count and volume, warmed hourly); backtest prices stream in chunks. A month of 5m bars backtests in ~20–30 s.
+
 ## Footprint terminal
 
 - **Cluster**: bid × ask quantity at each price row, coloured by size relative to the candle. Diagonal imbalances (≥ 3:1) are bold; stacked imbalances (3+ levels) get an edge marker; the candle POC is boxed.
 - **Hybrid**: per-level volume bars split into sell/buy, with the level delta printed; the candle's 70% value area is shaded.
-- **Row sizes**: $0.10 (exact tick), $0.20, $0.50, $1, $2, $5, $10 and $25, with $1 as the default. Only whole multiples of the market's tick (`BINANCE_PRICE_TICK`, verified at startup) are allowed, so every row spans the same number of ticks; the API rejects other values with 422, and the UI loads the list from `/api/v1/market/status`.
+- **Row sizes**: $0.10 (exact tick), $0.20, $0.50, $1, $2, $5, $10 and $25, with $10 as the default. Only whole multiples of the market's tick (`BINANCE_PRICE_TICK`, verified at startup) are allowed, so every row spans the same number of ticks; the API rejects other values with 422, and the UI loads the list from `/api/v1/market/status`.
 - **Both**: a continuous price ladder at the selected row size; an OHLC candle strip for each column; a session volume profile covering the whole UTC session (from 00:00 UTC to the range end), with POC/VAH/VAL; last-price marker; per-candle Volume / Delta / CVD / Trades; a crosshair tooltip.
-- **Navigation**: drag to pan, wheel for price, Shift+wheel for time, ⌘/Ctrl+wheel for row zoom, Alt+wheel for candle width, double-click to follow the latest price.
+- **Navigation**: drag to pan; wheel zooms time around the cursor; ⌘/Ctrl+wheel or a trackpad pinch zooms price; horizontal scroll pans; drag the price or time axis to scale it; double-click resets (an axis double-click resets that axis); arrow and +/− keys work when the chart has focus.
+- **Layout**: the chart, its time axis and the indicator panes (bar delta with delta % of volume, volume, session CVD) fit on one screen; an OHLC legend shows O/H/L/C, change in points and %, volume, delta and trades for the bar under the cursor (else the latest). **Layers** (heatmap, signals, big trades, session VWAP ±1σ/±2σ, naked POCs, book strip, session profile) and **Panes** are chosen from the toolbar and saved to the account.
 - **History**: use **Replay** (below) to view any past moment from stored trades; **Back to live** returns to the live view.
 - **Data loading**: the full history (50/100/200 bars) loads on change and reloads every 15 s. The newest two candles are fetched every 2 s and merged in. API responses are gzip-compressed.
 
 ## Order flow terminal (Phase 3)
 
-- **Depth ladder**: resting bid/ask quantity from the latest order book snapshot at each row, next to the volume sold/bought there in the current UTC session.
+- **Depth ladder**: resting bid/ask quantity at each row of the chosen size from the full-depth book (top 1000 levels per side, about ±$130–300), continuous and centred on the touch, next to the volume sold/bought there in the current UTC session.
 - **Market depth**: cumulative resting quantity from the touch outward.
 - **Heatmap** (toggle): the average resting liquidity per time slice and price row, drawn behind the footprint. It covers only the levels the exchange publishes (Binance: top 20 per side) and only from when book ingestion started.
 - **Session CVD**: cumulative ask − bid delta from the session start (00:00 UTC), shown as a pane under the chart; it resets at each session.

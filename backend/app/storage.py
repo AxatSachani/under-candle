@@ -147,6 +147,27 @@ class Storage:
         )
         logger.info("Order book rollup backfill complete")
 
+    # Order book tables and the time column their TTL applies to.
+    RETENTION_TABLES = {
+        "orderbook_snapshots": "event_time", "orderbook_depth": "event_time",
+        "orderbook_levels_10s": "bucket", "orderbook_snapshots_10s": "bucket",
+        "orderbook_depth_levels_10s": "bucket", "orderbook_depth_snapshots_10s": "bucket",
+    }
+
+    def apply_retention(self) -> None:
+        """Set (or remove) the order book TTL from ORDERBOOK_RETENTION_DAYS. ClickHouse drops
+        expired rows during merges; trades are never given a TTL."""
+        days = settings.orderbook_retention_days
+        for table, column in self.RETENTION_TABLES.items():
+            if days > 0:
+                self.ch.command(f"ALTER TABLE {table} MODIFY TTL toDateTime({column}) + INTERVAL {int(days)} DAY")
+            else:
+                try:
+                    self.ch.command(f"ALTER TABLE {table} REMOVE TTL")
+                except Exception:
+                    pass  # no TTL set
+        logger.info("Order book retention: %s", f"{days} days" if days > 0 else "keep everything")
+
     def backfill_trade_rollups(self) -> None:
         """Fill footprint_1m / bars_1m from all stored trades once, then verify them.
 
@@ -193,6 +214,8 @@ class Storage:
 
     async def start(self):
         await asyncio.to_thread(self.apply_migrations)
+        if settings.ingest_enabled:
+            await asyncio.to_thread(self.apply_retention)
         await asyncio.to_thread(self.backfill_rollups)
         if settings.ingest_enabled:
             await asyncio.to_thread(self.backfill_trade_rollups)

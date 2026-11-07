@@ -115,6 +115,26 @@ const SKIP_TEXT: Record<string, string> = {
 };
 const KIND_LABEL = (kind: string) => (kind === "all" ? "All signals" : SIGNAL_LABELS[kind as SignalKind]?.name ?? kind);
 
+type BacktestRequestBody = {
+  exchange: string;
+  interval: string;
+  aggregation: string;
+  start: string;
+  end: string;
+  kinds: SignalKind[];
+  sides: ("long" | "short")[];
+  mtf_filter: "any" | "with" | "not_against";
+  stop_mode: "signal" | "fixed";
+  stop_distance: string;
+  target_r: string;
+  target_fill: "through" | "touch";
+  max_hold_bars: number;
+  fee_bps: string;
+  slippage_ticks: number;
+};
+
+type SavedRun = { id: string; name: string; created_at: string; request: BacktestRequestBody; summary: Record<string, unknown> & { trades?: number; win_rate?: number; expectancy_r?: number; net?: string } };
+
 export default function Research() {
   const [markets, setMarkets] = useState<Market[]>([]);
   const [exchange, setExchange] = useState("BINANCE_USDM");
@@ -139,6 +159,20 @@ export default function Research() {
   const [equityUnit, setEquityUnit] = useState<"$" | "R">("R");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<SavedRun[]>([]);
+  const [saving, setSaving] = useState(false);
+
+  const loadSaved = async () => {
+    try {
+      const response = await apiFetch("/api/v1/me/backtests", { cache: "no-store" });
+      if (response.ok) setSaved(((await response.json()) as { backtests: SavedRun[] }).backtests);
+    } catch {
+      // Saved runs are optional.
+    }
+  };
+  useEffect(() => {
+    void loadSaved();
+  }, []);
 
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
@@ -169,6 +203,56 @@ export default function Research() {
   const toggle = <T,>(list: T[], item: T): T[] => (list.includes(item) ? list.filter((value) => value !== item) : [...list, item]);
   const iso = (local: string) => new Date(local).toISOString();
 
+  const backtestRequest = (): BacktestRequestBody => ({
+    exchange, interval, aggregation, start: iso(start), end: iso(end), kinds, sides, mtf_filter: mtf,
+    stop_mode: stopMode, stop_distance: stopDistance, target_r: targetR, target_fill: targetFill,
+    max_hold_bars: Number(maxHold), fee_bps: feeBps, slippage_ticks: Number(slippage),
+  });
+
+  const saveRun = async () => {
+    if (!backtest) return;
+    setSaving(true);
+    try {
+      const request = backtestRequest();
+      const name = `${interval} · ${kinds.length === KINDS.length ? "all signals" : kinds.map((kind) => SIGNAL_LABELS[kind].name).join(", ")} · ${targetR}R`;
+      const response = await apiFetch("/api/v1/me/backtests", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name, request, summary: backtest.summary }),
+      });
+      if (!response.ok) throw new Error(((await response.json()) as { detail?: string }).detail ?? `HTTP ${response.status}`);
+      await loadSaved();
+    } catch (failure) {
+      setError(failure instanceof Error ? `Could not save: ${failure.message}` : "Could not save");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const applyRun = (request: BacktestRequestBody) => {
+    setTab("backtest");
+    setExchange(request.exchange);
+    if (INTERVALS.includes(request.interval as (typeof INTERVALS)[number])) setIntervalValue(request.interval as (typeof INTERVALS)[number]);
+    setAggregation(request.aggregation);
+    setStart(toLocalInput(Date.parse(request.start)));
+    setEnd(toLocalInput(Date.parse(request.end)));
+    setKinds(request.kinds);
+    setSides(request.sides);
+    setMtf(request.mtf_filter);
+    setStopMode(request.stop_mode);
+    setStopDistance(String(request.stop_distance));
+    setTargetR(String(request.target_r));
+    setTargetFill(request.target_fill);
+    setMaxHold(String(request.max_hold_bars));
+    setFeeBps(String(request.fee_bps));
+    setSlippage(String(request.slippage_ticks));
+  };
+
+  const deleteRun = async (id: string) => {
+    await apiFetch(`/api/v1/me/backtests/${id}`, { method: "DELETE" }).catch(() => undefined);
+    await loadSaved();
+  };
+
   const run = async () => {
     if (!start || !end) return;
     setBusy(true);
@@ -184,11 +268,7 @@ export default function Research() {
         const response = await apiFetch(`/api/v1/research/backtest`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            exchange, interval, aggregation, start: iso(start), end: iso(end), kinds, sides, mtf_filter: mtf,
-            stop_mode: stopMode, stop_distance: stopDistance, target_r: targetR, target_fill: targetFill,
-            max_hold_bars: Number(maxHold), fee_bps: feeBps, slippage_ticks: Number(slippage),
-          }),
+          body: JSON.stringify(backtestRequest()),
         });
         const body = await response.json();
         if (!response.ok) {
@@ -314,9 +394,37 @@ export default function Research() {
           <button type="button" className="run" onClick={() => void run()} disabled={busy || !kinds.length || !sides.length}>
             {busy ? "Running…" : tab === "backtest" ? "Run backtest" : "Compute statistics"}
           </button>
+          {tab === "backtest" && backtest && (
+            <button type="button" className="secondary" onClick={() => void saveRun()} disabled={saving}>{saving ? "Saving…" : "Save run"}</button>
+          )}
           {error && <span className="form-error" role="alert">{error}</span>}
         </div>
       </section>
+
+      {tab === "backtest" && saved.length > 0 && (
+        <section className="research-panel saved-runs">
+          <h2>Saved runs</h2>
+          <table>
+            <thead><tr><th>Name</th><th>Period</th><th>Trades</th><th>Win rate</th><th>Expectancy</th><th>Net $/BTC</th><th /></tr></thead>
+            <tbody>
+              {saved.map((item) => (
+                <tr key={item.id}>
+                  <td>{item.name || "Backtest"}<small>{new Date(item.created_at).toLocaleString([], { hour12: false })}</small></td>
+                  <td>{new Date(item.request.start).toLocaleDateString()} – {new Date(item.request.end).toLocaleDateString()}</td>
+                  <td>{String(item.summary.trades ?? "—")}</td>
+                  <td>{typeof item.summary.win_rate === "number" ? `${(item.summary.win_rate * 100).toFixed(1)}%` : "—"}</td>
+                  <td>{typeof item.summary.expectancy_r === "number" ? `${item.summary.expectancy_r.toFixed(2)}R` : "—"}</td>
+                  <td>{String(item.summary.net ?? "—")}</td>
+                  <td className="actions">
+                    <button type="button" onClick={() => applyRun(item.request)}>Load</button>
+                    <button type="button" onClick={() => void deleteRun(item.id)} aria-label="Delete saved run">✕</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
 
       {tab === "backtest" && backtest && <BacktestResults result={backtest} equity={equity} unit={equityUnit} setUnit={setEquityUnit} replayLink={replayLink} />}
       {tab === "stats" && stats && <StatsResults stats={stats} />}
