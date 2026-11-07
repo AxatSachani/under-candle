@@ -22,6 +22,11 @@ BOOK_COLUMNS = [
     "event_time", "received_at", "exchange", "symbol",
     "bid_prices", "bid_quantities", "ask_prices", "ask_quantities", "raw_payload",
 ]
+DEPTH_COLUMNS = [
+    "event_time", "received_at", "exchange", "symbol",
+    "bid_prices", "bid_quantities", "ask_prices", "ask_quantities",
+]
+DEPTH_QUEUE_SIZE = 600
 # Kept for callers that predate order book storage.
 COLUMNS = TRADE_COLUMNS
 BATCH_SIZE = 500
@@ -81,6 +86,8 @@ class Storage:
         self.books = TableWriter(
             "orderbook_snapshots", BOOK_COLUMNS, asyncio.Queue(maxsize=BOOK_QUEUE_SIZE), new_clickhouse_client()
         )
+        self.depth = TableWriter("orderbook_depth", DEPTH_COLUMNS, asyncio.Queue(maxsize=DEPTH_QUEUE_SIZE), new_clickhouse_client())
+        self.depth_dropped = 0
         # Kept as the trade queue for existing callers and tests.
         self.queue = self.trades.queue
         self.running = False
@@ -192,6 +199,7 @@ class Storage:
         self.running = True
         self.trades.task = asyncio.create_task(self._writer(self.trades))
         self.books.task = asyncio.create_task(self._writer(self.books))
+        self.depth.task = asyncio.create_task(self._writer(self.depth))
 
     async def _publish(self, channel: str, message: str) -> None:
         # Live fanout is best effort: rows are already queued for ClickHouse, so a
@@ -245,6 +253,18 @@ class Storage:
             if self.books_dropped == 1 or self.books_dropped % 1000 == 0:
                 logger.warning("Order book queue full; %d snapshots dropped so far", self.books_dropped)
         await self._publish(f"book:{book.exchange}:{book.symbol}", orjson.dumps(book.wire()).decode())
+
+    async def save_depth(self, row: list) -> None:
+        """Queue a full-depth book in $1 rows (DEPTH_COLUMNS); superseded seconds later, so
+        it is dropped and counted rather than stalling the feed under backpressure."""
+        try:
+            self.depth.queue.put_nowait(row)
+        except asyncio.QueueFull:
+            self.depth_dropped += 1
+
+    async def publish_book_rows(self, exchange: str, symbol: str, row_size, payload: dict) -> None:
+        """Live book grouped at one display row size, on book:<exchange>:<symbol>:<row size>."""
+        await self._publish(f"book:{exchange}:{symbol}:{format(row_size.normalize(), 'f')}", orjson.dumps(payload).decode())
 
     async def _insert_with_retry(self, writer: TableWriter, batch: list[list]) -> bool:
         attempt = 0
@@ -308,13 +328,14 @@ class Storage:
                 "dropped": self.books_dropped,
                 "latest_event_time": self.latest_book.event_time.isoformat() if self.latest_book else None,
             },
+            "depth": {**self.depth.status(), "dropped": self.depth_dropped},
         }
 
     async def close(self):
         self.running = False
-        for writer in (self.trades, self.books):
+        for writer in (self.trades, self.books, self.depth):
             if writer.task:
                 await writer.task
         await self.redis.aclose()
-        for clickhouse in (self.ch, self.trades.client, self.books.client):
+        for clickhouse in (self.ch, self.trades.client, self.books.client, self.depth.client):
             await asyncio.to_thread(clickhouse.close)

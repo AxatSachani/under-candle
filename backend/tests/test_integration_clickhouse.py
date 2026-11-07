@@ -131,14 +131,14 @@ def test_session_cvd_matches_raw_delta_from_session_start(window) -> None:
         assert Decimal(bar["session_cvd"]) == expected
 
 
-def raw_books(start: datetime, end: datetime) -> list[tuple[datetime, list, list, list, list]]:
+def raw_books(start: datetime, end: datetime, table: str = "orderbook_snapshots") -> list[tuple[datetime, list, list, list, list]]:
     ch = api.client()
     try:
         result = ch.query(
-            """
-            SELECT event_time, bid_prices, bid_quantities, ask_prices, ask_quantities FROM orderbook_snapshots
-            WHERE symbol={symbol:String} AND exchange={exchange:String}
-              AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}
+            f"""
+            SELECT event_time, bid_prices, bid_quantities, ask_prices, ask_quantities FROM {table}
+            WHERE symbol={{symbol:String}} AND exchange={{exchange:String}}
+              AND event_time >= {{start:DateTime64(3, 'UTC')}} AND event_time < {{end:DateTime64(3, 'UTC')}}
             """,
             parameters={"symbol": api.settings.symbol, "exchange": api.DEFAULT_EXCHANGE, "start": start, "end": end},
         )
@@ -159,6 +159,11 @@ def test_heatmap_matches_raw_order_book_snapshots(aggregation: Decimal) -> None:
     if not books:
         pytest.skip("no stored order book snapshots in the last closed minutes")
     slices, slice_seconds = 6, 10
+    # Rows of $1 or more use the full-depth book in every slice where one was stored.
+    if aggregation >= 1:
+        depth = raw_books(start, end, "orderbook_depth")
+        depth_slices = {int((book[0] - start).total_seconds() // slice_seconds) for book in depth}
+        books = [book for book in books if int((book[0] - start).total_seconds() // slice_seconds) not in depth_slices] + depth
     result = asyncio.run(
         api.heatmap(symbol=api.settings.symbol, exchange=api.DEFAULT_EXCHANGE, interval="1m", candles=2, aggregation=str(aggregation),
                     slices=slices, start=start, end=end)
@@ -455,3 +460,31 @@ def test_rollup_totals_match_raw_trades_for_closed_days() -> None:
         ch.close()
     assert raw and [(d, int(n), q, b) for d, n, q, b in raw] == [(d, int(n), q, b) for d, n, q, b in rolled]
     assert [(d, int(n)) for d, n, _, _ in raw] == [(d, int(n)) for d, n in bars]
+
+
+@pytest.mark.parametrize("slice_seconds,aggregation", [(10, "1.00"), (60, "10.00")])
+def test_full_depth_heatmap_rollup_equals_raw_depth_scan(slice_seconds: int, aggregation: str) -> None:
+    """The full-depth book's 10 s rollups must equal a scan of the stored $1-row books."""
+    now = int(datetime.now(timezone.utc).timestamp())
+    end = datetime.fromtimestamp((now - 20) // 10 * 10, timezone.utc)
+    start = end - timedelta(minutes=30)
+    kwargs = {"exchange": api.DEFAULT_EXCHANGE, "symbol": api.settings.symbol, "slice_seconds": slice_seconds, "start": start, "end": end,
+              "aggregation_units": aggregation_to_units(Decimal(aggregation)), "tables": api.FULL_DEPTH}
+    raw_counts, raw_cells = api.query_heatmap_raw(**kwargs)
+    if not raw_counts:
+        pytest.skip("no full-depth books stored in the window")
+    rollup_counts, rollup_cells = api.query_heatmap_rollup(**kwargs)
+    assert rollup_counts == raw_counts
+    assert sorted(rollup_cells) == sorted(raw_cells)
+
+
+def test_stored_depth_rows_are_whole_dollars_sorted_and_uncrossed() -> None:
+    stored = api.query_depth_levels(exchange=api.DEFAULT_EXCHANGE, symbol=api.settings.symbol, at=None)
+    if stored is None:
+        pytest.skip("no full-depth books stored yet")
+    _, bids, asks = stored
+    assert bids and asks
+    assert all(price == price.to_integral_value() for price, _ in bids + asks)
+    assert [price for price, _ in bids] == sorted((price for price, _ in bids), reverse=True)
+    assert [price for price, _ in asks] == sorted(price for price, _ in asks)
+    assert bids[0][0] <= asks[0][0], "the best bid row cannot be above the best ask row"

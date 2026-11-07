@@ -91,17 +91,69 @@ def book(time_ms: int, bids, asks) -> dict:
     return {"e": "depthUpdate", "E": time_ms + 1, "T": time_ms, "s": "BTCUSDT", "b": bids, "a": asks}
 
 
-def test_books_are_validated_and_never_move_backwards() -> None:
-    storage = FakeStorage()
+class BookStorage(FakeStorage):
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: dict[str, dict] = {}
+        self.depth: list[list] = []
+
+    async def publish_book_rows(self, exchange, symbol, row_size, payload) -> None:
+        self.rows[payload["row_size"]] = payload
+
+    async def save_depth(self, row) -> None:
+        self.depth.append(row)
+
+
+def depth_event(first: int, final: int, previous: int, bids=(), asks=()) -> dict:
+    return {"e": "depthUpdate", "E": 1793970000100, "T": 1793970000000 + final, "s": "BTCUSDT", "U": first, "u": final, "pu": previous,
+            "b": [list(level) for level in bids], "a": [list(level) for level in asks]}
+
+
+SNAPSHOT = {"lastUpdateId": 100, "bids": [["75000.0", "1"], ["74995.0", "2"], ["74981.3", "4"]], "asks": [["75000.1", "3"], ["75012.0", "5"]]}
+
+
+def test_local_book_replays_buffered_events_and_emits_top_rows_and_depth() -> None:
+    storage = BookStorage()
     feed = BinanceFeed(storage, MARKET)
 
     async def run() -> None:
-        await feed.handle_book(book(2000, [["100.2", "1"], ["100.1", "2"]], [["100.3", "1"]]))
-        await feed.handle_book(book(1500, [["100.2", "1"]], [["100.3", "1"]]))  # older
-        await feed.handle_book(book(2500, [["100.4", "1"]], [["100.3", "1"]]))  # crossed
+        feed._resync("test start", None)
+        await feed.handle_depth(depth_event(90, 99, 89, bids=[["75000.0", "9"]]))  # before the snapshot
+        await feed.handle_depth(depth_event(99, 101, 98, bids=[["75000.0", "1.5"]]))
+        feed.load_snapshot(SNAPSHOT)
+        await feed.handle_depth(depth_event(102, 103, 101, asks=[["75000.1", "0"], ["75000.2", "0.25"]]))
+        await feed.emit_book(store_depth=True)
 
     asyncio.run(run())
-    assert len(storage.books) == 1
-    assert storage.books[0].bids == ((Decimal("100.2"), Decimal("1")), (Decimal("100.1"), Decimal("2")))
-    assert storage.books[0].exchange == "BINANCE_USDM"
-    assert (feed.books_out_of_order, feed.books_rejected) == (1, 1)
+    assert feed.book.synced and feed.book.last_update_id == 103
+    assert feed.book_stale_events == 1
+    [top] = storage.books
+    assert top.bids[0] == (Decimal("75000.0"), Decimal("1.5")) and top.asks[0] == (Decimal("75000.2"), Decimal("0.25"))
+    assert storage.rows["10"]["bids"][:2] == [["75000.00000000", "1.50000000"], ["74990.00000000", "2.00000000"]]
+    assert storage.rows["10"]["asks"] == [["75000.00000000", "0.25000000"], ["75010.00000000", "5.00000000"]]
+    [depth] = storage.depth  # $1 rows
+    assert depth[4] == [Decimal("75000"), Decimal("74995"), Decimal("74981")] and depth[5] == [Decimal("1.5"), Decimal("2"), Decimal("4")]
+
+
+def test_a_missed_update_rebuilds_the_book_and_nothing_is_emitted_meanwhile() -> None:
+    storage = BookStorage()
+    feed = BinanceFeed(storage, MARKET)
+
+    async def run() -> None:
+        feed._resync("test start", None)
+        await feed.handle_depth(depth_event(99, 101, 98))
+        feed.load_snapshot(SNAPSHOT)
+        await feed.handle_depth(depth_event(105, 106, 104))  # pu 104 != 101
+        assert feed.book_resync.is_set() and feed.book.last_update_id is None
+        await feed.emit_book(store_depth=True)
+
+    asyncio.run(run())
+    assert feed.book_resyncs == 2  # the start, then the gap
+    assert storage.books == [], "an out-of-sync book is never emitted"
+    assert list(feed.book_buffer) == [depth_event(105, 106, 104)], "the event that revealed the gap is kept for the new snapshot"
+
+
+def test_depth_events_for_other_symbols_are_rejected() -> None:
+    feed = BinanceFeed(BookStorage(), MARKET)
+    asyncio.run(feed.handle_depth({**depth_event(1, 2, 0), "s": "ETHUSDT"}))
+    assert feed.books_rejected == 1

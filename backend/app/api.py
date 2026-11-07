@@ -437,6 +437,37 @@ def query_latest_book(*, exchange: str, symbol: str, at: datetime | None = None)
         ch.close()
 
 
+def group_rows(levels: list[tuple[Decimal, Decimal]], row: Decimal, rows: int, *, descending: bool) -> list[list[str]]:
+    """Quantity per price row (row = floor(price / row) * row), the `rows` nearest the touch."""
+    grouped: dict[Decimal, Decimal] = {}
+    for price, quantity in levels:
+        key = (price / row).to_integral_value(rounding="ROUND_FLOOR") * row
+        grouped[key] = grouped.get(key, Decimal(0)) + quantity
+    ordered = sorted(grouped.items(), reverse=descending)[:rows]
+    return [[decimal_string(price), decimal_string(quantity)] for price, quantity in ordered]
+
+
+def query_depth_levels(*, exchange: str, symbol: str, at: datetime | None) -> tuple[datetime, list, list] | None:
+    """The stored full-depth book ($1 rows) newest, or in force at `at` (within 1 minute)."""
+    ch = client()
+    try:
+        result = ch.query(
+            f"""
+            SELECT event_time, bid_prices, bid_quantities, ask_prices, ask_quantities FROM orderbook_depth
+            WHERE symbol={{symbol:String}} AND exchange={{exchange:String}}
+              {"AND event_time <= {at:DateTime64(3, 'UTC')} AND event_time > {at:DateTime64(3, 'UTC')} - INTERVAL 1 MINUTE" if at else ""}
+            ORDER BY event_time DESC LIMIT 1
+            """,
+            parameters={"symbol": symbol, "exchange": exchange, "at": at},
+        )
+        if not result.result_rows:
+            return None
+        event_time, bid_prices, bid_quantities, ask_prices, ask_quantities = result.result_rows[0]
+        return _utc(event_time), list(zip(bid_prices, bid_quantities)), list(zip(ask_prices, ask_quantities))
+    finally:
+        ch.close()
+
+
 ROLLUP_SECONDS = 10
 
 HeatmapCells = list[tuple[datetime, int, str, str]]
@@ -450,8 +481,15 @@ def _aligned(value: datetime) -> bool:
     return value.microsecond == 0 and int(value.timestamp()) % ROLLUP_SECONDS == 0
 
 
+# Heatmap sources: the exact top levels every 500 ms, or the full-depth book in $1 rows.
+TOP_LEVELS = ("orderbook_snapshots", "orderbook_snapshots_10s", "orderbook_levels_10s")
+FULL_DEPTH = ("orderbook_depth", "orderbook_depth_snapshots_10s", "orderbook_depth_levels_10s")
+DEPTH_ROW_UNITS = 100_000_000  # full-depth rows are $1
+
+
 def query_heatmap(
-    *, exchange: str, symbol: str, slice_seconds: int, start: datetime, end: datetime, aggregation_units: int
+    *, exchange: str, symbol: str, slice_seconds: int, start: datetime, end: datetime, aggregation_units: int,
+    tables: tuple[str, str, str] = TOP_LEVELS,
 ) -> tuple[dict[datetime, int], HeatmapCells]:
     """Snapshot counts per time slice, and mean resting bid/ask per (slice, price row).
 
@@ -461,7 +499,7 @@ def query_heatmap(
     from raw snapshots and added to the same sums and counts. A start or slice that is not
     10 s aligned falls back to raw snapshots throughout. All paths give identical values.
     """
-    kwargs = {"exchange": exchange, "symbol": symbol, "slice_seconds": slice_seconds, "aggregation_units": aggregation_units}
+    kwargs = {"exchange": exchange, "symbol": symbol, "slice_seconds": slice_seconds, "aggregation_units": aggregation_units, "tables": tables}
     if slice_seconds % ROLLUP_SECONDS or not _aligned(start):
         return query_heatmap_raw(start=start, end=end, **kwargs)
     if _aligned(end):
@@ -469,11 +507,25 @@ def query_heatmap(
     split = datetime.fromtimestamp(int(end.timestamp()) // ROLLUP_SECONDS * ROLLUP_SECONDS, timezone.utc)
     if split <= start:
         return query_heatmap_raw(start=start, end=end, **kwargs)
-    rollup_counts, rollup_levels = _rollup_sql(slice_seconds, "start", "split")
-    raw_counts, raw_levels = _raw_sql(slice_seconds, "split", "end")
+    rollup_counts, rollup_levels = _rollup_sql(slice_seconds, "start", "split", tables)
+    raw_counts, raw_levels = _raw_sql(slice_seconds, "split", "end", tables)
     parameters = {"step_units": aggregation_units, "symbol": symbol, "exchange": exchange, "start": start, "split": split, "end": end}
     counts_sql = f"SELECT slice, sum(n) AS n FROM ({rollup_counts} UNION ALL {raw_counts}) GROUP BY slice"
     return _run_heatmap(counts_sql, f"{rollup_levels} UNION ALL {raw_levels}", slice_seconds, parameters)
+
+
+def query_heatmap_best(**kwargs: Any) -> tuple[dict[datetime, int], HeatmapCells, dict[str, int]]:
+    """The heatmap from the best source per slice: rows of $1 or more use the full-depth
+    book wherever it was recorded and the top levels elsewhere (e.g. before full-depth
+    recording began); finer rows always use the exact top levels."""
+    top_counts, top_cells = query_heatmap(**kwargs, tables=TOP_LEVELS)
+    if kwargs["aggregation_units"] < DEPTH_ROW_UNITS or kwargs["aggregation_units"] % DEPTH_ROW_UNITS:
+        return top_counts, top_cells, {"top_levels": len(top_counts), "full_depth": 0}
+    depth_counts, depth_cells = query_heatmap(**kwargs, tables=FULL_DEPTH)
+    full = {slice_start for slice_start, n in depth_counts.items() if n}
+    counts = {**{key: value for key, value in top_counts.items() if key not in full}, **{key: depth_counts[key] for key in full}}
+    cells = sorted([cell for cell in top_cells if cell[0] not in full] + [cell for cell in depth_cells if cell[0] in full], key=lambda cell: (cell[0], cell[1]))
+    return counts, cells, {"top_levels": len(counts) - len(full), "full_depth": len(full)}
 
 
 def _run_heatmap(counts_sql: str, levels_sql: str, slice_seconds: int, parameters: dict) -> tuple[dict[datetime, int], HeatmapCells]:
@@ -502,7 +554,7 @@ def _run_heatmap(counts_sql: str, levels_sql: str, slice_seconds: int, parameter
         ch.close()
 
 
-def _rollup_sql(slice_seconds: int, start_name: str, end_name: str) -> tuple[str, str]:
+def _rollup_sql(slice_seconds: int, start_name: str, end_name: str, tables: tuple[str, str, str] = TOP_LEVELS) -> tuple[str, str]:
     """(counts, levels) SQL over the 10 s rollups for [start_name, end_name) parameters."""
     window = f"""
       WHERE symbol={{symbol:String}} AND exchange={{exchange:String}}
@@ -510,17 +562,17 @@ def _rollup_sql(slice_seconds: int, start_name: str, end_name: str) -> tuple[str
     """
     counts_sql = f"""
       SELECT toStartOfInterval(bucket, INTERVAL {slice_seconds} SECOND) AS slice, sum(snapshots) AS n
-      FROM orderbook_snapshots_10s {window}
+      FROM {tables[1]} {window}
       GROUP BY slice
     """
     levels_sql = f"""
       SELECT toStartOfInterval(bucket, INTERVAL {slice_seconds} SECOND) AS slice, toString(side) AS side, price, quantity_sum AS quantity
-      FROM orderbook_levels_10s {window}
+      FROM {tables[2]} {window}
     """
     return counts_sql, levels_sql
 
 
-def _raw_sql(slice_seconds: int, start_name: str, end_name: str) -> tuple[str, str]:
+def _raw_sql(slice_seconds: int, start_name: str, end_name: str, tables: tuple[str, str, str] = TOP_LEVELS) -> tuple[str, str]:
     """(counts, levels) SQL over raw snapshots for [start_name, end_name) parameters."""
     window = f"""
       WHERE symbol={{symbol:String}} AND exchange={{exchange:String}}
@@ -528,13 +580,13 @@ def _raw_sql(slice_seconds: int, start_name: str, end_name: str) -> tuple[str, s
     """
     counts_sql = f"""
       SELECT toStartOfInterval(event_time, INTERVAL {slice_seconds} SECOND) AS slice, count() AS n
-      FROM orderbook_snapshots {window}
+      FROM {tables[0]} {window}
       GROUP BY slice
     """
     side_sql = """
       SELECT toStartOfInterval(event_time, INTERVAL {slice_seconds} SECOND) AS slice, '{side}' AS side,
              level.1 AS price, toDecimal128(level.2, 8) AS quantity
-      FROM orderbook_snapshots
+      FROM """ + tables[0] + """
       ARRAY JOIN arrayZip({prices}, {quantities}) AS level
       {window}
     """
@@ -547,17 +599,19 @@ def _raw_sql(slice_seconds: int, start_name: str, end_name: str) -> tuple[str, s
 
 
 def query_heatmap_rollup(
-    *, exchange: str, symbol: str, slice_seconds: int, start: datetime, end: datetime, aggregation_units: int
+    *, exchange: str, symbol: str, slice_seconds: int, start: datetime, end: datetime, aggregation_units: int,
+    tables: tuple[str, str, str] = TOP_LEVELS,
 ) -> tuple[dict[datetime, int], HeatmapCells]:
-    counts_sql, levels_sql = _rollup_sql(slice_seconds, "start", "end")
+    counts_sql, levels_sql = _rollup_sql(slice_seconds, "start", "end", tables)
     parameters = {"step_units": aggregation_units, "symbol": symbol, "exchange": exchange, "start": start, "end": end}
     return _run_heatmap(counts_sql, levels_sql, slice_seconds, parameters)
 
 
 def query_heatmap_raw(
-    *, exchange: str, symbol: str, slice_seconds: int, start: datetime, end: datetime, aggregation_units: int
+    *, exchange: str, symbol: str, slice_seconds: int, start: datetime, end: datetime, aggregation_units: int,
+    tables: tuple[str, str, str] = TOP_LEVELS,
 ) -> tuple[dict[datetime, int], HeatmapCells]:
-    counts_sql, levels_sql = _raw_sql(slice_seconds, "start", "end")
+    counts_sql, levels_sql = _raw_sql(slice_seconds, "start", "end", tables)
     parameters = {"step_units": aggregation_units, "symbol": symbol, "exchange": exchange, "start": start, "end": end}
     return _run_heatmap(counts_sql, levels_sql, slice_seconds, parameters)
 
@@ -1198,8 +1252,8 @@ async def signals(
     resting: dict[tuple[datetime, int], tuple[Decimal, Decimal]] = {}
     snapshots: dict[datetime, int] = {}
     if any(signal.kind in ("absorption", "liquidity_sweep") for signal in found):
-        snapshots, cells = await asyncio.to_thread(
-            query_heatmap,
+        snapshots, cells, _ = await asyncio.to_thread(
+            query_heatmap_best,
             exchange=exchange, symbol=symbol,
             slice_seconds=seconds,
             start=datetime.fromtimestamp(first_epoch - seconds, timezone.utc),
@@ -1262,10 +1316,15 @@ async def latest_orderbook(
     symbol: str = Query(default=settings.symbol, pattern="^[A-Z0-9]+$"),
     exchange: str = Query(default=DEFAULT_EXCHANGE),
     at: datetime | None = Query(default=None),
+    rows: str | None = Query(default=None, description="also return the book grouped into rows of this size"),
+    row_count: int = Query(default=60, ge=1, le=200),
 ) -> dict[str, object]:
-    """Most recent full order book snapshot (in memory when this process ingests, else stored).
+    """Most recent order book (in memory when this process ingests, else stored): the exact
+    top levels, and with `rows` the book grouped into rows of that size. Rows of $1 or more
+    come from the full-depth book (live: the local book; replay: the stored $1-row book);
+    finer rows from the exact top levels.
 
-    With `at`, the snapshot in force at that moment (a replay), read from storage.
+    With `at`, the book in force at that moment (a replay), read from storage.
     """
     market = resolve_market(exchange)
     storage = getattr(request.app.state, "storage", None)
@@ -1278,12 +1337,35 @@ async def latest_orderbook(
         book = await asyncio.to_thread(query_latest_book, exchange=exchange, symbol=symbol)
     if book is None:
         raise HTTPException(status_code=404, detail="no order book snapshot stored for that time" if at else "no order book snapshot stored yet")
-    return {
+    response: dict[str, object] = {
         "exchange": exchange,
         "symbol": symbol,
-        "depth_limit": f"top {market.depth_levels} levels per side as published by the exchange",
+        "depth_limit": f"top {market.depth_levels} levels per side",
         "book": book,
     }
+    if rows is not None:
+        row = parse_aggregation(rows, exchange)
+        grouped = None
+        if row >= 1 and row % 1 == 0:
+            feed = (getattr(request.app.state, "feeds", None) or {}).get(exchange)
+            local = getattr(feed, "book", None)
+            if at is None and local is not None and local.synced:
+                bids, asks = local.grouped(int(row * 100_000_000), row_count)
+                amount = lambda units: decimal_string(Decimal(units).scaleb(-8))
+                grouped = {"bids": [[amount(p), amount(q)] for p, q in bids], "asks": [[amount(p), amount(q)] for p, q in asks],
+                           "source": "full depth (live local book)", "event_time": book["event_time"]}
+            else:
+                stored = await asyncio.to_thread(query_depth_levels, exchange=exchange, symbol=symbol, at=as_utc(at, "at") if at else None)
+                if stored is not None:
+                    event_time, bid_levels, ask_levels = stored
+                    grouped = {"bids": group_rows(bid_levels, row, row_count, descending=True), "asks": group_rows(ask_levels, row, row_count, descending=False),
+                               "source": f"full depth ($1 rows every {settings.binance_depth_store_seconds}s)", "event_time": event_time.isoformat()}
+        if grouped is None:
+            levels = lambda side: [(Decimal(price), Decimal(quantity)) for price, quantity in book[side]]
+            grouped = {"bids": group_rows(levels("bids"), row, row_count, descending=True), "asks": group_rows(levels("asks"), row, row_count, descending=False),
+                       "source": f"top {market.depth_levels} levels", "event_time": book["event_time"]}
+        response["rows"] = {"row_size": decimal_string(row), **grouped}
+    return response
 
 
 @router.get("/api/v1/heatmap")
@@ -1315,8 +1397,8 @@ async def heatmap(
     first_epoch, end_epoch = resolve_range(interval_seconds=seconds, candles=candles, start=start, end=end)
     query_start = datetime.fromtimestamp(first_epoch, timezone.utc)
     query_end = datetime.fromtimestamp(end_epoch, timezone.utc)
-    counts, cells = await asyncio.to_thread(
-        query_heatmap,
+    counts, cells, sources = await asyncio.to_thread(
+        query_heatmap_best,
         exchange=exchange, symbol=symbol,
         slice_seconds=slice_seconds,
         start=query_start,
@@ -1331,7 +1413,12 @@ async def heatmap(
         "display_aggregation": decimal_string(selected_aggregation),
         "slice_seconds": slice_seconds,
         "range": {"start": query_start.isoformat(), "end": query_end.isoformat(), "end_exclusive": True},
-        "depth_limit": f"top {MARKETS[exchange].depth_levels} levels per side as published by the exchange",
+        "depth_limit": (
+            f"full order book depth (about ±$130) in $1 rows, recorded every {settings.binance_depth_store_seconds}s; "
+            f"earlier slices: top {MARKETS[exchange].depth_levels} levels per side"
+            if sources["full_depth"] else f"top {MARKETS[exchange].depth_levels} levels per side"
+        ),
+        "sources": sources,
         "slices": [
             {"time": time.isoformat(), "snapshots": counts.get(time, 0)} for time in slice_times
         ],
@@ -1438,7 +1525,7 @@ async def feed_gaps(
 
 
 @ws_router.websocket("/ws/market")
-async def market_socket(ws: WebSocket, symbol: str = settings.symbol, exchange: str = DEFAULT_EXCHANGE) -> None:
+async def market_socket(ws: WebSocket, symbol: str = settings.symbol, exchange: str = DEFAULT_EXCHANGE, book_rows: str | None = None) -> None:
     # Browsers send cookies and Origin on the WebSocket handshake: require both, so another
     # site cannot open a socket with the user's session (cross-site WebSocket hijacking).
     from .auth import COOKIE, user_for_token
@@ -1453,6 +1540,12 @@ async def market_socket(ws: WebSocket, symbol: str = settings.symbol, exchange: 
     exchange = exchange if exchange in MARKETS else DEFAULT_EXCHANGE
     symbol = symbol.upper() if symbol.upper() == MARKETS[exchange].symbol else MARKETS[exchange].symbol
     channels = [f"trades:{exchange}:{symbol}", f"book:{exchange}:{symbol}", f"alerts:{user.id}"]
+    # The live book grouped at the client's row size (published by the ingesting feed).
+    if book_rows is not None:
+        try:
+            channels.append(f"book:{exchange}:{symbol}:{decimal_string(parse_aggregation(book_rows, exchange))}")
+        except HTTPException:
+            pass
     async def forward() -> None:
         while True:
             message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)

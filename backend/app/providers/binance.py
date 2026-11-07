@@ -3,8 +3,12 @@
 Every aggregate trade carries a sequential ID (`a`). A jump in IDs is an
 exact gap, and the missing range is re-fetched from the public REST endpoint
 /fapi/v1/aggTrades by ID, so trades missed during a reconnect (or while the backend was
-down, up to `binance_backfill_max_hours`) are recovered without duplicates. Order books
-have no history endpoint: snapshots missed while offline stay missing.
+down, up to `binance_backfill_max_hours`) are recovered without duplicates. The order book is kept locally at full depth: a REST snapshot (1000 levels per side) plus
+the diff stream (depth@100ms), with Binance's sequence checks (see providers/orderbook.py);
+a missed update triggers a fresh snapshot. Every BINANCE_BOOK_MS it emits the exact top
+levels (stored, as before), rows grouped for every display row size (published live), and
+every BINANCE_DEPTH_STORE_SECONDS the whole book in $1 rows (stored for the heatmap). Order
+books have no history endpoint: books missed while offline stay missing.
 
 One aggregate trade is the fills of one taker order at one price; quantity `q` includes
 all fills (`nq`, which excludes RPI orders, is kept in the raw payload only).
@@ -22,9 +26,11 @@ import aiohttp
 import orjson
 
 from ..config import settings
+from ..footprint import supported_aggregations
 from ..markets import Market
 from ..models import OrderBookSnapshot, Trade
 from ..storage import Storage
+from .orderbook import UNIT, BookGap, LocalOrderBook
 from .validation import book_problem
 
 logger = logging.getLogger("binance.feed")
@@ -35,6 +41,14 @@ REST_PAUSE_SECONDS = 0.6
 # Binance streams BTCUSDT trades many times a second; this long a silence means a dead socket.
 STALE_SECONDS = 60
 MAX_RECONNECT_DELAY = 30
+DEPTH_SNAPSHOT_LIMIT = 1000
+# Rows per side in each live grouped book (row size x rows covers the visible ladder).
+LIVE_BOOK_ROWS = 80
+STORED_DEPTH_ROW = UNIT  # $1 rows
+
+
+def _amount(units: int) -> Decimal:
+    return Decimal(units).scaleb(-8)
 
 
 def parse_agg_trade(item: dict, market: Market, received_at: datetime) -> tuple[int, Trade]:
@@ -97,6 +111,15 @@ class BinanceFeed:
         self.books_rejected = 0
         self.books_out_of_order = 0
         self.last_book_time: datetime | None = None
+        self.book = LocalOrderBook()
+        self.book_buffer: deque[dict] = deque(maxlen=20_000)
+        self.book_resync = asyncio.Event()
+        self.book_changed = False
+        self.book_resyncs = 0
+        self.book_stale_events = 0
+        self.book_snapshots = 0
+        self.last_depth_store = 0.0
+        self.row_sizes = [(size, int(size * UNIT)) for size in supported_aggregations(market.price_tick)]
 
     # -- trades -----------------------------------------------------------------------
 
@@ -215,43 +238,145 @@ class BinanceFeed:
 
     # -- order book -------------------------------------------------------------------
 
-    async def handle_book(self, message: object) -> None:
-        """One partial book (top N levels per side); each replaces the previous one."""
+    async def handle_depth(self, event: object) -> None:
+        """One diff event of the full-depth book (depthUpdate)."""
         self.last_message_at = datetime.now(timezone.utc)
         self.books_received += 1
+        if not isinstance(event, dict) or event.get("e") != "depthUpdate":
+            self._reject_book(event, "not a depthUpdate event")
+            return
+        if str(event.get("s", "")).upper() != self.market.symbol:
+            self._reject_book(event, f"unexpected symbol {event.get('s')!r}")
+            return
+        if self.book.last_update_id is None:
+            # Waiting for a snapshot: keep events to replay on top of it.
+            self.book_buffer.append(event)
+            return
         try:
-            if not isinstance(message, dict):
-                raise ValueError("not an object")
-            event_time = datetime.fromtimestamp(int(message.get("T", message["E"])) / 1000, timezone.utc)
-            symbol = str(message["s"]).upper()
-            bids = tuple((Decimal(str(price)), Decimal(str(quantity))) for price, quantity in message["b"])
-            asks = tuple((Decimal(str(price)), Decimal(str(quantity))) for price, quantity in message["a"])
+            if self.book.apply(event):
+                self.books_accepted += 1
+                self.book_changed = True
+            else:
+                self.book_stale_events += 1
+        except BookGap as exc:
+            self._resync(f"{exc}", event)
         except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
-            self._reject_book(message, f"unparseable book: {exc!r}")
+            self._reject_book(event, f"unparseable depth event: {exc!r}")
+            self._resync("unparseable event", None)
+
+    def _resync(self, reason: str, event: dict | None) -> None:
+        self.book_resyncs += 1
+        logger.warning("Binance book out of sync (%s); rebuilding from a snapshot", reason)
+        self.book.last_update_id = None
+        self.book.synced = False
+        self.book_buffer.clear()
+        if event is not None:
+            self.book_buffer.append(event)
+        self.book_resync.set()
+
+    async def fetch_depth_snapshot(self) -> dict:
+        assert self.http is not None
+        while True:
+            async with self.http.get(
+                f"{settings.binance_rest_url}/fapi/v1/depth", params={"symbol": self.market.symbol, "limit": DEPTH_SNAPSHOT_LIMIT}
+            ) as response:
+                if response.status in (418, 429):
+                    wait = int(response.headers.get("Retry-After", "60"))
+                    logger.warning("Binance depth snapshot rate limited (HTTP %d); waiting %ds", response.status, wait)
+                    await asyncio.sleep(wait)
+                    continue
+                response.raise_for_status()
+                return await response.json(loads=orjson.loads)
+
+    def load_snapshot(self, snapshot: dict) -> None:
+        """Load a REST snapshot and replay the buffered events on top of it."""
+        self.book.load_snapshot(int(snapshot["lastUpdateId"]), snapshot["bids"], snapshot["asks"])
+        self.book_snapshots += 1
+        buffered, self.book_buffer = list(self.book_buffer), deque(maxlen=self.book_buffer.maxlen)
+        for event in buffered:
+            if self.book.last_update_id is None:  # a gap in the buffer itself
+                self.book_buffer.append(event)
+                continue
+            try:
+                if self.book.apply(event):
+                    self.books_accepted += 1
+                    self.book_changed = True
+                else:
+                    self.book_stale_events += 1
+            except BookGap as exc:
+                self._resync(f"{exc} (replaying buffer)", event)
+
+    async def _book_sync_worker(self) -> None:
+        while True:
+            await self.book_resync.wait()
+            self.book_resync.clear()
+            try:
+                self.load_snapshot(await self.fetch_depth_snapshot())
+                logger.info("Binance local book loaded (update %s, %d bid / %d ask levels)", self.book.last_update_id, len(self.book.bids), len(self.book.asks))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_error = f"depth snapshot failed: {exc!r}"
+                logger.exception("Binance depth snapshot failed; retrying in 5s")
+                await asyncio.sleep(5)
+                self.book_resync.set()
+
+    async def emit_book(self, *, store_depth: bool) -> None:
+        """Emit the current book: exact top levels (stored), grouped live rows, and (when
+        due) the whole book in $1 rows (stored)."""
+        if not self.book.synced or not self.book_changed:
             return
-        if symbol != self.market.symbol:
-            self._reject_book(message, f"unexpected symbol {symbol!r}")
-            return
-        problem = book_problem(bids, asks)
+        self.book_changed = False
+        self.book.trim(DEPTH_SNAPSHOT_LIMIT)
+        event_time = datetime.fromtimestamp(self.book.event_time_ms / 1000, timezone.utc)
+        received = datetime.now(timezone.utc)
+        bids, asks = self.book.top(settings.binance_book_levels)
+        top_bids = tuple((_amount(price), _amount(quantity)) for price, quantity in bids)
+        top_asks = tuple((_amount(price), _amount(quantity)) for price, quantity in asks)
+        problem = book_problem(top_bids, top_asks)
         if problem:
-            self._reject_book(message, problem)
+            self._reject_book(None, problem)
+            self._resync(problem, None)
             return
         if self.last_book_time is not None and event_time < self.last_book_time:
             self.books_out_of_order += 1
             return
-        await self.storage.save_book(
-            OrderBookSnapshot(
-                event_time=event_time,
-                received_at=self.last_message_at,
-                exchange=self.market.exchange,
-                symbol=symbol,
-                bids=bids,
-                asks=asks,
-                raw_payload=orjson.dumps(message).decode(),
-            )
-        )
-        self.books_accepted += 1
         self.last_book_time = event_time
+        await self.storage.save_book(OrderBookSnapshot(
+            event_time=event_time, received_at=received, exchange=self.market.exchange, symbol=self.market.symbol,
+            bids=top_bids, asks=top_asks, raw_payload=orjson.dumps({"source": "local_book", "u": self.book.last_update_id}).decode(),
+        ))
+        for label, row_units in self.row_sizes:
+            row_bids, row_asks = self.book.grouped(row_units, LIVE_BOOK_ROWS)
+            await self.storage.publish_book_rows(self.market.exchange, self.market.symbol, label, {
+                "type": "book_rows", "exchange": self.market.exchange, "symbol": self.market.symbol,
+                "row_size": format(label.normalize(), "f"), "event_time": event_time.isoformat(),
+                "bids": [[str(_amount(price)), str(_amount(quantity))] for price, quantity in row_bids],
+                "asks": [[str(_amount(price)), str(_amount(quantity))] for price, quantity in row_asks],
+            })
+        if store_depth:
+            depth_bids, depth_asks = self.book.grouped(STORED_DEPTH_ROW, 1_000_000)
+            await self.storage.save_depth([
+                event_time, received, self.market.exchange, self.market.symbol,
+                [_amount(price) for price, _ in depth_bids], [_amount(quantity) for _, quantity in depth_bids],
+                [_amount(price) for price, _ in depth_asks], [_amount(quantity) for _, quantity in depth_asks],
+            ])
+
+    async def _book_emitter(self) -> None:
+        interval = settings.binance_book_ms / 1000
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                now = asyncio.get_running_loop().time()
+                due = now - self.last_depth_store >= settings.binance_depth_store_seconds
+                if due and self.book.synced:
+                    self.last_depth_store = now
+                await self.emit_book(store_depth=due and self.book.synced)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_error = f"book emit failed: {exc!r}"
+                logger.exception("Emitting the Binance book failed")
 
     # -- connections ------------------------------------------------------------------
 
@@ -281,6 +406,9 @@ class BinanceFeed:
                     delay = 1
                     setattr(self, f"{kind}_connected", True)
                     logger.info("Binance %s stream connected", kind)
+                    if kind == "book":
+                        # A new connection starts a new diff sequence: rebuild from a snapshot.
+                        self._resync("stream (re)connected", None)
                     async for message in socket:
                         if message.type != aiohttp.WSMsgType.TEXT:
                             continue
@@ -289,7 +417,7 @@ class BinanceFeed:
                         if kind == "trades":
                             await self.handle_trade(payload)
                         else:
-                            await self.handle_book(payload)
+                            await self.handle_depth(payload)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -313,9 +441,9 @@ class BinanceFeed:
         self.tasks = [
             asyncio.create_task(self._backfill_worker()),
             asyncio.create_task(self._stream(f"{settings.binance_trades_ws_url}?streams={symbol}@aggTrade", "trades")),
-            asyncio.create_task(
-                self._stream(f"{settings.binance_book_ws_url}?streams={symbol}@depth{settings.binance_book_levels}@{settings.binance_book_ms}ms", "book")
-            ),
+            asyncio.create_task(self._book_sync_worker()),
+            asyncio.create_task(self._book_emitter()),
+            asyncio.create_task(self._stream(f"{settings.binance_book_ws_url}?streams={symbol}@depth@100ms", "book")),
         ]
         try:
             await asyncio.gather(*self.tasks)
@@ -373,5 +501,12 @@ class BinanceFeed:
                 "rejected": self.books_rejected,
                 "out_of_order": self.books_out_of_order,
                 "last_book_time": self.last_book_time.isoformat() if self.last_book_time else None,
+                "synced": self.book.synced,
+                "last_update_id": self.book.last_update_id,
+                "bid_levels": len(self.book.bids),
+                "ask_levels": len(self.book.asks),
+                "snapshots_loaded": self.book_snapshots,
+                "resyncs": self.book_resyncs,
+                "stale_events": self.book_stale_events,
             },
         }

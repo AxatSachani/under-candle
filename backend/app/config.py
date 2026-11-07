@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     binance_rest_url: str = "https://fapi.binance.com"
     binance_book_levels: int = 20
     binance_book_ms: int = 500
+    # The whole local book is stored in $1 rows this often (heatmap/ladder at rows >= $1).
+    binance_depth_store_seconds: int = 2
     # Missed trades are re-fetched by aggregate trade ID, but no further back than this.
     binance_backfill_max_hours: int = 12
     # Alert rules are evaluated by the ingesting backend only.

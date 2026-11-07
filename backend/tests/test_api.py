@@ -162,13 +162,13 @@ def test_latest_orderbook_prefers_in_memory_snapshot_and_404s_when_none(monkeypa
         bids=((Decimal("100.1"), Decimal("2")),), asks=((Decimal("100.2"), Decimal("3")),), raw_payload="{}",
     )
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(storage=SimpleNamespace(latest_books={("BINANCE_USDM", "BTCUSDT"): snapshot}))))
-    result = asyncio.run(api.latest_orderbook(request, symbol="BTCUSDT", exchange="BINANCE_USDM", at=None))
+    result = asyncio.run(api.latest_orderbook(request, symbol="BTCUSDT", exchange="BINANCE_USDM", at=None, rows=None, row_count=60))
     assert result["book"]["bids"] == [["100.1", "2"]]
 
     monkeypatch.setattr(api, "query_latest_book", lambda **_: None)
     empty = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(storage=SimpleNamespace(latest_books={}))))
     with pytest.raises(HTTPException) as raised:
-        asyncio.run(api.latest_orderbook(empty, symbol="BTCUSDT", exchange="BINANCE_USDM", at=None))
+        asyncio.run(api.latest_orderbook(empty, symbol="BTCUSDT", exchange="BINANCE_USDM", at=None, rows=None, row_count=60))
     assert raised.value.status_code == 404
 
 
