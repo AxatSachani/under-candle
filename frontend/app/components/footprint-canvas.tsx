@@ -11,16 +11,21 @@ const PROFILE_WIDTH = 118;
 // Latest order book snapshot, drawn between the candles and the session profile.
 const LIVE_BOOK_WIDTH = 72;
 const TIME_AXIS_HEIGHT = 22;
-const SUMMARY_ROW_HEIGHT = 17;
-const SUMMARY_LABELS = ["Volume", "Delta", "Session CVD", "Trades", "Signals"] as const;
+const SUMMARY_ROW_HEIGHT = 16;
+const SUMMARY_LABELS = ["Volume", "Delta", "Delta %", "Trades", "Signals"] as const;
+const PANE_HEIGHT = 64;
+export type PaneKind = "delta" | "volume" | "cvd";
+export const PANE_LABELS: Record<PaneKind, string> = { delta: "Bar delta", volume: "Volume", cvd: "Session CVD" };
 const SIGNAL_COLORS = { bullish: "#14a86e", bearish: "#e0435a" } as const;
 // How many of the newest level signals draw a level line (older ones only keep their marker).
 const MAX_LEVEL_LINES = 12;
-const CVD_PANE_HEIGHT = 76;
 const CANDLE_STRIP_WIDTH = 9;
 const MAX_DPR = 2;
-const ROW_HEIGHT = { min: 2, max: 34, initial: 18 };
-const COLUMN_WIDTH = { min: 34, max: 280, initial: { cluster: 124, hybrid: 96 } };
+const ROW_HEIGHT = { min: 2, max: 40, initial: 18 };
+const COLUMN_WIDTH = { min: 6, max: 320, initial: { cluster: 124, hybrid: 96 } };
+
+/** Width taken by the panels right of the candles. */
+const sideWidth = (showBook: boolean, showProfile: boolean) => PRICE_AXIS_WIDTH + (showBook ? LIVE_BOOK_WIDTH : 0) + (showProfile ? PROFILE_WIDTH : 0);
 
 const COLORS = {
   background: "#0a0e14",
@@ -108,6 +113,10 @@ export function FootprintCanvas({
   onSelectSignal,
   alertLevels = [],
   onPriceMenu,
+  panes = ["delta", "cvd"],
+  statsTable = false,
+  showBook = true,
+  showProfile = true,
 }: {
   bars: FootprintBar[];
   view: FootprintView;
@@ -138,6 +147,14 @@ export function FootprintCanvas({
   alertLevels?: number[];
   /** Right-click on the price plot: the price under the pointer and the viewport position. */
   onPriceMenu?: (price: number, clientX: number, clientY: number) => void;
+  /** Indicator panes under the time axis, top to bottom. */
+  panes?: PaneKind[];
+  /** Per-candle numbers table under the panes. */
+  statsTable?: boolean;
+  /** Live order book strip right of the candles. */
+  showBook?: boolean;
+  /** Session volume profile right of the candles. */
+  showProfile?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<Viewport>({
@@ -167,8 +184,8 @@ export function FootprintCanvas({
     return null;
   }, [indexed, livePrice]);
 
-  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu });
-  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu };
+  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile });
+  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile };
 
   // A different aggregation means a different row index space; re-centre on price.
   useEffect(() => {
@@ -184,7 +201,7 @@ export function FootprintCanvas({
 
   useEffect(() => {
     scheduleRef.current();
-  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels]);
+  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile]);
 
   // Centre on a signal picked from the list (or linked from research); stop following the
   // live price. Re-applied once bars arrive, since a linked focus is set before they load.
@@ -195,7 +212,7 @@ export function FootprintCanvas({
     const candles = dataRef.current.indexed;
     if (!canvas || !candles.length) return;
     const viewport = viewportRef.current;
-    const width = canvas.getBoundingClientRect().width - PRICE_AXIS_WIDTH - PROFILE_WIDTH - LIVE_BOOK_WIDTH;
+    const width = canvas.getBoundingClientRect().width - sideWidth(dataRef.current.showBook, dataRef.current.showProfile);
     const index = Math.round((focus.time - candles[0].time.getTime()) / (intervalSeconds * 1000));
     viewport.offsetX = Math.max(-width / 2, (candles.length - index) * viewport.columnWidth - viewport.columnWidth / 2 - width / 2);
     viewport.centerIndex = focus.price / step;
@@ -213,14 +230,18 @@ export function FootprintCanvas({
 
     const layout = () => {
       const rect = canvas.getBoundingClientRect();
-      const plotWidth = Math.max(1, rect.width - PRICE_AXIS_WIDTH - PROFILE_WIDTH - LIVE_BOOK_WIDTH);
-      const plotHeight = Math.max(1, rect.height - CVD_PANE_HEIGHT - TIME_AXIS_HEIGHT - SUMMARY_LABELS.length * SUMMARY_ROW_HEIGHT);
-      return { width: rect.width, height: rect.height, plotWidth, plotHeight };
+      const { panes: paneKinds, statsTable: stats, showBook: bookOn, showProfile: profileOn } = dataRef.current;
+      const bookWidth = bookOn ? LIVE_BOOK_WIDTH : 0;
+      const profileWidth = profileOn ? PROFILE_WIDTH : 0;
+      const plotWidth = Math.max(1, rect.width - sideWidth(bookOn, profileOn));
+      const lowerHeight = TIME_AXIS_HEIGHT + paneKinds.length * PANE_HEIGHT + (stats ? SUMMARY_LABELS.length * SUMMARY_ROW_HEIGHT : 0);
+      const plotHeight = Math.max(1, rect.height - lowerHeight);
+      return { width: rect.width, height: rect.height, plotWidth, plotHeight, bookWidth, profileWidth };
     };
 
     const draw = () => {
       frame = 0;
-      const { width, height, plotWidth, plotHeight } = layout();
+      const { width, height, plotWidth, plotHeight, bookWidth, profileWidth } = layout();
       if (width < 10 || height < 10) return;
       const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
       const backingWidth = Math.floor(width * dpr);
@@ -233,7 +254,7 @@ export function FootprintCanvas({
       context.fillStyle = COLORS.background;
       context.fillRect(0, 0, width, height);
 
-      const { indexed: candles, indexedProfile: sessionProfile, lastPrice: last, view: mode, step: priceStep, heatmap: liquidity, heatmapContrast: contrast, book: liveBook, largeOrders: bigOrders, gaps: outages, intervalSeconds: barSeconds, signals: marks, selectedKey: selected, alertLevels: alerts } = dataRef.current;
+      const { indexed: candles, indexedProfile: sessionProfile, lastPrice: last, view: mode, step: priceStep, heatmap: liquidity, heatmapContrast: contrast, book: liveBook, largeOrders: bigOrders, gaps: outages, intervalSeconds: barSeconds, signals: marks, selectedKey: selected, alertLevels: alerts, panes: paneKinds, statsTable: stats } = dataRef.current;
       const viewport = viewportRef.current;
       const hasTrades = candles.some((candle) => candle.rows.size > 0);
       if (!hasTrades) {
@@ -700,8 +721,9 @@ export function FootprintCanvas({
 
       // ---- Live book strip ------------------------------------------------------
       const bookX = plotWidth;
+      if (bookWidth > 0) {
       context.fillStyle = "#0b1119";
-      context.fillRect(bookX, 0, LIVE_BOOK_WIDTH, plotHeight);
+      context.fillRect(bookX, 0, bookWidth, plotHeight);
       if (liveBook) {
         const rows = bookRows(liveBook, priceStep);
         const quantities = [...rows.values()].map((row) => Math.max(row.bid, row.ask));
@@ -713,7 +735,7 @@ export function FootprintCanvas({
         }
         context.save();
         context.beginPath();
-        context.rect(bookX, 0, LIVE_BOOK_WIDTH, plotHeight);
+        context.rect(bookX, 0, bookWidth, plotHeight);
         context.clip();
         for (let index = bottomIndex; index <= topIndex; index += 1) {
           const row = rows.get(index);
@@ -725,7 +747,7 @@ export function FootprintCanvas({
           const both = row.bid > 0 && row.ask > 0;
           const drawSide = (quantity: number, side: "bid" | "ask") => {
             if (!quantity) return;
-            const inner = LIVE_BOOK_WIDTH - 8;
+            const inner = bookWidth - 8;
             const length = Math.max(2, (both ? inner / 2 : inner) * (quantity / visibleMax));
             const barX = side === "bid" ? bookX + 4 : bookX + 4 + inner - length;
             context.fillStyle = side === "bid" ? "rgba(56, 132, 255, 0.75)" : "rgba(255, 150, 60, 0.75)";
@@ -740,7 +762,7 @@ export function FootprintCanvas({
               context.textBaseline = "middle";
               context.fillStyle = "#f1f5f9";
               context.textAlign = side === "bid" ? "left" : "right";
-              const textX = side === "bid" ? bookX + 6 : bookX + LIVE_BOOK_WIDTH - 6;
+              const textX = side === "bid" ? bookX + 6 : bookX + bookWidth - 6;
               context.fillText(formatQuantity(quantity), textX, y + rowHeight / 2, both ? inner / 2 - 2 : inner - 4);
             }
           };
@@ -760,15 +782,17 @@ export function FootprintCanvas({
       context.moveTo(bookX + 0.5, 0);
       context.lineTo(bookX + 0.5, plotHeight);
       context.stroke();
+      }
 
       // ---- Session volume profile -----------------------------------------
-      const profileX = plotWidth + LIVE_BOOK_WIDTH;
+      const profileX = plotWidth + bookWidth;
+      if (profileWidth > 0) {
       context.fillStyle = COLORS.profileBackground;
-      context.fillRect(profileX, 0, PROFILE_WIDTH, plotHeight);
+      context.fillRect(profileX, 0, profileWidth, plotHeight);
       if (sessionProfile && sessionProfile.maxVolume > 0) {
         context.save();
         context.beginPath();
-        context.rect(profileX, 0, PROFILE_WIDTH, plotHeight);
+        context.rect(profileX, 0, profileWidth, plotHeight);
         context.clip();
         for (let index = bottomIndex; index <= topIndex; index += 1) {
           const row = sessionProfile.rows.get(index);
@@ -777,7 +801,7 @@ export function FootprintCanvas({
           const inValueArea =
             sessionProfile.vahIndex !== null && sessionProfile.valIndex !== null && index <= sessionProfile.vahIndex && index >= sessionProfile.valIndex;
           const alpha = inValueArea ? 0.75 : 0.35;
-          const full = (PROFILE_WIDTH - 10) * (row.volume / sessionProfile.maxVolume);
+          const full = (profileWidth - 10) * (row.volume / sessionProfile.maxVolume);
           const bidWidth = row.volume ? full * (row.bid / row.volume) : 0;
           const barHeight = Math.max(1, rowHeight - 2);
           context.fillStyle = rgba(COLORS.bid, alpha);
@@ -787,7 +811,7 @@ export function FootprintCanvas({
           if (index === sessionProfile.pocIndex) {
             context.strokeStyle = COLORS.poc;
             context.lineWidth = 1.25;
-            context.strokeRect(profileX + 3.5, y + 0.5, PROFILE_WIDTH - 8, Math.max(1, rowHeight - 1));
+            context.strokeRect(profileX + 3.5, y + 0.5, profileWidth - 8, Math.max(1, rowHeight - 1));
           }
         }
         for (const [index, label] of [
@@ -800,14 +824,14 @@ export function FootprintCanvas({
           context.setLineDash([3, 3]);
           context.beginPath();
           context.moveTo(profileX, Math.round(y) + 0.5);
-          context.lineTo(profileX + PROFILE_WIDTH, Math.round(y) + 0.5);
+          context.lineTo(profileX + profileWidth, Math.round(y) + 0.5);
           context.stroke();
           context.setLineDash([]);
           context.fillStyle = COLORS.poc;
           context.font = "9px ui-monospace, monospace";
           context.textAlign = "right";
           context.textBaseline = label === "VAH" ? "bottom" : "top";
-          context.fillText(label, profileX + PROFILE_WIDTH - 4, y + (label === "VAH" ? -1 : 1));
+          context.fillText(label, profileX + profileWidth - 4, y + (label === "VAH" ? -1 : 1));
         }
         context.restore();
       }
@@ -821,9 +845,10 @@ export function FootprintCanvas({
       context.moveTo(profileX + 0.5, 0);
       context.lineTo(profileX + 0.5, height);
       context.stroke();
+      }
 
       // ---- Price axis ---------------------------------------------------------
-      const axisX = plotWidth + LIVE_BOOK_WIDTH + PROFILE_WIDTH;
+      const axisX = plotWidth + bookWidth + profileWidth;
       const decimals = priceStep < 1 ? 2 : 0;
       const priceFormat = new Intl.NumberFormat("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
       const labelEvery = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500].find((value) => value * rowHeight >= 15) ?? 1000;
@@ -855,178 +880,293 @@ export function FootprintCanvas({
         context.fillText(`⏰ ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(level)}`, width - 6, y);
       }
 
-      // ---- Session CVD pane -------------------------------------------------
-      const cvdTop = plotHeight;
-      const cvdBottom = plotHeight + CVD_PANE_HEIGHT;
+      // ---- Time axis (directly under the price plot) --------------------------
+      const timeY = plotHeight;
+      const timeFormat = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hour12: false });
+      const dateFormat = new Intl.DateTimeFormat([], { day: "2-digit", month: "short" });
       context.fillStyle = COLORS.background;
-      context.fillRect(0, cvdTop, width, CVD_PANE_HEIGHT);
+      context.fillRect(0, timeY, width, height - timeY);
       context.strokeStyle = COLORS.separator;
-      context.beginPath();
-      context.moveTo(0, cvdTop + 0.5);
-      context.lineTo(width, cvdTop + 0.5);
-      context.stroke();
-      // Scale to the visible candles so the shape of the CVD is readable; zero is drawn only when in range.
-      let cvdLow = Infinity;
-      let cvdHigh = -Infinity;
-      for (let index = firstCandle; index < lastCandle; index += 1) {
-        cvdLow = Math.min(cvdLow, candles[index].cvd);
-        cvdHigh = Math.max(cvdHigh, candles[index].cvd);
-      }
-      if (!Number.isFinite(cvdLow)) {
-        cvdLow = 0;
-        cvdHigh = 0;
-      }
-      const cvdRange = cvdHigh - cvdLow || 1;
-      const yOfCvd = (value: number) => cvdBottom - 8 - ((value - cvdLow) / cvdRange) * (CVD_PANE_HEIGHT - 18);
-      context.save();
-      context.beginPath();
-      context.rect(0, cvdTop, plotWidth, CVD_PANE_HEIGHT);
-      context.clip();
-      if (cvdLow <= 0 && cvdHigh >= 0) {
-        context.strokeStyle = "rgba(148, 163, 184, 0.25)";
-        context.setLineDash([2, 3]);
-        context.beginPath();
-        context.moveTo(0, Math.round(yOfCvd(0)) + 0.5);
-        context.lineTo(plotWidth, Math.round(yOfCvd(0)) + 0.5);
-        context.stroke();
-        context.setLineDash([]);
-      }
-      context.lineWidth = 1.5;
-      for (let index = Math.max(firstCandle, 1); index < lastCandle; index += 1) {
-        const previous = candles[index - 1];
-        const current = candles[index];
-        // The CVD restarts at each session; do not join across a reset.
-        if (previous.sessionStart !== current.sessionStart) continue;
-        context.strokeStyle = current.cvd >= previous.cvd ? COLORS.askStrong : COLORS.bidStrong;
-        context.beginPath();
-        context.moveTo(xOfCandle(index - 1) + columnWidth / 2, yOfCvd(previous.cvd));
-        context.lineTo(xOfCandle(index) + columnWidth / 2, yOfCvd(current.cvd));
-        context.stroke();
-      }
-      for (let index = firstCandle; index < lastCandle; index += 1) {
-        const candle = candles[index];
-        context.fillStyle = candle.cvd >= 0 ? COLORS.askStrong : COLORS.bidStrong;
-        context.fillRect(xOfCandle(index) + columnWidth / 2 - 1.5, yOfCvd(candle.cvd) - 1.5, 3, 3);
-      }
       context.lineWidth = 1;
-      context.restore();
-      context.font = "9px Inter, system-ui, sans-serif";
-      context.textAlign = "left";
-      context.textBaseline = "top";
-      context.fillStyle = COLORS.axisText;
-      context.fillText("SESSION CVD (UTC)", plotWidth + 8, cvdTop + 5);
-      context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
-      context.textAlign = "right";
-      context.textBaseline = "middle";
-      const cvdColor = (value: number) => (value > 0 ? COLORS.askStrong : value < 0 ? COLORS.bidStrong : COLORS.axisText);
-      context.fillStyle = cvdColor(cvdHigh);
-      context.fillText(`max ${formatSigned(cvdHigh)}`, width - 6, yOfCvd(cvdHigh));
-      context.fillStyle = cvdColor(cvdLow);
-      context.fillText(`min ${formatSigned(cvdLow)}`, width - 6, yOfCvd(cvdLow));
-      const latestCvd = candles[lastCandle - 1];
-      if (latestCvd) {
-        context.fillStyle = COLORS.text;
-        context.textAlign = "left";
-        context.fillText(`last ${formatSigned(latestCvd.cvd)}`, plotWidth + 8, cvdBottom - 12);
-      }
-
-      // ---- Time axis and per-candle summary --------------------------------
-      const timeY = cvdBottom;
-      context.fillStyle = COLORS.background;
-      context.fillRect(0, timeY, plotWidth, height - timeY);
-      context.strokeStyle = COLORS.separator;
       context.beginPath();
       context.moveTo(0, timeY + 0.5);
       context.lineTo(width, timeY + 0.5);
       context.moveTo(0, timeY + TIME_AXIS_HEIGHT + 0.5);
       context.lineTo(width, timeY + TIME_AXIS_HEIGHT + 0.5);
       context.stroke();
-
-      let maxAbsDelta = 0;
-      for (let index = firstCandle; index < lastCandle; index += 1) maxAbsDelta = Math.max(maxAbsDelta, Math.abs(candles[index].delta));
-      const timeFormat = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hour12: false });
-      const dateFormat = new Intl.DateTimeFormat([], { day: "2-digit", month: "short" });
-      const summaryY = timeY + TIME_AXIS_HEIGHT;
-
+      // One label every `labelEvery` candles, at least ~70 px apart, aligned to round times.
+      const timeLabelEvery = Math.max(1, Math.ceil(70 / columnWidth));
       context.save();
       context.beginPath();
-      context.rect(0, timeY, plotWidth, height - timeY);
+      context.rect(0, timeY, plotWidth, TIME_AXIS_HEIGHT);
       context.clip();
+      context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
       for (let candleIndex = firstCandle; candleIndex < lastCandle; candleIndex += 1) {
         const candle = candles[candleIndex];
-        const x = xOfCandle(candleIndex);
-        const centerX = x + columnWidth / 2;
-        const previous = candles[candleIndex - 1];
+        const slot = Math.floor(candle.time.getTime() / (barSeconds * 1000));
+        if (slot % timeLabelEvery !== 0) continue;
+        const centerX = xOfCandle(candleIndex) + columnWidth / 2;
+        const previous = candles[candleIndex - timeLabelEvery];
         const newDay = !previous || previous.time.getDate() !== candle.time.getDate();
-        context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
-        context.textAlign = "center";
-        context.textBaseline = "middle";
         context.fillStyle = newDay ? COLORS.text : COLORS.axisText;
-        const label = newDay && columnWidth >= 80 ? `${dateFormat.format(candle.time)} ${timeFormat.format(candle.time)}` : timeFormat.format(candle.time);
-        if (candleIndex % Math.max(1, Math.ceil(48 / columnWidth)) === 0) context.fillText(label, centerX, timeY + TIME_AXIS_HEIGHT / 2);
-
-        const values: [string, string][] = [
-          [formatQuantity(candle.volume), COLORS.text],
-          [formatSigned(candle.delta), candle.delta > 0 ? COLORS.askStrong : candle.delta < 0 ? COLORS.bidStrong : COLORS.axisText],
-          [formatSigned(candle.cvd), candle.cvd > 0 ? COLORS.askStrong : candle.cvd < 0 ? COLORS.bidStrong : COLORS.axisText],
-          [String(candle.bar.trades ?? 0), COLORS.axisText],
-        ];
-        const candleSignals = marks.filter((signal) => Math.round((Date.parse(signal.time) - firstTime) / (barSeconds * 1000)) === candleIndex);
-        if (candleSignals.length) {
-          // Signals row: one coloured letter per signal, always visible whatever the price scroll.
-          const rowY = summaryY + 4 * SUMMARY_ROW_HEIGHT + 2;
-          const chip = 13;
-          const fits = Math.max(1, Math.floor((columnWidth - 4) / (chip + 2)));
-          const shown = candleSignals.slice(0, fits);
-          const totalWidth = shown.length * (chip + 2) - 2;
-          shown.forEach((signal, position) => {
-            const chipX = centerX - totalWidth / 2 + position * (chip + 2);
-            context.globalAlpha = (selected && signalKey(signal) !== selected ? 0.35 : 1) * (signal.provisional ? 0.7 : 1);
-            context.fillStyle = SIGNAL_COLORS[signal.direction];
-            context.beginPath();
-            context.roundRect(chipX, rowY, chip, chip, 3);
-            context.fill();
-            context.fillStyle = "#ffffff";
-            context.font = "700 9px Inter, system-ui, sans-serif";
-            context.textAlign = "center";
-            context.textBaseline = "middle";
-            context.fillText(candleSignals.length > fits && position === fits - 1 ? `+${candleSignals.length - fits + 1}` : SIGNAL_LABELS[signal.kind].letter, chipX + chip / 2, rowY + chip / 2 + 0.5);
-            context.globalAlpha = 1;
-          });
-          context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
-        }
-        if (maxAbsDelta > 0 && candle.delta !== 0) {
-          context.fillStyle = rgba(candle.delta > 0 ? COLORS.ask : COLORS.bid, 0.08 + 0.32 * (Math.abs(candle.delta) / maxAbsDelta));
-          context.fillRect(x + 1, summaryY + SUMMARY_ROW_HEIGHT, columnWidth - 2, SUMMARY_ROW_HEIGHT);
-        }
-        // Narrow candles keep the delta tint but drop text that would overlap.
-        if (columnWidth >= 44) values.forEach(([text, color], row) => {
-          context.fillStyle = color;
-          context.fillText(candle.rows.size || row === 3 ? text : "—", centerX, summaryY + row * SUMMARY_ROW_HEIGHT + SUMMARY_ROW_HEIGHT / 2, columnWidth - 6);
-        });
-        context.strokeStyle = COLORS.grid;
+        context.fillText(newDay ? `${dateFormat.format(candle.time)} ${timeFormat.format(candle.time)}` : timeFormat.format(candle.time), centerX, timeY + TIME_AXIS_HEIGHT / 2);
+        context.strokeStyle = COLORS.separator;
         context.beginPath();
-        context.moveTo(Math.round(x + columnWidth) - 0.5, summaryY);
-        context.lineTo(Math.round(x + columnWidth) - 0.5, height);
+        context.moveTo(Math.round(centerX) + 0.5, timeY);
+        context.lineTo(Math.round(centerX) + 0.5, timeY + 3);
         context.stroke();
       }
       context.restore();
-      context.font = "9px Inter, system-ui, sans-serif";
-      context.textAlign = "left";
-      context.textBaseline = "middle";
-      SUMMARY_LABELS.forEach((label, row) => {
-        context.fillStyle = COLORS.axisText;
-        context.fillText(label.toUpperCase(), plotWidth + 8, summaryY + row * SUMMARY_ROW_HEIGHT + SUMMARY_ROW_HEIGHT / 2);
-        context.strokeStyle = COLORS.grid;
+
+      // The candle under the pointer (anywhere over the candles' column), else the latest one.
+      const pointerNow = pointerRef.current;
+      const hoverIndex = pointerNow && pointerNow.x < plotWidth ? Math.floor(count - (plotWidth + viewport.offsetX - pointerNow.x) / columnWidth) : -1;
+      const latestIndex = (() => {
+        for (let index = count - 1; index >= 0; index -= 1) if (candles[index].close !== null) return index;
+        return count - 1;
+      })();
+      const focusIndex = hoverIndex >= 0 && hoverIndex < count ? hoverIndex : latestIndex;
+      const signedColor = (value: number) => (value > 0 ? COLORS.askStrong : value < 0 ? COLORS.bidStrong : COLORS.axisText);
+
+      // ---- Indicator panes ------------------------------------------------------
+      const drawPane = (kind: PaneKind, top: number) => {
+        const bottom = top + PANE_HEIGHT;
+        context.strokeStyle = COLORS.separator;
         context.beginPath();
-        context.moveTo(0, Math.round(summaryY + (row + 1) * SUMMARY_ROW_HEIGHT) + 0.5);
-        context.lineTo(width, Math.round(summaryY + (row + 1) * SUMMARY_ROW_HEIGHT) + 0.5);
+        context.moveTo(0, top + 0.5);
+        context.lineTo(width, top + 0.5);
         context.stroke();
-      });
+        const values = candles.map((candle) => (kind === "delta" ? candle.delta : kind === "volume" ? candle.volume : candle.cvd));
+        let low = Infinity;
+        let high = -Infinity;
+        for (let index = firstCandle; index < lastCandle; index += 1) {
+          if (kind !== "cvd" && !candles[index].rows.size) continue;
+          low = Math.min(low, values[index]);
+          high = Math.max(high, values[index]);
+        }
+        if (!Number.isFinite(low)) {
+          low = 0;
+          high = 0;
+        }
+        context.save();
+        context.beginPath();
+        context.rect(0, top + 1, plotWidth, PANE_HEIGHT - 1);
+        context.clip();
+        const barWidth = Math.max(1, Math.min(columnWidth - 2, columnWidth * 0.7));
+        if (kind === "delta") {
+          const limit = Math.max(Math.abs(low), Math.abs(high)) || 1;
+          const zero = top + PANE_HEIGHT / 2;
+          const scale = (PANE_HEIGHT / 2 - 6) / limit;
+          context.strokeStyle = "rgba(148, 163, 184, 0.22)";
+          context.beginPath();
+          context.moveTo(0, Math.round(zero) + 0.5);
+          context.lineTo(plotWidth, Math.round(zero) + 0.5);
+          context.stroke();
+          for (let index = firstCandle; index < lastCandle; index += 1) {
+            const value = values[index];
+            if (!value) continue;
+            const x = xOfCandle(index) + (columnWidth - barWidth) / 2;
+            const size = Math.max(1, Math.abs(value) * scale);
+            context.fillStyle = value > 0 ? rgba(COLORS.ask, index === focusIndex ? 1 : 0.8) : rgba(COLORS.bid, index === focusIndex ? 1 : 0.8);
+            context.fillRect(x, value > 0 ? zero - size : zero, barWidth, size);
+          }
+        } else if (kind === "volume") {
+          const scale = (PANE_HEIGHT - 10) / (high || 1);
+          for (let index = firstCandle; index < lastCandle; index += 1) {
+            const candle = candles[index];
+            if (!candle.volume) continue;
+            const up = candle.close !== null && candle.open !== null ? candle.close >= candle.open : true;
+            const x = xOfCandle(index) + (columnWidth - barWidth) / 2;
+            const size = Math.max(1, candle.volume * scale);
+            context.fillStyle = rgba(up ? COLORS.ask : COLORS.bid, index === focusIndex ? 0.95 : 0.55);
+            context.fillRect(x, bottom - size, barWidth, size);
+          }
+        } else {
+          const range = high - low || 1;
+          const yOf = (value: number) => bottom - 8 - ((value - low) / range) * (PANE_HEIGHT - 18);
+          if (low <= 0 && high >= 0) {
+            context.strokeStyle = "rgba(148, 163, 184, 0.25)";
+            context.setLineDash([2, 3]);
+            context.beginPath();
+            context.moveTo(0, Math.round(yOf(0)) + 0.5);
+            context.lineTo(plotWidth, Math.round(yOf(0)) + 0.5);
+            context.stroke();
+            context.setLineDash([]);
+          }
+          context.lineWidth = 1.5;
+          for (let index = Math.max(firstCandle, 1); index < lastCandle; index += 1) {
+            const previous = candles[index - 1];
+            const current = candles[index];
+            // The CVD restarts at each session; do not join across a reset.
+            if (previous.sessionStart !== current.sessionStart) continue;
+            context.strokeStyle = current.cvd >= previous.cvd ? COLORS.askStrong : COLORS.bidStrong;
+            context.beginPath();
+            context.moveTo(xOfCandle(index - 1) + columnWidth / 2, yOf(previous.cvd));
+            context.lineTo(xOfCandle(index) + columnWidth / 2, yOf(current.cvd));
+            context.stroke();
+          }
+          context.lineWidth = 1;
+        }
+        context.restore();
+        // Label and the focused candle's value on the right.
+        const focused = candles[focusIndex];
+        context.font = "9px Inter, system-ui, sans-serif";
+        context.textAlign = "left";
+        context.textBaseline = "top";
+        context.fillStyle = COLORS.axisText;
+        context.fillText(PANE_LABELS[kind].toUpperCase(), plotWidth + 8, top + 5);
+        if (focused) {
+          const value = values[focusIndex];
+          context.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+          context.fillStyle = kind === "volume" ? COLORS.text : signedColor(value);
+          context.fillText(kind === "volume" ? formatQuantity(value) : formatSigned(value), plotWidth + 8, top + 19);
+          if (kind === "delta" && focused.volume) {
+            context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+            context.fillStyle = COLORS.axisText;
+            context.fillText(`${((value / focused.volume) * 100).toFixed(1)}% of vol`, plotWidth + 8, top + 35);
+          }
+        }
+      };
+      let paneTop = timeY + TIME_AXIS_HEIGHT;
+      for (const kind of paneKinds) {
+        drawPane(kind, paneTop);
+        paneTop += PANE_HEIGHT;
+      }
+
+      // ---- Per-candle stats table (optional) --------------------------------------
+      const summaryY = paneTop;
+      if (stats) {
+        let maxAbsDelta = 0;
+        for (let index = firstCandle; index < lastCandle; index += 1) maxAbsDelta = Math.max(maxAbsDelta, Math.abs(candles[index].delta));
+        context.save();
+        context.beginPath();
+        context.rect(0, summaryY, plotWidth, height - summaryY);
+        context.clip();
+        for (let candleIndex = firstCandle; candleIndex < lastCandle; candleIndex += 1) {
+          const candle = candles[candleIndex];
+          const x = xOfCandle(candleIndex);
+          const centerX = x + columnWidth / 2;
+          const share = candle.volume ? (candle.delta / candle.volume) * 100 : 0;
+          const values: [string, string][] = [
+            [formatQuantity(candle.volume), COLORS.text],
+            [formatSigned(candle.delta), signedColor(candle.delta)],
+            [candle.volume ? `${share > 0 ? "+" : ""}${share.toFixed(1)}%` : "—", signedColor(share)],
+            [String(candle.bar.trades ?? 0), COLORS.axisText],
+          ];
+          const candleSignals = marks.filter((signal) => Math.round((Date.parse(signal.time) - firstTime) / (barSeconds * 1000)) === candleIndex);
+          if (candleSignals.length) {
+            // Signals row: one coloured letter per signal, always visible whatever the price scroll.
+            const rowY = summaryY + 4 * SUMMARY_ROW_HEIGHT + 2;
+            const chip = 12;
+            const fits = Math.max(1, Math.floor((columnWidth - 4) / (chip + 2)));
+            const shown = candleSignals.slice(0, fits);
+            const totalWidth = shown.length * (chip + 2) - 2;
+            shown.forEach((signal, position) => {
+              const chipX = centerX - totalWidth / 2 + position * (chip + 2);
+              context.globalAlpha = (selected && signalKey(signal) !== selected ? 0.35 : 1) * (signal.provisional ? 0.7 : 1);
+              context.fillStyle = SIGNAL_COLORS[signal.direction];
+              context.beginPath();
+              context.roundRect(chipX, rowY, chip, chip, 3);
+              context.fill();
+              context.fillStyle = "#ffffff";
+              context.font = "700 9px Inter, system-ui, sans-serif";
+              context.textAlign = "center";
+              context.textBaseline = "middle";
+              context.fillText(candleSignals.length > fits && position === fits - 1 ? `+${candleSignals.length - fits + 1}` : SIGNAL_LABELS[signal.kind].letter, chipX + chip / 2, rowY + chip / 2 + 0.5);
+              context.globalAlpha = 1;
+            });
+          }
+          if (maxAbsDelta > 0 && candle.delta !== 0) {
+            context.fillStyle = rgba(candle.delta > 0 ? COLORS.ask : COLORS.bid, 0.08 + 0.32 * (Math.abs(candle.delta) / maxAbsDelta));
+            context.fillRect(x + 1, summaryY + SUMMARY_ROW_HEIGHT, columnWidth - 2, SUMMARY_ROW_HEIGHT);
+          }
+          context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+          context.textAlign = "center";
+          context.textBaseline = "middle";
+          // Narrow candles keep the delta tint but drop text that would overlap.
+          if (columnWidth >= 44) values.forEach(([text, color], row) => {
+            context.fillStyle = color;
+            context.fillText(candle.rows.size || row === 3 ? text : "—", centerX, summaryY + row * SUMMARY_ROW_HEIGHT + SUMMARY_ROW_HEIGHT / 2, columnWidth - 6);
+          });
+          context.strokeStyle = COLORS.grid;
+          context.beginPath();
+          context.moveTo(Math.round(x + columnWidth) - 0.5, summaryY);
+          context.lineTo(Math.round(x + columnWidth) - 0.5, height);
+          context.stroke();
+        }
+        context.restore();
+        context.font = "9px Inter, system-ui, sans-serif";
+        context.textAlign = "left";
+        context.textBaseline = "middle";
+        SUMMARY_LABELS.forEach((label, row) => {
+          context.fillStyle = COLORS.axisText;
+          context.fillText(label.toUpperCase(), plotWidth + 8, summaryY + row * SUMMARY_ROW_HEIGHT + SUMMARY_ROW_HEIGHT / 2);
+          context.strokeStyle = COLORS.grid;
+          context.beginPath();
+          context.moveTo(0, Math.round(summaryY + row * SUMMARY_ROW_HEIGHT) + 0.5);
+          context.lineTo(width, Math.round(summaryY + row * SUMMARY_ROW_HEIGHT) + 0.5);
+          context.stroke();
+        });
+      }
+
+      // ---- OHLC legend (focused candle) -------------------------------------------
+      const legendCandle = candles[focusIndex];
+      if (legendCandle) {
+        const parts: [string, string][] = [[`${dateFormat.format(legendCandle.time)} ${timeFormat.format(legendCandle.time)}`, COLORS.text]];
+        const priceText = (value: number) => new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 2 }).format(value);
+        if (legendCandle.open !== null && legendCandle.high !== null && legendCandle.low !== null && legendCandle.close !== null) {
+          const change = legendCandle.close - legendCandle.open;
+          const changeColor = change > 0 ? COLORS.askStrong : change < 0 ? COLORS.bidStrong : COLORS.axisText;
+          parts.push(["O", COLORS.axisText], [priceText(legendCandle.open), changeColor], ["H", COLORS.axisText], [priceText(legendCandle.high), changeColor],
+            ["L", COLORS.axisText], [priceText(legendCandle.low), changeColor], ["C", COLORS.axisText], [priceText(legendCandle.close), changeColor],
+            [`${change >= 0 ? "+" : ""}${change.toFixed(1)} (${change >= 0 ? "+" : ""}${((change / legendCandle.open) * 100).toFixed(2)}%)`, changeColor]);
+        } else {
+          parts.push(["no trades", COLORS.axisText]);
+        }
+        parts.push(["Vol", COLORS.axisText], [formatQuantity(legendCandle.volume), COLORS.text], ["Δ", COLORS.axisText], [formatSigned(legendCandle.delta), signedColor(legendCandle.delta)],
+          ["Trades", COLORS.axisText], [(legendCandle.bar.trades ?? 0).toLocaleString("en-US"), COLORS.text]);
+        context.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+        const gapAfter = (index: number) => (parts[index][1] === COLORS.axisText && index + 1 < parts.length && parts[index + 1][1] !== COLORS.axisText ? 4 : 10);
+        const legendWidth = parts.reduce((sum, [text], index) => sum + context.measureText(text).width + gapAfter(index), 12);
+        context.fillStyle = "rgba(10, 14, 20, 0.82)";
+        context.fillRect(6, 6, Math.min(legendWidth, plotWidth - 12), 20);
+        context.textAlign = "left";
+        context.textBaseline = "middle";
+        let cursor = 12;
+        parts.forEach(([text, color], index) => {
+          if (cursor > plotWidth - 20) return;
+          context.fillStyle = color;
+          context.fillText(text, cursor, 16.5);
+          cursor += context.measureText(text).width + gapAfter(index);
+        });
+      }
 
       // ---- Crosshair and tooltip ------------------------------------------
       const pointer = pointerRef.current;
       const overChip = pointer !== null && edgeChipsRef.current.some((box) => pointer.x >= box.left && pointer.x <= box.right && pointer.y >= box.top && pointer.y <= box.bottom);
+      if (pointer && !overChip && pointer.x < plotWidth) {
+        // Vertical line through the plot and every pane, with the candle's time on the axis.
+        context.strokeStyle = COLORS.crosshair;
+        context.beginPath();
+        context.moveTo(Math.round(pointer.x) + 0.5, 0);
+        context.lineTo(Math.round(pointer.x) + 0.5, height);
+        context.stroke();
+        const hovered = candles[Math.floor(count - (plotWidth + viewport.offsetX - pointer.x) / columnWidth)];
+        if (hovered) {
+          const label = `${dateFormat.format(hovered.time)} ${timeFormat.format(hovered.time)}`;
+          context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+          const labelWidth = context.measureText(label).width + 12;
+          const labelX = clamp(pointer.x - labelWidth / 2, 0, plotWidth - labelWidth);
+          context.fillStyle = "#334155";
+          context.fillRect(labelX, timeY + 2, labelWidth, TIME_AXIS_HEIGHT - 4);
+          context.fillStyle = "#f8fafc";
+          context.textAlign = "center";
+          context.textBaseline = "middle";
+          context.fillText(label, labelX + labelWidth / 2, timeY + TIME_AXIS_HEIGHT / 2);
+        }
+      }
       if (pointer && !overChip && pointer.x < plotWidth && pointer.y < plotHeight) {
         const hoveredIndex = Math.floor(center + (midY - pointer.y) / rowHeight);
         const candleIndex = Math.floor(count - (plotWidth + viewport.offsetX - pointer.x) / columnWidth);
@@ -1035,8 +1175,8 @@ export function FootprintCanvas({
         context.fillRect(0, rowY, plotWidth, rowHeight);
         context.strokeStyle = COLORS.crosshair;
         context.beginPath();
-        context.moveTo(Math.round(pointer.x) + 0.5, 0);
-        context.lineTo(Math.round(pointer.x) + 0.5, plotHeight);
+        context.moveTo(0, Math.round(rowY + rowHeight / 2) + 0.5);
+        context.lineTo(plotWidth, Math.round(rowY + rowHeight / 2) + 0.5);
         context.stroke();
         context.fillStyle = "#334155";
         context.fillRect(axisX + 2, rowY + rowHeight / 2 - 8, PRICE_AXIS_WIDTH - 4, 16);
@@ -1098,14 +1238,9 @@ export function FootprintCanvas({
         if (candle) {
           const row = candle.rows.get(hoveredIndex);
           const lines = [
-            `${dateFormat.format(candle.time)} ${timeFormat.format(candle.time)}`,
-            `Price  ${priceFormat.format(hoveredIndex * priceStep)} – ${priceFormat.format((hoveredIndex + 1) * priceStep)}`,
+            `Row ${priceFormat.format(hoveredIndex * priceStep)} – ${priceFormat.format((hoveredIndex + 1) * priceStep)}`,
             row ? `Bid ${formatQuantity(row.bid)}  ×  Ask ${formatQuantity(row.ask)}` : "No trades at this level",
             row ? `Δ ${formatSigned(row.delta)}   Vol ${formatQuantity(row.volume)}` : "",
-            candle.open !== null
-              ? `O ${candle.open}  H ${candle.high}  L ${candle.low}  C ${candle.close}`
-              : "No trades in candle",
-            `Candle Vol ${formatQuantity(candle.volume)}  Δ ${formatSigned(candle.delta)}  CVD ${formatSigned(candle.cvd)}`,
             restingLine(candle.time.getTime(), pointer.x - xOfCandle(candleIndex), hoveredIndex),
             ...bubbleLines(),
           ].filter(Boolean);
@@ -1129,7 +1264,7 @@ export function FootprintCanvas({
         }
       }
       // Signals row tooltip: what the coloured letters under a candle are.
-      if (pointer && pointer.x < plotWidth && pointer.y >= summaryY + 4 * SUMMARY_ROW_HEIGHT && pointer.y < summaryY + 5 * SUMMARY_ROW_HEIGHT) {
+      if (stats && pointer && pointer.x < plotWidth && pointer.y >= summaryY + 4 * SUMMARY_ROW_HEIGHT && pointer.y < summaryY + 5 * SUMMARY_ROW_HEIGHT) {
         const candleIndex = Math.floor(count - (plotWidth + viewport.offsetX - pointer.x) / columnWidth);
         const inCandle = marks.filter((signal) => Math.round((Date.parse(signal.time) - firstTime) / (barSeconds * 1000)) === candleIndex);
         if (inCandle.length) {
@@ -1179,9 +1314,16 @@ export function FootprintCanvas({
       schedule();
     };
 
-    const zoomColumns = (factor: number) => {
+    const zoomColumns = (factor: number, anchorX?: number) => {
       const viewport = viewportRef.current;
-      viewport.columnWidth = clamp(viewport.columnWidth * factor, COLUMN_WIDTH.min, COLUMN_WIDTH.max);
+      const { plotWidth } = layout();
+      const count = dataRef.current.indexed.length;
+      const next = clamp(viewport.columnWidth * factor, COLUMN_WIDTH.min, COLUMN_WIDTH.max);
+      // Keep the candle under the cursor (or the right edge) where it is.
+      const x = anchorX ?? plotWidth;
+      const index = count - (plotWidth + viewport.offsetX - x) / viewport.columnWidth;
+      viewport.columnWidth = next;
+      viewport.offsetX = clamp((count - index) * next - plotWidth + x, -plotWidth / 2, Math.max(0, count * next - next * 2));
       schedule();
     };
 
@@ -1198,38 +1340,61 @@ export function FootprintCanvas({
       schedule();
     };
 
+    type Zone = "plot" | "price-axis" | "time-axis" | "pane" | "side";
+    const zoneAt = (x: number, y: number): Zone => {
+      const { plotWidth, plotHeight, width } = layout();
+      if (y < plotHeight) return x < plotWidth ? "plot" : x >= width - PRICE_AXIS_WIDTH ? "price-axis" : "side";
+      if (y < plotHeight + TIME_AXIS_HEIGHT) return x < plotWidth ? "time-axis" : "side";
+      return x < plotWidth ? "pane" : "side";
+    };
+
+    // Standard chart controls: wheel zooms time around the cursor, ⌘/Ctrl+wheel (and trackpad
+    // pinch) zooms price, horizontal scrolling pans, the price axis zooms price.
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const rect = canvas.getBoundingClientRect();
-      if (event.ctrlKey || event.metaKey) {
-        zoomRows(Math.exp(-event.deltaY * 0.003), event.clientY - rect.top);
-      } else if (event.altKey) {
-        zoomColumns(Math.exp(-event.deltaY * 0.003));
-      } else if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const zone = zoneAt(x, y);
+      const zoom = Math.exp(-event.deltaY * 0.0025);
+      if (zone === "price-axis" || event.ctrlKey || event.metaKey) {
+        zoomRows(zoom, zone === "plot" ? y : undefined);
+      } else if (Math.abs(event.deltaX) > Math.abs(event.deltaY) || event.shiftKey) {
         panBy(-(event.shiftKey ? event.deltaY : event.deltaX), 0);
-      } else {
+      } else if (event.altKey) {
         panBy(0, -event.deltaY);
+      } else {
+        zoomColumns(zoom, zone === "plot" || zone === "pane" || zone === "time-axis" ? x : undefined);
       }
     };
 
-    let drag: { x: number; y: number } | null = null;
+    let drag: { x: number; y: number; zone: Zone } | null = null;
     let pressedAt: { x: number; y: number } | null = null;
     const onPointerDown = (event: PointerEvent) => {
-      drag = { x: event.clientX, y: event.clientY };
+      if (event.button !== 0) return;
+      const rect = canvas.getBoundingClientRect();
+      drag = { x: event.clientX, y: event.clientY, zone: zoneAt(event.clientX - rect.left, event.clientY - rect.top) };
       pressedAt = { x: event.clientX, y: event.clientY };
       canvas.setPointerCapture(event.pointerId);
-      canvas.style.cursor = "grabbing";
+      canvas.style.cursor = drag.zone === "price-axis" ? "ns-resize" : drag.zone === "time-axis" ? "ew-resize" : "grabbing";
+      canvas.focus({ preventScroll: true });
     };
     const onPointerMove = (event: PointerEvent) => {
       const rect = canvas.getBoundingClientRect();
       pointerRef.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
       if (drag) {
-        panBy(event.clientX - drag.x, event.clientY - drag.y);
-        drag = { x: event.clientX, y: event.clientY };
+        const dx = event.clientX - drag.x;
+        const dy = event.clientY - drag.y;
+        if (drag.zone === "price-axis") zoomRows(Math.exp(-dy * 0.01));
+        else if (drag.zone === "time-axis") zoomColumns(Math.exp(dx * 0.01));
+        else if (drag.zone === "plot") panBy(dx, dy);
+        else if (drag.zone === "pane") panBy(dx, 0);
+        drag = { ...drag, x: event.clientX, y: event.clientY };
       } else {
         const { x, y } = pointerRef.current;
+        const zone = zoneAt(x, y);
         const over = [...markerBoxesRef.current, ...edgeChipsRef.current].some((box) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
-        canvas.style.cursor = over ? "pointer" : "crosshair";
+        canvas.style.cursor = over ? "pointer" : zone === "price-axis" ? "ns-resize" : zone === "time-axis" ? "ew-resize" : zone === "side" ? "default" : "crosshair";
         schedule();
       }
     };
@@ -1246,14 +1411,14 @@ export function FootprintCanvas({
           // Jump to the nearest hidden signal and select it.
           const candles = dataRef.current.indexed;
           const viewport = viewportRef.current;
-          const plot = rect.width - PRICE_AXIS_WIDTH - PROFILE_WIDTH - LIVE_BOOK_WIDTH;
+          const plot = rect.width - sideWidth(dataRef.current.showBook, dataRef.current.showProfile);
           const index = Math.round((Date.parse(chip.signal.time) - candles[0].time.getTime()) / (dataRef.current.intervalSeconds * 1000));
           viewport.offsetX = Math.max(-plot / 2, (candles.length - index) * viewport.columnWidth - viewport.columnWidth / 2 - plot / 2);
           viewport.centerIndex = Number(chip.signal.price) / dataRef.current.step;
           setFollow(false);
           dataRef.current.onSelectSignal?.(chip.signal);
           schedule();
-        } else {
+        } else if (zoneAt(x, y) === "plot") {
           const hit = [...markerBoxesRef.current].reverse().find(inside);
           dataRef.current.onSelectSignal?.(hit?.signal ?? null);
         }
@@ -1276,13 +1441,48 @@ export function FootprintCanvas({
       event.preventDefault();
       handler((viewport.centerIndex + (plotHeight / 2 - y) / viewport.rowHeight) * dataRef.current.step, event.clientX, event.clientY);
     };
-    const onDoubleClick = () => {
-      viewportRef.current.offsetX = 0;
+    /** Back to the live edge at the default zoom, following price. */
+    const reset = () => {
+      const viewport = viewportRef.current;
+      viewport.offsetX = 0;
+      viewport.rowHeight = ROW_HEIGHT.initial;
+      viewport.columnWidth = COLUMN_WIDTH.initial[dataRef.current.view];
       setFollow(true);
       schedule();
     };
+    const onDoubleClick = (event: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const zone = zoneAt(event.clientX - rect.left, event.clientY - rect.top);
+      if (zone === "price-axis") {
+        viewportRef.current.rowHeight = ROW_HEIGHT.initial;
+        setFollow(true);
+        schedule();
+      } else if (zone === "time-axis") {
+        viewportRef.current.columnWidth = COLUMN_WIDTH.initial[dataRef.current.view];
+        viewportRef.current.offsetX = 0;
+        schedule();
+      } else {
+        reset();
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      const { plotWidth } = layout();
+      const handled = (() => {
+        switch (event.key) {
+          case "ArrowLeft": panBy(viewportRef.current.columnWidth * (event.shiftKey ? 10 : 1), 0); return true;
+          case "ArrowRight": panBy(-viewportRef.current.columnWidth * (event.shiftKey ? 10 : 1), 0); return true;
+          case "ArrowUp": panBy(0, viewportRef.current.rowHeight * (event.shiftKey ? 10 : 2)); return true;
+          case "ArrowDown": panBy(0, -viewportRef.current.rowHeight * (event.shiftKey ? 10 : 2)); return true;
+          case "+": case "=": if (event.shiftKey && event.key === "+") zoomRows(1.2); else zoomColumns(1.2, plotWidth / 2); return true;
+          case "-": case "_": if (event.shiftKey) zoomRows(1 / 1.2); else zoomColumns(1 / 1.2, plotWidth / 2); return true;
+          case "Home": case "End": case "Escape": reset(); return true;
+          default: return false;
+        }
+      })();
+      if (handled) event.preventDefault();
+    };
 
-    const controls = { zoomRows, zoomColumns, follow: onDoubleClick };
+    const controls = { zoomRows, zoomColumns, follow: reset };
     controlsRef.current = controls;
 
     canvas.addEventListener("wheel", onWheel, { passive: false });
@@ -1293,6 +1493,7 @@ export function FootprintCanvas({
     canvas.addEventListener("pointerleave", onPointerLeave);
     canvas.addEventListener("dblclick", onDoubleClick);
     canvas.addEventListener("contextmenu", onContextMenu);
+    canvas.addEventListener("keydown", onKeyDown);
     const observer = new ResizeObserver(schedule);
     observer.observe(canvas);
     schedule();
@@ -1307,6 +1508,7 @@ export function FootprintCanvas({
       canvas.removeEventListener("pointerleave", onPointerLeave);
       canvas.removeEventListener("dblclick", onDoubleClick);
       canvas.removeEventListener("contextmenu", onContextMenu);
+      canvas.removeEventListener("keydown", onKeyDown);
       if (frame) window.cancelAnimationFrame(frame);
       scheduleRef.current = () => undefined;
       controlsRef.current = null;
@@ -1316,20 +1518,14 @@ export function FootprintCanvas({
 
   return (
     <div className="chart-wrap">
-      <div className="chart-controls" role="toolbar" aria-label="Chart zoom">
-        <span>Rows</span>
-        <button type="button" aria-label="Shrink price rows" onClick={() => controlsRef.current?.zoomRows(1 / 1.25)}>−</button>
-        <button type="button" aria-label="Grow price rows" onClick={() => controlsRef.current?.zoomRows(1.25)}>+</button>
-        <span>Candles</span>
-        <button type="button" aria-label="Narrow candles" onClick={() => controlsRef.current?.zoomColumns(1 / 1.25)}>−</button>
-        <button type="button" aria-label="Widen candles" onClick={() => controlsRef.current?.zoomColumns(1.25)}>+</button>
-        <button type="button" className={following ? "active" : ""} onClick={() => controlsRef.current?.follow()}>
-          {following ? "● Following price" : "Follow price"}
+      <canvas ref={canvasRef} className="chart" tabIndex={0} aria-label={`${view} footprint chart`} />
+      {!following && (
+        <button type="button" className="chart-live" onClick={() => controlsRef.current?.follow()} title="Back to the latest candle and default zoom (double-click or Esc)">
+          ⤓ Latest
         </button>
-      </div>
-      <canvas ref={canvasRef} className="chart" aria-label={`${view} footprint chart`} />
+      )}
       <p className="chart-help">
-        Drag to pan · Wheel: price · Shift+wheel: time · ⌘/Ctrl+wheel: row zoom · Alt+wheel: candle width · Double-click: follow latest · Right-click: price alert
+        Drag: pan · Wheel: zoom time · ⌘/Ctrl+wheel or pinch: zoom price · Drag axes to scale · Double-click: reset · ←→↑↓ +/− keys · Right-click: price alert
       </p>
     </div>
   );

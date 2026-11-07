@@ -7,7 +7,7 @@ import type { BookSnapshot } from "./footprint-types";
 const MAX_DPR = 2;
 
 /** Cumulative resting quantity from the touch outward: bids to the left, asks to the right. */
-export const DepthChart = memo(function DepthChart({ book }: { book: BookSnapshot | null }) {
+export const DepthChart = memo(function DepthChart({ book, caption }: { book: BookSnapshot | null; caption?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bookRef = useRef(book);
   bookRef.current = book;
@@ -87,10 +87,10 @@ export const DepthChart = memo(function DepthChart({ book }: { book: BookSnapsho
       context.textAlign = "right";
       context.fillStyle = "#ffa257";
       context.fillText(`Asks ${formatQuantity(totalAsk)} BTC`, width - 6, 5);
+      context.textBaseline = "bottom";
       context.textAlign = "center";
       context.fillStyle = "#cbd5e1";
-      context.fillText(`${((bestBid[0] + bestAsk[0]) / 2).toFixed(2)}`, x((bestBid[0] + bestAsk[0]) / 2), 5);
-      context.textBaseline = "bottom";
+      context.fillText(`mid ${((bestBid[0] + bestAsk[0]) / 2).toFixed(1)}`, width / 2, height - 2);
       context.fillStyle = "#6b7a90";
       context.textAlign = "left";
       context.fillText(low.toFixed(1), 4, height - 2);
@@ -114,7 +114,7 @@ export const DepthChart = memo(function DepthChart({ book }: { book: BookSnapsho
 
   return (
     <section className="side-panel depth" aria-label="Market depth">
-      <header><h2>Market depth</h2><span>{book ? `top ${Math.max(book.bids.length, book.asks.length)} levels per side` : ""}</span></header>
+      <header><h2>Market depth</h2><span>{caption ?? (book ? `top ${Math.max(book.bids.length, book.asks.length)} levels per side` : "")}</span></header>
       <canvas ref={canvasRef} className="depth-canvas" aria-label="Cumulative order book depth chart" />
     </section>
   );

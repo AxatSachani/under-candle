@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   bookRows,
   bookToLadder,
+  continuousLadder,
   groupTape,
   mergeGapsForDisplay,
   mergeLargeOrders,
@@ -172,4 +173,12 @@ test("mergeSignals replaces the live window (provisional signals can vanish) and
   assert.deepEqual(merged.map((item) => item.time), ["2026-11-05T18:15:00Z", "2026-11-05T18:00:00Z"]);
   assert.equal(isSignalList(merged), true);
   assert.equal(isSignalList([{ kind: "absorption", time: "x", direction: "sideways" }]), false);
+});
+
+
+test("continuousLadder fills empty rows and spans rowsPerSide around the touch", () => {
+  const sparse = { type: "book" as const, event_time: "2026-11-07T00:00:00Z", symbol: "BTCUSDT", bids: [["100.0", "1"], ["97.0", "2"]] as [string, string][], asks: [["101.0", "3"], ["104.0", "4"]] as [string, string][] };
+  const rows = continuousLadder(sparse, 1, 3);
+  assert.deepEqual(rows.map((row) => row.price), [103, 102, 101, 100, 99, 98]);
+  assert.deepEqual(rows.map((row) => [row.bid, row.ask]), [[0, 0], [0, 0], [0, 3], [1, 0], [0, 0], [0, 0]]);
 });

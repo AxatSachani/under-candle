@@ -1346,20 +1346,21 @@ async def latest_orderbook(
     if rows is not None:
         row = parse_aggregation(rows, exchange)
         grouped = None
-        if row >= 1 and row % 1 == 0:
-            feed = (getattr(request.app.state, "feeds", None) or {}).get(exchange)
-            local = getattr(feed, "book", None)
-            if at is None and local is not None and local.synced:
-                bids, asks = local.grouped(int(row * 100_000_000), row_count)
-                amount = lambda units: decimal_string(Decimal(units).scaleb(-8))
-                grouped = {"bids": [[amount(p), amount(q)] for p, q in bids], "asks": [[amount(p), amount(q)] for p, q in asks],
-                           "source": "full depth (live local book)", "event_time": book["event_time"]}
-            else:
-                stored = await asyncio.to_thread(query_depth_levels, exchange=exchange, symbol=symbol, at=as_utc(at, "at") if at else None)
-                if stored is not None:
-                    event_time, bid_levels, ask_levels = stored
-                    grouped = {"bids": group_rows(bid_levels, row, row_count, descending=True), "asks": group_rows(ask_levels, row, row_count, descending=False),
-                               "source": f"full depth ($1 rows every {settings.binance_depth_store_seconds}s)", "event_time": event_time.isoformat()}
+        feed = (getattr(request.app.state, "feeds", None) or {}).get(exchange)
+        local = getattr(feed, "book", None)
+        if at is None and local is not None and local.synced:
+            # Live: the local full-depth book, at any row size.
+            bids, asks = local.grouped(int(row * 100_000_000), row_count)
+            amount = lambda units: decimal_string(Decimal(units).scaleb(-8))
+            grouped = {"bids": [[amount(p), amount(q)] for p, q in bids], "asks": [[amount(p), amount(q)] for p, q in asks],
+                       "source": f"full depth (top {local.max_levels} levels per side)", "event_time": book["event_time"]}
+        elif row >= 1 and row % 1 == 0:
+            # Replay (or a process that does not ingest): the stored full-depth book in $1 rows.
+            stored = await asyncio.to_thread(query_depth_levels, exchange=exchange, symbol=symbol, at=as_utc(at, "at") if at else None)
+            if stored is not None:
+                event_time, bid_levels, ask_levels = stored
+                grouped = {"bids": group_rows(bid_levels, row, row_count, descending=True), "asks": group_rows(ask_levels, row, row_count, descending=False),
+                           "source": f"full depth ($1 rows every {settings.binance_depth_store_seconds}s)", "event_time": event_time.isoformat()}
         if grouped is None:
             levels = lambda side: [(Decimal(price), Decimal(quantity)) for price, quantity in book[side]]
             grouped = {"bids": group_rows(levels("bids"), row, row_count, descending=True), "asks": group_rows(levels("asks"), row, row_count, descending=False),

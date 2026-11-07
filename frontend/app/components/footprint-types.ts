@@ -74,6 +74,8 @@ export type HeatmapResponse = {
   interval: string;
   display_aggregation: string;
   slice_seconds: number;
+  /** Which order book data the cells come from (full depth or top levels). */
+  depth_limit?: string;
   slices: { time: string; snapshots: number }[];
   /** [slice index, price row, mean resting bid, mean resting ask] */
   cells: [number, string, string, string][];
@@ -167,4 +169,14 @@ export type AlertEvent = {
   event_time: string;
   message: string;
   details: Record<string, unknown>;
+};
+
+/** The live book grouped into display rows of `row_size` (full depth for rows of $1 and up). */
+export type BookRows = {
+  type?: "book_rows";
+  row_size: string;
+  event_time: string;
+  bids: BookLevel[];
+  asks: BookLevel[];
+  source?: string;
 };

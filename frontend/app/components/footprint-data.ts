@@ -1,4 +1,5 @@
 import type {
+  BookRows,
   AlertEvent,
   BookSnapshot,
   FeedGap,
@@ -169,6 +170,18 @@ export function isBookSnapshot(value: unknown): value is BookSnapshot {
   return candidate.type === "book" && Array.isArray(candidate.bids) && Array.isArray(candidate.asks) && typeof candidate.event_time === "string";
 }
 
+export function isBookRows(value: unknown): value is BookRows {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<BookRows>;
+  return typeof candidate.row_size === "string" && Array.isArray(candidate.bids) && Array.isArray(candidate.asks) && typeof candidate.event_time === "string";
+}
+
+/** Grouped rows as a book snapshot whose levels are row floors (grouping them again at the
+ * same row size changes nothing), so ladder, depth and book strip can draw them directly. */
+export function rowsToBook(rows: BookRows, symbol = "BTCUSDT"): BookSnapshot {
+  return { type: "book", event_time: rows.event_time, symbol, bids: rows.bids, asks: rows.asks };
+}
+
 export function isTapeTrade(value: unknown): value is TapeTrade {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<TapeTrade>;
@@ -244,6 +257,22 @@ export function bookRows(book: BookSnapshot, step: number): Map<number, LadderRo
  * Group book levels into display rows of `step` (floor, like the API). Returns rows from the
  * highest ask down to the lowest bid, at most `maxRows` centred on the touch.
  */
+/**
+ * Continuous ladder rows (empty rows included) from `rowsPerSide` rows above the best ask down
+ * to `rowsPerSide` rows below the best bid, highest price first, so prices never skip.
+ */
+export function continuousLadder(book: BookSnapshot, step: number, rowsPerSide: number): LadderRow[] {
+  const rows = bookRows(book, step);
+  if (!rows.size) return [];
+  const bestBid = book.bids.length ? rowIndexOfRawPrice(Number(book.bids[0][0]), step) : null;
+  const bestAsk = book.asks.length ? rowIndexOfRawPrice(Number(book.asks[0][0]), step) : null;
+  const top = (bestAsk ?? bestBid ?? 0) + rowsPerSide - 1;
+  const bottom = (bestBid ?? bestAsk ?? 0) - rowsPerSide + 1;
+  const ladder: LadderRow[] = [];
+  for (let index = top; index >= bottom; index -= 1) ladder.push(rows.get(index) ?? { index, price: index * step, bid: 0, ask: 0 });
+  return ladder;
+}
+
 export function bookToLadder(book: BookSnapshot, step: number, maxRows: number): LadderRow[] {
   const ordered = [...bookRows(book, step).values()].sort((left, right) => right.index - left.index);
   if (ordered.length <= maxRows) return ordered;

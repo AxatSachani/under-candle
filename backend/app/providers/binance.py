@@ -351,6 +351,7 @@ class BinanceFeed:
             await self.storage.publish_book_rows(self.market.exchange, self.market.symbol, label, {
                 "type": "book_rows", "exchange": self.market.exchange, "symbol": self.market.symbol,
                 "row_size": format(label.normalize(), "f"), "event_time": event_time.isoformat(),
+                "source": f"full depth (top {DEPTH_SNAPSHOT_LIMIT} levels per side)",
                 "bids": [[str(_amount(price)), str(_amount(quantity))] for price, quantity in row_bids],
                 "asks": [[str(_amount(price)), str(_amount(quantity))] for price, quantity in row_asks],
             })
