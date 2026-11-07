@@ -116,3 +116,6 @@ Thumbs.db
 *.tmp
 *.orig
 *.rej
+
+# OAuth client files downloaded from Google Cloud console
+client_secret*.json
