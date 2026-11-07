@@ -308,7 +308,7 @@ def test_backtest_on_clickhouse_prices_equals_the_in_memory_reference() -> None:
     """The SQL price source must give exactly the trades the reference list source gives."""
     from app.markets import MARKETS
     from app.research import ListPriceSource, StrategyRules, run_backtest
-    from app.research_api import ClickHousePriceSource
+    from app.research_api import ChunkedPriceSource, ClickHousePriceSource
     from app.signals import SignalParameters, detect_signals
 
     market = MARKETS[api.DEFAULT_EXCHANGE]
@@ -339,15 +339,15 @@ def test_backtest_on_clickhouse_prices_equals_the_in_memory_reference() -> None:
         StrategyRules(kinds=frozenset({"absorption", "exhaustion", "trapped_traders", "liquidity_sweep", "delta_divergence"}), slippage_ticks=1),
         StrategyRules(kinds=frozenset({"absorption", "liquidity_sweep"}), stop_mode="fixed", stop_distance=Decimal("25"), target_r=Decimal("1.5"), target_fill="touch"),
     ):
-        source = ClickHousePriceSource(market)
-        try:
-            from_sql = run_backtest(bars, signals, rules, source, tick=market.price_tick, data_end=end)
-        finally:
-            source.close()
         expected = run_backtest(bars, signals, rules, reference, tick=market.price_tick, data_end=end)
-        assert from_sql.trades == expected.trades
-        assert from_sql.skipped == expected.skipped
-        assert from_sql.trades, "the window should produce trades"
+        assert expected.trades, "the window should produce trades"
+        for source in (ClickHousePriceSource(market), ChunkedPriceSource(market)):
+            try:
+                from_sql = run_backtest(bars, signals, rules, source, tick=market.price_tick, data_end=end)
+            finally:
+                source.close()
+            assert from_sql.trades == expected.trades, type(source).__name__
+            assert from_sql.skipped == expected.skipped, type(source).__name__
 
 
 def test_research_endpoints_on_stored_data() -> None:
@@ -403,3 +403,55 @@ def test_trade_id_gaps_equal_a_row_by_row_scan_of_the_raw_payload_ids() -> None:
     assert mismatched == 0
     assert duplicates == total - distinct
     assert gaps == sorted((api._utc(before), api._utc(after), int(missing)) for before, after, missing in expected)
+
+
+@pytest.mark.parametrize("seconds,aggregation", [(60, "0.1"), (300, "1"), (3600, "10")])
+def test_rollup_queries_equal_raw_trade_queries(seconds: int, aggregation: str) -> None:
+    """footprint_1m / bars_1m (fed by materialized views) must give exactly what the raw
+    trades give, including partial minutes at both ends and minutes filled live by the
+    views. The window ends 75.5 s ago (not on a minute) so no trade lands between the reads."""
+    if not api.trade_rollups_ready():
+        pytest.skip("trade rollups not backfilled yet")
+    now = datetime.now(timezone.utc) - timedelta(seconds=75.5)
+    start = now - timedelta(hours=6, seconds=37.25)  # not minute-aligned
+    units = aggregation_to_units(Decimal(aggregation))
+    kwargs = {"exchange": api.DEFAULT_EXCHANGE, "symbol": api.settings.symbol}
+
+    def results():
+        return (
+            api.query_aggregated_rows(**kwargs, seconds=seconds, start=start, end=now, aggregation_units=units),
+            api.query_bar_stats(**kwargs, seconds=seconds, start=start, end=now),
+            api.query_delta(**kwargs, start=start, end=now),
+            api.query_price_profile(**kwargs, start=start, end=now, aggregation_units=units),
+        )
+
+    assert api.rollup_split(start, now) != (now, now), "the window must include rollup minutes"
+    from_rollups = results()
+    saved = dict(api._rollup_state)
+    api._rollup_state.update(ready=False, checked=float("inf"))  # force raw-only reads
+    try:
+        assert api.rollup_split(start, now) == (now, now)
+        from_raw = results()
+    finally:
+        api._rollup_state.clear()
+        api._rollup_state.update(saved)
+    assert from_rollups[0] == from_raw[0]
+    assert from_rollups[1] == from_raw[1]
+    assert from_rollups[2] == from_raw[2]
+    assert from_rollups[3] == from_raw[3]
+
+
+def test_rollup_totals_match_raw_trades_for_closed_days() -> None:
+    if not api.trade_rollups_ready():
+        pytest.skip("trade rollups not backfilled yet")
+    ch = api.client()
+    try:
+        raw = ch.query("""SELECT toDate(event_time) d, count(), sum(quantity), sumIf(quantity, aggressor_side = 'BUY')
+                          FROM trades WHERE event_time < toStartOfDay(now()) GROUP BY d ORDER BY d""").result_rows
+        rolled = ch.query("""SELECT toDate(minute) d, sum(bid_trades + ask_trades), sum(bid_qty + ask_qty), sum(ask_qty)
+                             FROM footprint_1m WHERE minute < toStartOfDay(now()) GROUP BY d ORDER BY d""").result_rows
+        bars = ch.query("SELECT toDate(minute) d, sum(trades) FROM bars_1m WHERE minute < toStartOfDay(now()) GROUP BY d ORDER BY d").result_rows
+    finally:
+        ch.close()
+    assert raw and [(d, int(n), q, b) for d, n, q, b in raw] == [(d, int(n), q, b) for d, n, q, b in rolled]
+    assert [(d, int(n)) for d, n, _, _ in raw] == [(d, int(n)) for d, n in bars]

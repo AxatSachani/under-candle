@@ -183,3 +183,39 @@ def test_divergence_needs_meaningful_opposing_delta_and_repeats_cool_down() -> N
         series.append(bar(index, [(price, "3", "1") for price in range(top - 5, top + 1)], open_=top - 2, close=top - 1))
     divergences = [signal for signal in detect_signals(series) if signal.kind == "delta_divergence"]
     assert [signal.time for signal in divergences] == [series[6].start]
+
+
+def test_higher_timeframe_context_equals_a_full_scan() -> None:
+    """The backward scan must give exactly what summing over every earlier bar gives."""
+    import random
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+
+    from app.signals import SignalBar, higher_timeframe_context
+
+    def full_scan(bars, index, higher_seconds):
+        bar = bars[index]
+        bucket = int(bar.start.timestamp()) // higher_seconds * higher_seconds
+        before = previous = Decimal(0)
+        count = 0
+        for item in bars[:index]:
+            item_bucket = int(item.start.timestamp()) // higher_seconds * higher_seconds
+            if item_bucket == bucket:
+                before += item.delta
+            elif item_bucket == bucket - higher_seconds:
+                previous += item.delta
+                count += 1
+        return (previous if count == higher_seconds // bar.seconds else None), before
+
+    rng = random.Random(3)
+    start = datetime(2026, 10, 1, 0, 5, tzinfo=timezone.utc)
+    bars = [
+        SignalBar(start=start + timedelta(minutes=5 * i), seconds=300, levels=(), open_units=None, high_units=None, low_units=None,
+                  close_units=None, volume=Decimal(0), delta=Decimal(rng.randint(-5000, 5000)) / 1000, session_cvd=Decimal(0),
+                  session_start=start, closed=True)
+        for i in range(200)
+    ]
+    for index in range(len(bars)):
+        for higher in (900, 3600):
+            context = higher_timeframe_context(bars, index, higher)
+            assert (context["previous_delta"], context["delta_before_signal"]) == full_scan(bars, index, higher)

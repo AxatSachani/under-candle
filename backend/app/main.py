@@ -10,7 +10,7 @@ from .api import router, ws_router
 from .auth import dev_router as auth_dev_router, require_user, router as auth_router
 from .db import create_pool, migrate
 from .ratelimit import research_limit
-from .research_api import router as research_router
+from .research_api import prewarm_loop as research_prewarm_loop, router as research_router
 from .config import settings
 from .markets import MARKETS
 from .storage import Storage
@@ -36,6 +36,7 @@ async def lifespan(app: FastAPI):
     await app.state.alerts.start()
     tasks: list[asyncio.Task] = [asyncio.create_task(_expire_sessions(app))]
     if settings.ingest_enabled:
+        tasks.append(asyncio.create_task(research_prewarm_loop()))
         for exchange, feed in app.state.feeds.items():
             logger.info("Starting %s ingestion task", exchange)
             tasks.append(asyncio.create_task(feed.run()))

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -12,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSock
 from redis.asyncio import Redis
 
 from .config import settings
+from . import bar_cache
 from .markets import DEFAULT_EXCHANGE, MARKETS, Market
 from .signals import HIGHER_TIMEFRAME, Signal, SignalBar, SignalParameters, detect_signals
 from .footprint import (
@@ -29,6 +32,8 @@ from .footprint import (
     supported_aggregations,
     units_to_price,
 )
+
+logger = logging.getLogger("orderflow.api")
 
 router = APIRouter()
 # The live WebSocket authenticates itself (see market_socket); HTTP routes use require_user.
@@ -52,6 +57,48 @@ def price_bucket_sql(expression: str) -> str:
 PRICE_UNITS_SQL = price_bucket_sql("price")
 
 
+# -- per-minute trade rollups (sql/007) -----------------------------------------------------
+TRADE_ROLLUP = "trades_1m"
+_ROLLUP_RECHECK_SECONDS = 30
+_rollup_state = {"ready": False, "checked": 0.0}
+
+
+def trade_rollups_ready() -> bool:
+    """Whether footprint_1m / bars_1m were backfilled and verified (cached briefly)."""
+    now = time.monotonic()
+    if _rollup_state["ready"] or now - _rollup_state["checked"] < _ROLLUP_RECHECK_SECONDS:
+        return bool(_rollup_state["ready"])
+    _rollup_state["checked"] = now
+    ch = client()
+    try:
+        _rollup_state["ready"] = bool(ch.query(
+            "SELECT count() FROM rollup_state FINAL WHERE name = {name:String}", parameters={"name": TRADE_ROLLUP},
+        ).result_rows[0][0])
+    except Exception:
+        logger.exception("Could not read rollup state; using raw trades")
+        _rollup_state["ready"] = False
+    finally:
+        ch.close()
+    return bool(_rollup_state["ready"])
+
+
+def rollup_split(start: datetime, end: datetime, *, ready: bool | None = None) -> tuple[datetime, datetime]:
+    """(m0, m1): the whole minutes [m0, m1) inside [start, end) that come from the rollups.
+    Raw trades cover [start, m0) and [m1, end). Without verified rollups m0 = m1 = end, so
+    everything is read from raw trades."""
+    if not (trade_rollups_ready() if ready is None else ready):
+        return end, end
+    first = datetime.fromtimestamp(-(-int(start.timestamp() * 1000) // 60_000) * 60, timezone.utc)
+    last = datetime.fromtimestamp(int(end.timestamp() * 1000) // 60_000 * 60, timezone.utc)
+    return (first, last) if first < last else (end, end)
+
+
+# Raw trades outside the rollup minutes; uses the start/end/m0/m1 parameters.
+RAW_EDGES = """((event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {m0:DateTime64(3, 'UTC')})
+       OR (event_time >= {m1:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}))"""
+ROLLUP_MINUTES = "minute >= {m0:DateTime64(3, 'UTC')} AND minute < {m1:DateTime64(3, 'UTC')}"
+
+
 class PreciseClient:
     """A ClickHouse client that binds datetime parameters with their full precision.
 
@@ -67,6 +114,12 @@ class PreciseClient:
         if parameters:
             parameters = {key: DT64Param(value) if isinstance(value, datetime) else value for key, value in parameters.items()}
         return self.inner.query(sql, parameters=parameters, **kwargs)
+
+    def raw_query(self, sql: str, parameters: dict | None = None, **kwargs: Any) -> bytes:
+        if parameters:
+            parameters = {key: DT64Param(value) if isinstance(value, datetime) else value for key, value in parameters.items()}
+        return self.inner.raw_query(sql, parameters=parameters, **kwargs)
+
 
     def insert(self, *args: Any, **kwargs: Any) -> Any:
         return self.inner.insert(*args, **kwargs)
@@ -161,35 +214,35 @@ def query_aggregated_rows(
     end: datetime,
     aggregation_units: int,
 ) -> list[tuple[datetime, int, Decimal, Decimal]]:
-    """Query only display buckets; ClickHouse never mutates raw trades.
+    """Bid/ask volume per (bar, display price row) over [start, end).
 
-    Price rows use floor division on exact 1e-8 units (intDiv truncates toward zero, so
-    negative remainders are corrected), matching footprint.bucket_price_units.
+    Whole minutes come from footprint_1m, edge minutes from raw trades; both are summed
+    exactly. Price rows use floor division on exact 1e-8 units (intDiv truncates toward
+    zero, so negative remainders are corrected), matching footprint.bucket_price_units.
     """
+    m0, m1 = rollup_split(start, end)
     ch = client()
     sql = f"""
-    SELECT
-      toStartOfInterval(event_time, INTERVAL {seconds} SECOND) AS bucket,
-      {PRICE_UNITS_SQL} AS price_units,
-      sumIf(quantity, aggressor_side='SELL') AS bid_qty,
-      sumIf(quantity, aggressor_side='BUY') AS ask_qty
-    FROM trades
-    WHERE symbol={{symbol:String}} AND exchange={{exchange:String}}
-      AND event_time >= {{start:DateTime64(3, 'UTC')}}
-      AND event_time < {{end:DateTime64(3, 'UTC')}}
+    SELECT bucket, price_units, sum(bid_qty), sum(ask_qty) FROM (
+      SELECT toDateTime(toStartOfInterval(minute, INTERVAL {seconds} SECOND), 'UTC') AS bucket, {PRICE_UNITS_SQL} AS price_units,
+             sum(bid_qty) AS bid_qty, sum(ask_qty) AS ask_qty
+      FROM footprint_1m
+      WHERE symbol={{symbol:String}} AND exchange={{exchange:String}} AND {ROLLUP_MINUTES}
+      GROUP BY bucket, price_units
+      UNION ALL
+      SELECT toDateTime(toStartOfInterval(event_time, INTERVAL {seconds} SECOND), 'UTC') AS bucket, {PRICE_UNITS_SQL} AS price_units,
+             toDecimal128(sumIf(quantity, aggressor_side='SELL'), 8) AS bid_qty, toDecimal128(sumIf(quantity, aggressor_side='BUY'), 8) AS ask_qty
+      FROM trades
+      WHERE symbol={{symbol:String}} AND exchange={{exchange:String}} AND {RAW_EDGES}
+      GROUP BY bucket, price_units
+    )
     GROUP BY bucket, price_units
     ORDER BY bucket, price_units
     """
     try:
         result = ch.query(
             sql,
-            parameters={
-                "step_units": aggregation_units,
-                "symbol": symbol,
-                "exchange": exchange,
-                "start": start,
-                "end": end,
-            },
+            parameters={"step_units": aggregation_units, "symbol": symbol, "exchange": exchange, "start": start, "end": end, "m0": m0, "m1": m1},
         )
         # clickhouse-connect already returns Decimal for Decimal columns; avoid re-parsing.
         buckets: dict[datetime, datetime] = {}
@@ -219,30 +272,29 @@ def query_price_profile(
     end: datetime,
     aggregation_units: int,
 ) -> list[PriceLevel]:
-    """Bid/ask volume per display price row over [start, end), summed from raw trades."""
+    """Bid/ask volume per display price row over [start, end) (rollup minutes + raw edges)."""
+    m0, m1 = rollup_split(start, end)
     ch = client()
     sql = f"""
-    SELECT
-      {PRICE_UNITS_SQL} AS price_units,
-      sumIf(quantity, aggressor_side='SELL') AS bid_qty,
-      sumIf(quantity, aggressor_side='BUY') AS ask_qty
-    FROM trades
-    WHERE symbol={{symbol:String}} AND exchange={{exchange:String}}
-      AND event_time >= {{start:DateTime64(3, 'UTC')}}
-      AND event_time < {{end:DateTime64(3, 'UTC')}}
+    SELECT price_units, sum(bid_qty), sum(ask_qty) FROM (
+      SELECT {PRICE_UNITS_SQL} AS price_units, sum(bid_qty) AS bid_qty, sum(ask_qty) AS ask_qty
+      FROM footprint_1m
+      WHERE symbol={{symbol:String}} AND exchange={{exchange:String}} AND {ROLLUP_MINUTES}
+      GROUP BY price_units
+      UNION ALL
+      SELECT {PRICE_UNITS_SQL} AS price_units,
+             toDecimal128(sumIf(quantity, aggressor_side='SELL'), 8) AS bid_qty, toDecimal128(sumIf(quantity, aggressor_side='BUY'), 8) AS ask_qty
+      FROM trades
+      WHERE symbol={{symbol:String}} AND exchange={{exchange:String}} AND {RAW_EDGES}
+      GROUP BY price_units
+    )
     GROUP BY price_units
     ORDER BY price_units
     """
     try:
         result = ch.query(
             sql,
-            parameters={
-                "step_units": aggregation_units,
-                "symbol": symbol,
-                "exchange": exchange,
-                "start": start,
-                "end": end,
-            },
+            parameters={"step_units": aggregation_units, "symbol": symbol, "exchange": exchange, "start": start, "end": end, "m0": m0, "m1": m1},
         )
         return [
             PriceLevel(int(price_units), Decimal(str(bid)), Decimal(str(ask)))
@@ -260,31 +312,34 @@ def query_bar_stats(
     start: datetime,
     end: datetime,
 ) -> dict[datetime, tuple[Decimal, Decimal, Decimal, Decimal, int]]:
-    """Per-candle OHLC from exact raw prices plus trade count.
+    """Per-candle OHLC and trade count (bars_1m minutes + raw edges).
 
-    Open/close use event time; trades sharing the same millisecond have no
-    documented sequence, so their relative order is not guaranteed.
+    Open and close follow trade order: event time, then aggregate trade ID for trades
+    sharing a millisecond.
     """
+    m0, m1 = rollup_split(start, end)
     ch = client()
     sql = f"""
-    SELECT
-      toStartOfInterval(event_time, INTERVAL {seconds} SECOND) AS bucket,
-      argMin(price, event_time) AS open,
-      max(price) AS high,
-      min(price) AS low,
-      argMax(price, event_time) AS close,
-      count() AS trades
-    FROM trades
-    WHERE symbol={{symbol:String}} AND exchange={{exchange:String}}
-      AND event_time >= {{start:DateTime64(3, 'UTC')}}
-      AND event_time < {{end:DateTime64(3, 'UTC')}}
+    SELECT bucket, argMinMerge(open), max(high), min(low), argMaxMerge(close), sum(trades) FROM (
+      SELECT toDateTime(toStartOfInterval(minute, INTERVAL {seconds} SECOND), 'UTC') AS bucket,
+             open, CAST(high AS Decimal(20, 8)) AS high, CAST(low AS Decimal(20, 8)) AS low, close, toUInt64(trades) AS trades
+      FROM bars_1m
+      WHERE symbol={{symbol:String}} AND exchange={{exchange:String}} AND {ROLLUP_MINUTES}
+      UNION ALL
+      SELECT toDateTime(toStartOfInterval(event_time, INTERVAL {seconds} SECOND), 'UTC') AS bucket,
+             argMinState(price, (event_time, agg_trade_id)) AS open, max(price) AS high, min(price) AS low,
+             argMaxState(price, (event_time, agg_trade_id)) AS close, count() AS trades
+      FROM trades
+      WHERE symbol={{symbol:String}} AND exchange={{exchange:String}} AND {RAW_EDGES}
+      GROUP BY bucket
+    )
     GROUP BY bucket
     ORDER BY bucket
     """
     try:
         result = ch.query(
             sql,
-            parameters={"symbol": symbol, "exchange": exchange, "start": start, "end": end},
+            parameters={"symbol": symbol, "exchange": exchange, "start": start, "end": end, "m0": m0, "m1": m1},
         )
         return {
             (
@@ -302,16 +357,20 @@ def query_delta(*, exchange: str, symbol: str, start: datetime, end: datetime) -
     """Aggressive buy minus aggressive sell quantity over [start, end)."""
     if end <= start:
         return Decimal("0")
+    m0, m1 = rollup_split(start, end)
     ch = client()
     try:
         result = ch.query(
-            """
-            SELECT sumIf(quantity, aggressor_side='BUY') - sumIf(quantity, aggressor_side='SELL')
-            FROM trades
-            WHERE symbol={symbol:String} AND exchange={exchange:String}
-              AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}
+            f"""
+            SELECT sum(delta) FROM (
+              SELECT sum(ask_qty) - sum(bid_qty) AS delta FROM footprint_1m
+              WHERE symbol={{symbol:String}} AND exchange={{exchange:String}} AND {ROLLUP_MINUTES}
+              UNION ALL
+              SELECT toDecimal128(sumIf(quantity, aggressor_side='BUY') - sumIf(quantity, aggressor_side='SELL'), 8) AS delta FROM trades
+              WHERE symbol={{symbol:String}} AND exchange={{exchange:String}} AND {RAW_EDGES}
+            )
             """,
-            parameters={"symbol": symbol, "exchange": exchange, "start": start, "end": end},
+            parameters={"symbol": symbol, "exchange": exchange, "start": start, "end": end, "m0": m0, "m1": m1},
         )
         return Decimal(str(result.result_rows[0][0]))
     finally:
@@ -585,8 +644,10 @@ def query_feed_gaps(
         ch.close()
 
 
-# Trade IDs are checked in blocks of this many: a block whose distinct count equals its ID
-# span is complete, so only blocks with holes are read row by row.
+# Trade IDs are checked in blocks of this many: a block whose distinct count (groupBitmap:
+# exact, and far cheaper than uniqExact) equals its ID span is complete, so only blocks with
+# holes are read row by row. A block's first/last trade time is its min/max event time:
+# Binance aggregate trade times never decrease as IDs increase.
 ID_BLOCK = 100_000
 
 IdBlock = tuple[int, int, int, int, datetime, datetime]  # first id, last id, rows, distinct ids, first time, last time
@@ -622,7 +683,7 @@ def query_trade_id_gaps(*, exchange: str, symbol: str, start: datetime, end: dat
             for _, first, last, rows, distinct, first_time, last_time in ch.query(
                 f"""
                 SELECT intDiv(agg_trade_id, {{block:UInt64}}) AS block, min(agg_trade_id), max(agg_trade_id), count(),
-                       uniqExact(agg_trade_id), argMin(event_time, agg_trade_id), argMax(event_time, agg_trade_id)
+                       groupBitmap(agg_trade_id), min(event_time), max(event_time)
                 {window}
                 GROUP BY block ORDER BY block
                 """,
@@ -758,6 +819,51 @@ async def feed_status(request: Request, exchange: str = Query(default=DEFAULT_EX
     }
 
 
+def compute_footprint_bars(
+    *,
+    exchange: str,
+    symbol: str,
+    seconds: int,
+    first_epoch: int,
+    end_epoch: int,
+    aggregation_units: int,
+    imbalance_ratio: Decimal,
+    stacked_minimum: int,
+    value_area_percent: Decimal,
+) -> tuple[list[FootprintBar], dict[datetime, tuple[Decimal, Decimal, Decimal, Decimal, int]]]:
+    """Footprint bars (one per interval, empty ones included) and OHLC stats over
+    [first_epoch, end_epoch). Blocking: call it from a worker thread."""
+    query_start = datetime.fromtimestamp(first_epoch, timezone.utc)
+    query_end = datetime.fromtimestamp(end_epoch, timezone.utc)
+    rows = query_aggregated_rows(
+        exchange=exchange, symbol=symbol, seconds=seconds, start=query_start, end=query_end, aggregation_units=aggregation_units,
+    )
+    bar_stats = query_bar_stats(exchange=exchange, symbol=symbol, seconds=seconds, start=query_start, end=query_end)
+    grouped: dict[datetime, list[PriceLevel]] = {}
+    for bucket, price_units, bid, ask in rows:
+        grouped.setdefault(bucket, []).append(PriceLevel(price_units, bid, ask))
+    bars = [
+        build_bar(
+            bucket,
+            grouped.get(bucket, ()),
+            price_step_units=aggregation_units,
+            imbalance_ratio=imbalance_ratio,
+            stacked_minimum=stacked_minimum,
+            value_area_percent=value_area_percent,
+        )
+        for bucket in (datetime.fromtimestamp(epoch, timezone.utc) for epoch in range(first_epoch, end_epoch, seconds))
+    ]
+    return bars, bar_stats
+
+
+def _day_tokens(**kwargs: Any) -> dict:
+    ch = client()
+    try:
+        return bar_cache.day_tokens(ch, **kwargs)
+    finally:
+        ch.close()
+
+
 async def build_footprint_bars(
     *,
     exchange: str,
@@ -777,44 +883,41 @@ async def build_footprint_bars(
     list[Decimal],
     list[datetime],
 ]:
-    """Bars for [first_epoch, end_epoch) with OHLC stats and session-anchored CVD per bar."""
-    query_start = datetime.fromtimestamp(first_epoch, timezone.utc)
-    query_end = datetime.fromtimestamp(end_epoch, timezone.utc)
-    rows, bar_stats = await asyncio.gather(
-        asyncio.to_thread(
-            query_aggregated_rows,
-            exchange=exchange, symbol=symbol,
-            seconds=seconds,
-            start=query_start,
-            end=query_end,
-            aggregation_units=aggregation_units,
-        ),
-        asyncio.to_thread(
-            query_bar_stats,
-            exchange=exchange, symbol=symbol,
-            seconds=seconds,
-            start=query_start,
-            end=query_end,
-        ),
+    """Bars for [first_epoch, end_epoch) with OHLC stats and session-anchored CVD per bar.
+
+    Whole UTC days that are over come from the bar cache (validated against that day's
+    trades) or are built once and cached; the rest is built on request. Building runs in
+    worker threads so the event loop keeps serving other requests.
+    """
+    common = dict(
+        exchange=exchange, symbol=symbol, seconds=seconds, aggregation_units=aggregation_units,
+        imbalance_ratio=imbalance_ratio, stacked_minimum=stacked_minimum, value_area_percent=value_area_percent,
     )
+    pieces: list[tuple[list[FootprintBar], dict]] = []
+    days = bar_cache.closed_days(first_epoch, end_epoch) if 86_400 % seconds == 0 and trade_rollups_ready() else []
+    covered_until = first_epoch
+    if days:
+        tokens = await asyncio.to_thread(_day_tokens, exchange=exchange, symbol=symbol, days=days)
+        parameters = (str(imbalance_ratio), stacked_minimum, str(value_area_percent))
+        keys = [bar_cache.cache_key(exchange=exchange, symbol=symbol, seconds=seconds, units=aggregation_units, parameters=parameters, day=day) for day in days]
+        cached = await bar_cache.get_many(keys, [tokens[day] for day in days])
+        for day, key, encoded in zip(days, keys, cached):
+            if encoded is None:
+                day_start = int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp())
+                value = await asyncio.to_thread(compute_footprint_bars, **common, first_epoch=day_start, end_epoch=day_start + 86_400)
+                await bar_cache.put(key, tokens[day], bar_cache.encode_day(*value))
+            else:
+                value = await asyncio.to_thread(bar_cache.decode_day, encoded)
+            pieces.append(value)
+        last = days[-1]
+        covered_until = int(datetime(last.year, last.month, last.day, tzinfo=timezone.utc).timestamp()) + 86_400
+    if covered_until < end_epoch:
+        pieces.append(await asyncio.to_thread(compute_footprint_bars, **common, first_epoch=max(first_epoch, covered_until), end_epoch=end_epoch))
 
-    grouped: dict[datetime, list[PriceLevel]] = {}
-    for bucket, price_units, bid, ask in rows:
-        grouped.setdefault(bucket, []).append(PriceLevel(price_units, bid, ask))
-
-    bars: list[FootprintBar] = []
-    for epoch in range(first_epoch, end_epoch, seconds):
-        bucket = datetime.fromtimestamp(epoch, timezone.utc)
-        bars.append(
-            build_bar(
-                bucket,
-                grouped.get(bucket, ()),
-                price_step_units=aggregation_units,
-                imbalance_ratio=imbalance_ratio,
-                stacked_minimum=stacked_minimum,
-                value_area_percent=value_area_percent,
-            )
-        )
+    range_start = datetime.fromtimestamp(first_epoch, timezone.utc)
+    range_end = datetime.fromtimestamp(end_epoch, timezone.utc)
+    bars = [bar for piece_bars, _ in pieces for bar in piece_bars if range_start <= bar.start < range_end]
+    bar_stats = {start: value for _, piece_stats in pieces for start, value in piece_stats.items() if range_start <= start < range_end}
 
     # Cumulative volume delta anchored at each session start: the delta traded between the
     # session start and the first loaded bar of that session, plus each bar's delta.
@@ -1090,7 +1193,7 @@ async def signals(
         session_timezone=session_timezone, session_start_hour=session_start_hour,
     )
     window_start = datetime.fromtimestamp(first_epoch, timezone.utc)
-    found = [signal for signal in detect_signals(signal_bars, parameters) if signal.time >= window_start]
+    found = [signal for signal in await asyncio.to_thread(detect_signals, signal_bars, parameters) if signal.time >= window_start]
 
     resting: dict[tuple[datetime, int], tuple[Decimal, Decimal]] = {}
     snapshots: dict[datetime, int] = {}

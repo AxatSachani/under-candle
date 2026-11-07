@@ -289,7 +289,7 @@ class AlertEngine:
                 first_epoch=int(bar_start.timestamp()), end_epoch=int(bar_start.timestamp()) + seconds,
                 aggregation_units=units, parameters=parameters,
             )
-            found = [signal for signal in detect_signals(bars, parameters) if signal.time == bar_start and not signal.provisional]
+            found = [signal for signal in await asyncio.to_thread(detect_signals, bars, parameters) if signal.time == bar_start and not signal.provisional]
             for signal in found:
                 agreement = (signal.mtf or {}).get("flow_agreement", "unknown")
                 for rule in rules:

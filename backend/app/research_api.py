@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+import logging
+import time
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
+import numpy as np
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -24,9 +27,13 @@ from .research import (
 )
 from .signals import SignalParameters, detect_signals
 
+logger = logging.getLogger("orderflow.research")
+
 router = APIRouter()
 
 MAX_RESEARCH_BARS = 20_000
+# Research jobs are CPU-heavy; at most this many run at once per API process (others wait).
+RESEARCH_SLOTS = asyncio.Semaphore(2)
 MAX_TRADES_RETURNED = 2_000
 DISCLAIMER = (
     "Research on stored history only. Past results in a small sample do not predict future results; "
@@ -103,6 +110,121 @@ class ClickHousePriceSource:
         self.ch.close()
 
 
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+class ChunkedPriceSource:
+    """PriceSource that streams stored trades in fixed time chunks and answers in memory.
+
+    A backtest walks forward in time and asks several questions per simulated trade; asking
+    ClickHouse each one costs a round trip. Here each chunk is fetched once (RowBinary) as two
+    numpy arrays (epoch milliseconds and price in 1e-8 units, in time order) and kept while still
+    needed, so a month is streamed roughly once and every answer is a vectorised search.
+    Answers equal ClickHousePriceSource and research.ListPriceSource exactly (integers only).
+    """
+
+    CHUNK_SECONDS = 6 * 3600
+    KEEP_CHUNKS = 3
+
+    def __init__(self, market: Market, *, client: Any = None):
+        self.market = market
+        self.ch = client if client is not None else api.client()
+        self.chunks: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        self.queries = 0
+
+    def _chunk(self, index: int) -> tuple[np.ndarray, np.ndarray]:
+        cached = self.chunks.get(index)
+        if cached is not None:
+            return cached
+        start = EPOCH + timedelta(seconds=index * self.CHUNK_SECONDS)
+        self.queries += 1
+        # RowBinary of two Int64 columns is exactly 16 little-endian bytes per trade, read
+        # into numpy without decoding each value in Python.
+        raw = self.ch.raw_query(
+            """
+            SELECT toUnixTimestamp64Milli(event_time) AS ms, toInt64(price * 100000000) AS units FROM trades
+            WHERE exchange = {exchange:String} AND symbol = {symbol:String}
+              AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}
+            ORDER BY ms
+            """,
+            parameters={"exchange": self.market.exchange, "symbol": self.market.symbol,
+                        "start": start, "end": start + timedelta(seconds=self.CHUNK_SECONDS)},
+            fmt="RowBinary",
+        )
+        rows = np.frombuffer(raw, dtype=[("ms", "<i8"), ("units", "<i8")])
+        chunk = (np.ascontiguousarray(rows["ms"]), np.ascontiguousarray(rows["units"]))
+        self.chunks[index] = chunk
+        # The walk is forward in time: drop the oldest chunks beyond the few still in use.
+        for old in sorted(self.chunks)[:-self.KEEP_CHUNKS]:
+            if old < index:
+                del self.chunks[old]
+        return chunk
+
+    def _slices(self, start_ms: int, end_ms: int, *, inclusive: bool = False):
+        """(times, units) array slices covering [start_ms, end_ms) (or [start, end] when
+        inclusive), in time order."""
+        last = end_ms if inclusive else end_ms - 1
+        if last < start_ms:
+            return
+        span = self.CHUNK_SECONDS * 1000
+        for index in range(start_ms // span, last // span + 1):
+            times, units = self._chunk(index)
+            first, stop = np.searchsorted(times, start_ms, "left"), np.searchsorted(times, last, "right")
+            if first < stop:
+                yield times[first:stop], units[first:stop]
+
+    @staticmethod
+    def _ms(time: datetime) -> int:
+        return (time - EPOCH) // timedelta(milliseconds=1)
+
+    @staticmethod
+    def _time(ms) -> datetime:
+        return EPOCH + timedelta(milliseconds=int(ms))
+
+    @staticmethod
+    def _price(units) -> Decimal:
+        return Decimal(int(units)).scaleb(-8)
+
+    def _bounds(self, start_ms: int, end_ms: int, *, inclusive: bool = False) -> tuple[int | None, int | None]:
+        low = high = None
+        for _, units in self._slices(start_ms, end_ms, inclusive=inclusive):
+            part_low, part_high = int(units.min()), int(units.max())
+            low = part_low if low is None or part_low < low else low
+            high = part_high if high is None or part_high > high else high
+        return low, high
+
+    def tick_at(self, time: datetime) -> Tick:
+        ms = self._ms(time)
+        low, high = self._bounds(ms, ms, inclusive=True)
+        return Tick(time, self._price(low), self._price(high))
+
+    def first_tick(self, start: datetime, end: datetime) -> Tick | None:
+        for times, _ in self._slices(self._ms(start), self._ms(end)):
+            return self.tick_at(self._time(times[0]))
+        return None
+
+    def _first(self, start_ms: int, end_ms: int, below: int | None, above: int | None) -> int | None:
+        for times, units in self._slices(start_ms, end_ms):
+            hits = (units <= below) if below is not None else (units >= above)
+            position = int(hits.argmax())
+            if hits[position]:
+                return int(times[position])
+        return None
+
+    def first_cross(self, start, end, *, at_or_below=None, at_or_above=None):
+        start_ms, end_ms = self._ms(start), self._ms(end)
+        below = None if at_or_below is None else self._first(start_ms, end_ms, int(at_or_below.scaleb(8)), None)
+        above = None if at_or_above is None else self._first(start_ms, end_ms, None, int(at_or_above.scaleb(8)))
+        return (None if below is None else self._time(below)), (None if above is None else self._time(above))
+
+    def extremes(self, start, end):
+        low, high = self._bounds(self._ms(start), self._ms(end), inclusive=True)
+        return self._price(low), self._price(high)
+
+    def close(self) -> None:
+        self.ch.close()
+
+
 def _number(value: object) -> object:
     """Decimals as strings (exact), floats rounded for display, tuples as lists."""
     if isinstance(value, Decimal):
@@ -134,6 +256,12 @@ def _range(market: Market, interval: str, start: datetime, end: datetime) -> tup
 
 
 async def _load(market: Market, interval: str, aggregation: str, start: datetime, end: datetime):
+    async with RESEARCH_SLOTS:
+        return await _load_unthrottled(market, interval, aggregation, start, end)
+
+
+async def _load_unthrottled(market: Market, interval: str, aggregation: str, start: datetime, end: datetime):
+    started = time.perf_counter()
     seconds, first_epoch, end_epoch = _range(market, interval, start, end)
     units = aggregation_to_units(api.parse_aggregation(aggregation, market.exchange))
     parameters = SignalParameters()
@@ -141,10 +269,16 @@ async def _load(market: Market, interval: str, aggregation: str, start: datetime
         exchange=market.exchange, symbol=market.symbol, seconds=seconds, first_epoch=first_epoch, end_epoch=end_epoch,
         aggregation_units=units, parameters=parameters,
     )
+    loaded = time.perf_counter()
     range_start = datetime.fromtimestamp(first_epoch, timezone.utc)
     range_end = datetime.fromtimestamp(end_epoch, timezone.utc)
-    signals = [signal for signal in detect_signals(bars, parameters) if range_start <= signal.time < range_end]
+    signals = [signal for signal in await asyncio.to_thread(detect_signals, bars, parameters) if range_start <= signal.time < range_end]
+    detected = time.perf_counter()
     gaps = await asyncio.to_thread(api.query_data_gaps, market=market, start=bars[0].start if bars else range_start, end=range_end)
+    logger.info(
+        "research load %s %s x %s: %d bars in %.1fs, %d signals in %.1fs, gaps in %.1fs",
+        market.exchange, interval, aggregation, len(bars), loaded - started, len(signals), detected - loaded, time.perf_counter() - detected,
+    )
     in_range = [bar for bar in bars if bar.start >= range_start]
     coverage = {
         "start": range_start.isoformat(),
@@ -156,6 +290,32 @@ async def _load(market: Market, interval: str, aggregation: str, start: datetime
         "gap_detection": "exact trade-ID gaps" if market.trade_ids else "order book silences >= 10 s (the feed has no trade IDs)",
     }
     return bars, signals, gaps, range_end, coverage
+
+
+async def prewarm_loop() -> None:
+    """Keep the bar cache warm for recent closed days with common research settings, so the
+    first month-long request is fast. Runs in the ingesting backend: at start, then hourly."""
+    while True:
+        for item in (part.strip() for part in api.settings.research_prewarm.split(",") if part.strip()):
+            try:
+                interval, aggregation = item.split(":")
+                market = api.MARKETS[api.DEFAULT_EXCHANGE]
+                seconds = api.INTERVALS[interval]
+                units = aggregation_to_units(api.parse_aggregation(aggregation, market.exchange))
+                today = int(datetime.now(timezone.utc).timestamp()) // 86_400 * 86_400
+                started = time.perf_counter()
+                await api.build_footprint_bars(
+                    exchange=market.exchange, symbol=market.symbol, seconds=seconds,
+                    first_epoch=today - api.settings.research_prewarm_days * 86_400, end_epoch=today, aggregation_units=units,
+                    imbalance_ratio=api.DEFAULT_IMBALANCE_RATIO, stacked_minimum=api.DEFAULT_STACKED_MINIMUM,
+                    value_area_percent=api.DEFAULT_VALUE_AREA_PERCENT, session_timezone="UTC", session_start_hour=0,
+                )
+                logger.info("Research cache warm for %s (%d days) in %.1fs", item, api.settings.research_prewarm_days, time.perf_counter() - started)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Research cache warm-up for %s failed", item)
+        await asyncio.sleep(3600)
 
 
 @router.get("/api/v1/research/signal-stats")
@@ -255,13 +415,17 @@ async def backtest(request: BacktestRequest) -> dict[str, object]:
     bars, signals, gaps, range_end, coverage = await _load(market, request.interval, request.aggregation, request.start, request.end)
 
     def simulate():
-        prices = ClickHousePriceSource(market)
+        prices = ChunkedPriceSource(market)
         try:
             return run_backtest(bars, signals, rules, prices, tick=market.price_tick, data_end=range_end, gaps=gaps), prices.queries
         finally:
             prices.close()
 
-    result, queries = await asyncio.to_thread(simulate)
+    async with RESEARCH_SLOTS:
+        simulated = time.perf_counter()
+        result, queries = await asyncio.to_thread(simulate)
+        logger.info("research backtest: %d trades simulated in %.1fs (%d chunk queries)", len(result.trades), time.perf_counter() - simulated, queries)
+    responding = time.perf_counter()
     equity = Decimal(0)
     equity_r = Decimal(0)
     curve = []
@@ -269,7 +433,7 @@ async def backtest(request: BacktestRequest) -> dict[str, object]:
         equity += trade.net
         equity_r += trade.r
         curve.append({"time": trade.exit_time.isoformat(), "net": _number(equity), "r": _number(equity_r)})
-    return {
+    response = {
         "exchange": market.exchange,
         "symbol": market.symbol,
         "interval": request.interval,
@@ -297,3 +461,5 @@ async def backtest(request: BacktestRequest) -> dict[str, object]:
         ],
         "disclaimer": DISCLAIMER,
     }
+    logger.info("research backtest response built in %.1fs", time.perf_counter() - responding)
+    return response

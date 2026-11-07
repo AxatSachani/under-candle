@@ -7,3 +7,4 @@ pydantic-settings>=2.5,<3
 orjson>=3.10,<4
 asyncpg>=0.29,<1
 PyJWT[crypto]>=2.8,<3
+numpy>=1.26,<3

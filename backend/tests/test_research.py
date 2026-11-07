@@ -135,3 +135,51 @@ def test_signal_outcomes_signed_moves_and_baseline() -> None:
     assert result["baseline"]["bullish"]["1"]["hit_rate"] == 1.0
     # The last bar has no following bar, so the 1-bar baseline uses bars 0..8.
     assert result["baseline"]["bullish"]["1"]["count"] == 9
+
+
+@pytest.mark.parametrize("chunk_seconds", [60, 7, 3600])
+def test_chunked_price_source_equals_the_reference_across_chunk_edges(chunk_seconds: int) -> None:
+    """The streaming source must answer every question exactly like ListPriceSource,
+    including windows that span chunk boundaries and several trades in one millisecond."""
+    import random
+    from datetime import timedelta as td
+
+    from app.markets import MARKETS
+    from app.research_api import EPOCH, ChunkedPriceSource
+
+    rng = random.Random(7)
+    base = datetime(2026, 10, 1, 5, 59, tzinfo=timezone.utc)
+    trades, ms = [], 0
+    for _ in range(4000):
+        ms += rng.choice([0, 0, 1, 7, 250, 4000])  # bursts within one millisecond
+        trades.append((base + td(milliseconds=ms), Decimal(75000) + Decimal(rng.randint(-300, 300)) / 10))
+
+    class FakeClient:
+        def raw_query(self, sql, parameters, fmt):
+            import struct
+
+            assert fmt == "RowBinary"
+            start, end = parameters["start"], parameters["end"]
+            rows = sorted(((t - EPOCH) // td(milliseconds=1), int(p * 100_000_000)) for t, p in trades if start <= t < end)
+            return b"".join(struct.pack("<qq", ms, units) for ms, units in rows)
+
+        def close(self):
+            pass
+
+    class SmallChunks(ChunkedPriceSource):
+        CHUNK_SECONDS = chunk_seconds  # small chunks put many boundaries inside the data
+
+    chunked = SmallChunks(MARKETS["BINANCE_USDM"], client=FakeClient())
+    reference = ListPriceSource(trades)
+    end = trades[-1][0]
+    for _ in range(300):
+        start = base + td(milliseconds=rng.randint(0, ms))
+        stop = start + td(milliseconds=rng.randint(0, 200_000))
+        assert chunked.first_tick(start, stop) == reference.first_tick(start, stop)
+        low, high = Decimal(75000) - rng.randint(0, 30), Decimal(75000) + rng.randint(0, 30)
+        assert chunked.first_cross(start, stop, at_or_below=low, at_or_above=high) == reference.first_cross(start, stop, at_or_below=low, at_or_above=high)
+        assert chunked.first_cross(start, stop, at_or_above=high) == reference.first_cross(start, stop, at_or_above=high)
+        tick = reference.first_tick(start, stop)
+        if tick is not None:
+            assert chunked.tick_at(tick.time) == reference.tick_at(tick.time)
+            assert chunked.extremes(tick.time, min(stop, end)) == reference.extremes(tick.time, min(stop, end))

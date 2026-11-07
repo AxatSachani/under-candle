@@ -20,7 +20,10 @@ class FakeClickHouse:
 
     def command(self, statement):
         self.commands.append(statement)
-        # Rollup backfill checks: report an empty snapshots table so nothing is copied.
+        # Rollup backfill checks: trade rollups are already verified, and the snapshots table
+        # is empty, so nothing is copied.
+        if "rollup_state" in statement:
+            return 1
         return 0 if statement.strip().startswith("SELECT count()") else None
 
     def close(self) -> None:
@@ -191,3 +194,44 @@ def test_a_failing_listener_does_not_stop_ingestion(monkeypatch) -> None:
         assert storage.status()["inserted"] == 1 and storage.listener_errors == 1 and len(redis.published) == 1
 
     asyncio.run(run())
+
+
+def test_bar_cache_rejects_tampered_or_stale_entries() -> None:
+    from app import bar_cache
+
+    sealed = bar_cache.seal((10, "2.5"), ["bars"])
+    assert bar_cache.unseal(sealed, (10, "2.5")) == ["bars"]
+    assert bar_cache.unseal(sealed, (11, "2.6")) is None, "new trades for the day invalidate it"
+    tampered = sealed[:-1] + bytes([sealed[-1] ^ 1])
+    assert bar_cache.unseal(tampered, (10, "2.5")) is None, "a modified entry is never unpickled"
+    assert bar_cache.unseal(b"junk", (10, "2.5")) is None
+
+
+def test_only_days_that_ended_are_cacheable() -> None:
+    from datetime import date, datetime, timezone
+
+    from app import bar_cache
+
+    now = datetime(2026, 11, 7, 0, 3, tzinfo=timezone.utc)  # 3 minutes after midnight
+    first = int(datetime(2026, 11, 5, 12, tzinfo=timezone.utc).timestamp())
+    end = int(now.timestamp())
+    assert bar_cache.closed_days(first, end, now) == [date(2026, 11, 5)], "11-06 ended under 5 minutes ago"
+    assert bar_cache.closed_days(first, end, datetime(2026, 11, 7, 0, 6, tzinfo=timezone.utc)) == [date(2026, 11, 5), date(2026, 11, 6)]
+
+
+def test_cached_bars_decode_to_exactly_the_built_bars() -> None:
+    from datetime import datetime, timezone
+    from decimal import Decimal
+
+    from app import bar_cache
+    from app.footprint import PriceLevel, build_bar
+
+    start = datetime(2026, 11, 5, 10, 0, tzinfo=timezone.utc)
+    levels = [PriceLevel(7_500_000_000_000 + i * 100_000_000, Decimal(f"{i * 0.731:.8f}").quantize(Decimal("0.00000001")), Decimal(f"{(9 - i) * 1.137:.8f}").quantize(Decimal("0.00000001"))) for i in range(10)]
+    bars = [build_bar(start, levels, price_step_units=100_000_000), build_bar(start.replace(minute=5), [], price_step_units=100_000_000)]
+    stats = {start: (Decimal("75000.10000000"), Decimal("75009.00000000"), Decimal("74999.90000000"), Decimal("75003.20000000"), 42)}
+    decoded_bars, decoded_stats = bar_cache.decode_day(bar_cache.encode_day(bars, stats))
+    assert decoded_bars == bars and decoded_stats == stats
+    # Same exponent as ClickHouse Decimal(38, 8), so text output is unchanged too.
+    assert [str(level.bid) for level in decoded_bars[0].levels] == [str(level.bid) for level in bars[0].levels]
+    assert any(level.buy_imbalance or level.sell_imbalance for level in decoded_bars[0].levels)

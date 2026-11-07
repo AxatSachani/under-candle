@@ -411,13 +411,17 @@ def higher_timeframe_context(bars: list[SignalBar], index: int, higher_seconds: 
     before = Decimal(0)
     previous = Decimal(0)
     previous_count = 0
-    for item in bars[:index]:
+    # Bars are in time order: walk back from the signal bar and stop once past the previous
+    # higher bar (only those two higher bars matter).
+    for item in reversed(bars[:index]):
         item_bucket = int(item.start.timestamp()) // higher_seconds * higher_seconds
         if item_bucket == bucket:
             before += item.delta
         elif item_bucket == previous_bucket:
             previous += item.delta
             previous_count += 1
+        elif item_bucket < previous_bucket:
+            break
     complete = previous_count == higher_seconds // bar.seconds
     return {
         "higher_seconds": higher_seconds,

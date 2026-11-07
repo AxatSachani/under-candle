@@ -140,9 +140,55 @@ class Storage:
         )
         logger.info("Order book rollup backfill complete")
 
+    def backfill_trade_rollups(self) -> None:
+        """Fill footprint_1m / bars_1m from all stored trades once, then verify them.
+
+        Runs at startup before any writer or feed starts (and must not overlap an archive
+        import), so no trade can reach the rollups through the materialized views while
+        history is copied. Interrupted or unverified runs are redone from scratch: the
+        derived tables are cleared first, raw trades are never touched. Until the state row
+        exists, every query reads raw trades.
+        """
+        if int(self.ch.command("SELECT count() FROM rollup_state FINAL WHERE name = 'trades_1m'")):
+            return
+        logger.info("Backfilling per-minute trade rollups from stored trades")
+        self.ch.command("TRUNCATE TABLE footprint_1m")
+        self.ch.command("TRUNCATE TABLE bars_1m")
+        self.ch.command(
+            """
+            INSERT INTO footprint_1m
+            SELECT toStartOfMinute(event_time) AS minute, exchange, symbol, price,
+                   toDecimal128(sumIf(quantity, aggressor_side = 'SELL'), 8), toDecimal128(sumIf(quantity, aggressor_side = 'BUY'), 8),
+                   countIf(aggressor_side = 'SELL'), countIf(aggressor_side = 'BUY')
+            FROM trades GROUP BY minute, exchange, symbol, price
+            """
+        )
+        self.ch.command(
+            """
+            INSERT INTO bars_1m
+            SELECT toStartOfMinute(event_time) AS minute, exchange, symbol,
+                   argMinState(price, (event_time, agg_trade_id)), max(price), min(price),
+                   argMaxState(price, (event_time, agg_trade_id)), count()
+            FROM trades GROUP BY minute, exchange, symbol
+            """
+        )
+        raw = self.ch.query("SELECT count(), sum(quantity), sumIf(quantity, aggressor_side = 'BUY') FROM trades").result_rows[0]
+        footprint = self.ch.query("SELECT sum(bid_trades + ask_trades), sum(bid_qty + ask_qty), sum(ask_qty) FROM footprint_1m").result_rows[0]
+        bars = self.ch.query("SELECT sum(trades) FROM bars_1m").result_rows[0][0]
+        if not (int(raw[0]) == int(footprint[0]) == int(bars) and raw[1] == footprint[1] and raw[2] == footprint[2]):
+            logger.error("Trade rollup check failed (raw %s, footprint %s, bars %s); queries keep using raw trades", raw, footprint, bars)
+            return
+        self.ch.insert(
+            "rollup_state", [["trades_1m", datetime.now(timezone.utc), f"{raw[0]} trades, {raw[1]} BTC"]],
+            column_names=["name", "completed_at", "detail"],
+        )
+        logger.info("Trade rollups complete and verified: %s trades", raw[0])
+
     async def start(self):
         await asyncio.to_thread(self.apply_migrations)
         await asyncio.to_thread(self.backfill_rollups)
+        if settings.ingest_enabled:
+            await asyncio.to_thread(self.backfill_trade_rollups)
         self.running = True
         self.trades.task = asyncio.create_task(self._writer(self.trades))
         self.books.task = asyncio.create_task(self._writer(self.books))

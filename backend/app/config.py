@@ -51,6 +51,12 @@ class Settings(BaseSettings):
     auth_allowed_emails: str = ""
     # Research requests per user per minute (they scan up to months of trades).
     research_rate_per_minute: int = 20
+    # Signs cached research bars in Redis; set it in production so every API process shares
+    # the cache (empty = a random key per process).
+    cache_signing_key: str = ""
+    # Closed days of research bars kept warm in the cache: "interval:row size" pairs, and how far back.
+    research_prewarm: str = "5m:1"
+    research_prewarm_days: int = 30
     max_alert_rules_per_user: int = 100
 
     @property
