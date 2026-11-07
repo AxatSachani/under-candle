@@ -10,6 +10,7 @@ import {
   REPLAY_SPEEDS,
   advanceClock,
   barsSince,
+  findNakedPocs,
   formatQuantity,
   indexHeatmap,
   indexProfile,
@@ -56,6 +57,7 @@ import { TimeAndSales } from "./components/time-and-sales";
 const Footprint = memo(FootprintCanvas);
 const EMPTY_ORDERS: LargeOrder[] = [];
 const EMPTY_SIGNALS: OrderFlowSignal[] = [];
+const EMPTY_LEVELS: { price: number; from: number; label: string }[] = [];
 
 const DEFAULT_EXCHANGE = "BINANCE_USDM";
 const INTERVALS = ["1m", "3m", "5m", "15m", "30m", "1h"] as const;
@@ -101,12 +103,14 @@ type Settings = {
   statsTable: boolean;
   showBook: boolean;
   showProfile: boolean;
+  showVwap: boolean;
+  showNakedPocs: boolean;
 };
 
 const DEFAULT_SETTINGS: Settings = {
   exchange: DEFAULT_EXCHANGE, interval: "5m", aggregation: "10", history: "100", view: "cluster", showHeatmap: false, brightness: 25,
   bigTrades: {}, showSignals: true, signalKinds: SIGNAL_KINDS, notify: { sound: true, desktop: false },
-  panes: ["delta", "cvd"], statsTable: false, showBook: true, showProfile: true,
+  panes: ["delta", "cvd"], statsTable: false, showBook: true, showProfile: true, showVwap: true, showNakedPocs: true,
 };
 
 /** Settings from a stored document (account or browser), each field validated. */
@@ -139,6 +143,8 @@ function parseSettings(stored: Partial<Settings> | null): Settings {
       statsTable: typeof stored.statsTable === "boolean" ? stored.statsTable : DEFAULT_SETTINGS.statsTable,
       showBook: typeof stored.showBook === "boolean" ? stored.showBook : DEFAULT_SETTINGS.showBook,
       showProfile: typeof stored.showProfile === "boolean" ? stored.showProfile : DEFAULT_SETTINGS.showProfile,
+      showVwap: typeof stored.showVwap === "boolean" ? stored.showVwap : DEFAULT_SETTINGS.showVwap,
+      showNakedPocs: typeof stored.showNakedPocs === "boolean" ? stored.showNakedPocs : DEFAULT_SETTINGS.showNakedPocs,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -217,6 +223,8 @@ export default function Home() {
   const [statsTable, setStatsTable] = useState(DEFAULT_SETTINGS.statsTable);
   const [showBook, setShowBook] = useState(DEFAULT_SETTINGS.showBook);
   const [showProfile, setShowProfile] = useState(DEFAULT_SETTINGS.showProfile);
+  const [showVwap, setShowVwap] = useState(DEFAULT_SETTINGS.showVwap);
+  const [showNakedPocs, setShowNakedPocs] = useState(DEFAULT_SETTINGS.showNakedPocs);
   const [bookRows, setBookRows] = useState<BookRows | null>(null);
   const [brightness, setBrightness] = useState(DEFAULT_SETTINGS.brightness);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -284,6 +292,8 @@ export default function Home() {
     setStatsTable(saved.statsTable);
     setShowBook(saved.showBook);
     setShowProfile(saved.showProfile);
+    setShowVwap(saved.showVwap);
+    setShowNakedPocs(saved.showNakedPocs);
   }, []);
 
   useEffect(() => {
@@ -305,6 +315,8 @@ export default function Home() {
     setStatsTable(saved.statsTable);
     setShowBook(saved.showBook);
     setShowProfile(saved.showProfile);
+    setShowVwap(saved.showVwap);
+    setShowNakedPocs(saved.showNakedPocs);
     const linked = Boolean(query.get("interval") || query.get("replay"));
     // The account's settings follow the user across devices (a research link keeps its own view).
     void apiFetch("/api/v1/me/settings", { cache: "no-store" })
@@ -326,7 +338,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!settingsLoaded) return undefined;
-    const settings: Settings = { exchange, interval, aggregation, history, view, showHeatmap, brightness, bigTrades: bigTradesBy, showSignals, signalKinds, notify, panes, statsTable, showBook, showProfile };
+    const settings: Settings = { exchange, interval, aggregation, history, view, showHeatmap, brightness, bigTrades: bigTradesBy, showSignals, signalKinds, notify, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs };
     try {
       window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch {
@@ -337,7 +349,7 @@ export default function Home() {
       void apiFetch("/api/v1/me/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(settings) }).catch(() => undefined);
     }, 1_000);
     return () => window.clearTimeout(timer);
-  }, [settingsLoaded, exchange, interval, aggregation, history, view, showHeatmap, brightness, bigTradesBy, showSignals, signalKinds, notify, panes, statsTable, showBook, showProfile]);
+  }, [settingsLoaded, exchange, interval, aggregation, history, view, showHeatmap, brightness, bigTradesBy, showSignals, signalKinds, notify, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs]);
 
   useEffect(() => {
     let active = true;
@@ -761,6 +773,7 @@ export default function Home() {
     [heatmap, showHeatmap, step, interval],
   );
   const sessionRows = useMemo(() => indexProfile(profile, step), [profile, step]);
+  const nakedPocs = useMemo(() => findNakedPocs(data?.session_profiles ?? [], bars, step), [data, bars, step]);
   const visibleSignals = useMemo(() => signals.filter((signal) => signalKinds.includes(signal.kind)), [signals, signalKinds]);
   // Outages where trades were recovered by ID only lack the order book; the footprint is complete.
   const tradeGaps = useMemo(() => gaps.filter((gap) => gap.trades_complete !== true), [gaps]);
@@ -832,7 +845,7 @@ export default function Home() {
     ["Today 00:00 UTC", () => Math.floor(Date.now() / 86_400_000) * 86_400_000],
     ["Yesterday 00:00 UTC", () => Math.floor(Date.now() / 86_400_000) * 86_400_000 - 86_400_000],
   ];
-  const layerCount = [showHeatmap, showSignals, bigTrades !== "off", showBook, showProfile].filter(Boolean).length;
+  const layerCount = [showHeatmap, showSignals, bigTrades !== "off", showVwap, showNakedPocs, showBook, showProfile].filter(Boolean).length;
   const direction = stats.change >= 0 ? "up" : "down";
 
   return (
@@ -883,6 +896,14 @@ export default function Home() {
               <label className="switch-row">
                 <input type="checkbox" checked={showSignals} onChange={(event) => setShowSignals(event.target.checked)} />
                 <span><b>Order-flow signals {showSignals ? `(${visibleSignals.length})` : ""}</b><small>Absorption, exhaustion, trapped traders, sweeps, divergence — filter kinds in the Signals tab</small></span>
+              </label>
+              <label className="switch-row">
+                <input type="checkbox" checked={showVwap} onChange={(event) => setShowVwap(event.target.checked)} />
+                <span><b>Session VWAP ±1σ / ±2σ</b><small>Volume-weighted average of exact trade prices since 00:00 UTC, with deviation bands</small></span>
+              </label>
+              <label className="switch-row">
+                <input type="checkbox" checked={showNakedPocs} onChange={(event) => setShowNakedPocs(event.target.checked)} />
+                <span><b>Naked POCs</b><small>Earlier sessions&apos; points of control that price has not traded back through</small></span>
               </label>
               <label className="select-row">
                 <span><b>Big trades</b><small>Aggressive orders (fills sharing a timestamp and side) as bubbles</small></span>
@@ -1012,6 +1033,8 @@ export default function Home() {
             statsTable={statsTable}
             showBook={showBook}
             showProfile={showProfile}
+            showVwap={showVwap}
+            nakedPocs={showNakedPocs ? nakedPocs : EMPTY_LEVELS}
           />
           {replaying && (
             <section className="replay-bar" aria-label="Replay controls">

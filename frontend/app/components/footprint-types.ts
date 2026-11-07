@@ -21,6 +21,9 @@ export type FootprintBar = {
   /** Cumulative ask − bid delta from session start through the end of this bar. */
   session_cvd?: string | null;
   session_start?: string;
+  /** Session VWAP of exact trade prices at bar close, and its volume-weighted deviation. */
+  vwap?: string | null;
+  vwap_sd?: string | null;
   rows: FootprintRow[];
   volume: string;
   delta: string;

@@ -170,6 +170,28 @@ export function isBookSnapshot(value: unknown): value is BookSnapshot {
   return candidate.type === "book" && Array.isArray(candidate.bids) && Array.isArray(candidate.asks) && typeof candidate.event_time === "string";
 }
 
+/**
+ * Naked POCs: the POC row of each completed session that no later bar has traded through
+ * (a bar touches the row when its low is at or below the row top and its high at or above
+ * the row bottom). Newest sessions first.
+ */
+export function findNakedPocs(
+  profiles: { end: string; complete?: boolean; poc: string | null }[],
+  bars: { time: string; low: string | null; high: string | null }[],
+  step: number,
+): { price: number; from: number; label: string }[] {
+  const dayLabel = new Intl.DateTimeFormat([], { day: "2-digit", month: "short" });
+  const result: { price: number; from: number; label: string }[] = [];
+  for (const profile of profiles) {
+    if (!profile.complete || profile.poc === null) continue;
+    const price = Number(profile.poc);
+    const end = Date.parse(profile.end);
+    const touched = bars.some((bar) => Date.parse(bar.time) >= end && bar.low !== null && bar.high !== null && Number(bar.low) <= price + step && Number(bar.high) >= price);
+    if (!touched) result.push({ price, from: end, label: dayLabel.format(new Date(end - 1)) });
+  }
+  return result.reverse();
+}
+
 export function isBookRows(value: unknown): value is BookRows {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<BookRows>;

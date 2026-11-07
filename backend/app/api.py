@@ -377,6 +377,71 @@ def query_delta(*, exchange: str, symbol: str, start: datetime, end: datetime) -
         ch.close()
 
 
+Moments = tuple[float, float, float]  # volume, sum(price * qty), sum(price^2 * qty)
+
+
+def _moments_sql(group: str) -> str:
+    return f"""
+    SELECT {"bucket," if group else ""} sum(v), sum(pv), sum(p2v) FROM (
+      SELECT {group.replace("BUCKET", "minute")} sum(toFloat64(bid_qty + ask_qty)) AS v,
+             sum(toFloat64(price) * toFloat64(bid_qty + ask_qty)) AS pv,
+             sum(pow(toFloat64(price), 2) * toFloat64(bid_qty + ask_qty)) AS p2v
+      FROM footprint_1m
+      WHERE symbol={{symbol:String}} AND exchange={{exchange:String}} AND {ROLLUP_MINUTES}
+      {"GROUP BY bucket" if group else ""}
+      UNION ALL
+      SELECT {group.replace("BUCKET", "event_time")} sum(toFloat64(quantity)) AS v,
+             sum(toFloat64(price) * toFloat64(quantity)) AS pv,
+             sum(pow(toFloat64(price), 2) * toFloat64(quantity)) AS p2v
+      FROM trades
+      WHERE symbol={{symbol:String}} AND exchange={{exchange:String}} AND {RAW_EDGES}
+      {"GROUP BY bucket" if group else ""}
+    )
+    {"GROUP BY bucket ORDER BY bucket" if group else ""}
+    """
+
+
+def query_bar_moments(*, exchange: str, symbol: str, seconds: int, start: datetime, end: datetime) -> dict[datetime, Moments]:
+    """Volume-weighted price moments per bar (exact tick prices; floats for display maths)."""
+    m0, m1 = rollup_split(start, end)
+    group = f"toDateTime(toStartOfInterval(BUCKET, INTERVAL {seconds} SECOND), 'UTC') AS bucket,"
+    ch = client()
+    try:
+        rows = ch.query(_moments_sql(group), parameters={"symbol": symbol, "exchange": exchange, "start": start, "end": end, "m0": m0, "m1": m1}).result_rows
+        return {_utc(bucket): (float(v), float(pv), float(p2v)) for bucket, v, pv, p2v in rows}
+    finally:
+        ch.close()
+
+
+def query_moments(*, exchange: str, symbol: str, start: datetime, end: datetime) -> Moments:
+    if end <= start:
+        return (0.0, 0.0, 0.0)
+    m0, m1 = rollup_split(start, end)
+    ch = client()
+    try:
+        v, pv, p2v = ch.query(_moments_sql(""), parameters={"symbol": symbol, "exchange": exchange, "start": start, "end": end, "m0": m0, "m1": m1}).result_rows[0]
+        return (float(v or 0), float(pv or 0), float(p2v or 0))
+    finally:
+        ch.close()
+
+
+def session_vwaps(bars: list, bar_sessions: list[datetime], moments: dict[datetime, Moments], openings: dict[datetime, Moments]) -> list[tuple[str | None, str | None]]:
+    """(VWAP, standard deviation) at each bar's close, anchored at its session start."""
+    running: dict[datetime, list[float]] = {}
+    result: list[tuple[str | None, str | None]] = []
+    for bar, session in zip(bars, bar_sessions):
+        totals = running.setdefault(session, list(openings.get(session, (0.0, 0.0, 0.0))))
+        for index, value in enumerate(moments.get(bar.start, (0.0, 0.0, 0.0))):
+            totals[index] += value
+        volume, weighted, squared = totals
+        if volume <= 0:
+            result.append((None, None))
+            continue
+        vwap = weighted / volume
+        result.append((f"{vwap:.2f}", f"{max(0.0, squared / volume - vwap * vwap) ** 0.5:.2f}"))
+    return result
+
+
 def query_recent_trades(*, exchange: str, symbol: str, limit: int, end: datetime | None = None) -> list[dict[str, object]]:
     """Newest trades first; with `end`, only trades before it (a replay's tape)."""
     ch = client()
@@ -1043,6 +1108,15 @@ async def footprint(
         session_timezone=session_timezone,
         session_start_hour=session_start_hour,
     )
+    # Session VWAP and its standard deviation, from exact tick prices.
+    first_bar_of_session: dict[datetime, datetime] = {}
+    for bar, session_start in zip(bars, bar_sessions):
+        first_bar_of_session.setdefault(session_start, bar.start)
+    moments, *opening_moments = await asyncio.gather(
+        asyncio.to_thread(query_bar_moments, exchange=exchange, symbol=symbol, seconds=seconds, start=query_start, end=query_end),
+        *(asyncio.to_thread(query_moments, exchange=exchange, symbol=symbol, start=session, end=first) for session, first in first_bar_of_session.items()),
+    )
+    vwaps = session_vwaps(bars, bar_sessions, moments, dict(zip(first_bar_of_session, opening_moments)))
     # Session profiles cover each whole session touched by the bars (from session start,
     # even if earlier than the first loaded bar), up to the requested range end.
     session_ranges: list[tuple[datetime, datetime, datetime]] = []
@@ -1096,10 +1170,11 @@ async def footprint(
             "session_timezone": session_timezone,
             "session_start_hour": session_start_hour,
             "session_cvd": "cumulative ask-bid delta from session start through bar end",
+            "vwap": "session VWAP and volume-weighted standard deviation of exact trade prices, at bar close",
         },
         "bars": [
-            {**serialize_bar(bar, bar_stats.get(bar.start), cvd), "session_start": session_start.isoformat()}
-            for bar, cvd, session_start in zip(bars, session_cvds, bar_sessions)
+            {**serialize_bar(bar, bar_stats.get(bar.start), cvd), "session_start": session_start.isoformat(), "vwap": vwap, "vwap_sd": sd}
+            for bar, cvd, session_start, (vwap, sd) in zip(bars, session_cvds, bar_sessions, vwaps)
         ],
         "session_profiles": [
             {

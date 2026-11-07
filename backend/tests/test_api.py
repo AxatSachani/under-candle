@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -71,6 +71,8 @@ def test_footprint_response_serializes_decimals_and_calculation_flags(monkeypatc
                 )
             },
         )
+        monkeypatch.setattr(api, "query_bar_moments", lambda **_: {datetime(2026, 1, 1, tzinfo=timezone.utc): (16.0, 16.0 * 100.75, 16.0 * 100.75 ** 2)})
+        monkeypatch.setattr(api, "query_moments", lambda **_: (0.0, 0.0, 0.0))
         profile_calls = []
 
         def fake_profile(**kwargs):
@@ -116,6 +118,7 @@ def test_footprint_response_serializes_decimals_and_calculation_flags(monkeypatc
         # Session CVD = delta from session start to the first bar (-2.5) + the bar's delta (10 - 6).
         assert delta_calls[0]["start"] == datetime(2026, 1, 1, tzinfo=timezone.utc)
         assert result["bars"][0]["session_cvd"] == "1.5"
+        assert (result["bars"][0]["vwap"], result["bars"][0]["vwap_sd"]) == ("100.75", "0.00")
         assert result["bars"][0]["session_start"] == "2026-01-01T00:00:00+00:00"
         bar = result["bars"][0]
         assert (bar["open"], bar["high"], bar["low"], bar["close"], bar["trades"]) == (
@@ -222,3 +225,16 @@ def test_id_blocks_are_stitched_into_exact_gaps_holes_and_duplicates() -> None:
     assert holed == [(305, 399)]
     assert duplicates == 1
     assert api.stitch_id_blocks([]) == ([], [], 0)
+
+
+def test_session_vwap_and_deviation_accumulate_per_session() -> None:
+    from types import SimpleNamespace as Bar
+
+    s1, s2 = datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 2, tzinfo=timezone.utc)
+    bars = [Bar(start=s1 + timedelta(hours=1)), Bar(start=s1 + timedelta(hours=2)), Bar(start=s2), Bar(start=s2 + timedelta(hours=1))]
+    # 1 BTC at 100 then 1 BTC at 110; next session 2 BTC at 50; an empty bar keeps the VWAP.
+    moments = {bars[0].start: (1.0, 100.0, 10_000.0), bars[1].start: (1.0, 110.0, 12_100.0), bars[2].start: (2.0, 100.0, 5_000.0)}
+    result = api.session_vwaps(bars, [s1, s1, s2, s2], moments, {s1: (0.0, 0.0, 0.0)})
+    assert result == [("100.00", "0.00"), ("105.00", "5.00"), ("50.00", "0.00"), ("50.00", "0.00")]
+    # Volume traded in the session before the first loaded bar anchors the VWAP.
+    assert api.session_vwaps(bars[:1], [s1], moments, {s1: (1.0, 120.0, 14_400.0)}) == [("110.00", "10.00")]

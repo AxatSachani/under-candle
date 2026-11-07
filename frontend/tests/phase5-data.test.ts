@@ -36,3 +36,18 @@ test("market list and alert event guards", () => {
   assert.equal(isAlertEvent({ type: "alert", id: "a", message: "m" }), true);
   assert.equal(isAlertEvent({ type: "trade", id: "a", message: "m" }), false);
 });
+
+test("findNakedPocs keeps completed session POCs that no later bar traded through", async () => {
+  const { findNakedPocs } = await import("../app/components/footprint-data.ts");
+  const profiles = [
+    { end: "2026-11-05T00:00:00Z", complete: true, poc: "75000" },
+    { end: "2026-11-06T00:00:00Z", complete: true, poc: "76000" },
+    { end: "2026-11-07T00:00:00Z", complete: false, poc: "75500" },
+  ];
+  const bars = [
+    { time: "2026-11-05T10:00:00Z", low: "75500", high: "75990" },  // misses 76000-76010 by 10
+    { time: "2026-11-06T02:00:00Z", low: "74990", high: "75200" },  // trades through 75000 after its session
+  ];
+  const naked = findNakedPocs(profiles, bars, 10);
+  assert.deepEqual(naked.map((level) => level.price), [76000]);
+});

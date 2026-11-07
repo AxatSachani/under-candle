@@ -117,6 +117,8 @@ export function FootprintCanvas({
   statsTable = false,
   showBook = true,
   showProfile = true,
+  showVwap = false,
+  nakedPocs = [],
 }: {
   bars: FootprintBar[];
   view: FootprintView;
@@ -155,6 +157,10 @@ export function FootprintCanvas({
   showBook?: boolean;
   /** Session volume profile right of the candles. */
   showProfile?: boolean;
+  /** Session VWAP with ±1σ and ±2σ bands. */
+  showVwap?: boolean;
+  /** Earlier sessions' POCs not traded through since: price row start, session end (ms), label. */
+  nakedPocs?: { price: number; from: number; label: string }[];
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<Viewport>({
@@ -184,8 +190,8 @@ export function FootprintCanvas({
     return null;
   }, [indexed, livePrice]);
 
-  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile });
-  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile };
+  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs });
+  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs };
 
   // A different aggregation means a different row index space; re-centre on price.
   useEffect(() => {
@@ -201,7 +207,7 @@ export function FootprintCanvas({
 
   useEffect(() => {
     scheduleRef.current();
-  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile]);
+  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs]);
 
   // Centre on a signal picked from the list (or linked from research); stop following the
   // live price. Re-applied once bars arrive, since a linked focus is set before they load.
@@ -254,7 +260,7 @@ export function FootprintCanvas({
       context.fillStyle = COLORS.background;
       context.fillRect(0, 0, width, height);
 
-      const { indexed: candles, indexedProfile: sessionProfile, lastPrice: last, view: mode, step: priceStep, heatmap: liquidity, heatmapContrast: contrast, book: liveBook, largeOrders: bigOrders, gaps: outages, intervalSeconds: barSeconds, signals: marks, selectedKey: selected, alertLevels: alerts, panes: paneKinds, statsTable: stats } = dataRef.current;
+      const { indexed: candles, indexedProfile: sessionProfile, lastPrice: last, view: mode, step: priceStep, heatmap: liquidity, heatmapContrast: contrast, book: liveBook, largeOrders: bigOrders, gaps: outages, intervalSeconds: barSeconds, signals: marks, selectedKey: selected, alertLevels: alerts, panes: paneKinds, statsTable: stats, showVwap: vwapOn, nakedPocs: naked } = dataRef.current;
       const viewport = viewportRef.current;
       const hasTrades = candles.some((candle) => candle.rows.size > 0);
       if (!hasTrades) {
@@ -521,6 +527,59 @@ export function FootprintCanvas({
         }
       }
       context.lineWidth = 1;
+
+      // ---- Session VWAP and bands, naked POCs ---------------------------------------
+      if (vwapOn) {
+        const bands: [number, string, number[], number][] = [
+          [2, "rgba(192, 132, 252, 0.3)", [2, 4], 1], [-2, "rgba(192, 132, 252, 0.3)", [2, 4], 1],
+          [1, "rgba(192, 132, 252, 0.5)", [5, 4], 1], [-1, "rgba(192, 132, 252, 0.5)", [5, 4], 1],
+          [0, "rgba(200, 145, 255, 0.95)", [], 1.75],
+        ];
+        for (const [sigmas, color, dash, lineWidth] of bands) {
+          context.strokeStyle = color;
+          context.lineWidth = lineWidth;
+          context.setLineDash(dash);
+          context.beginPath();
+          let previousSession: string | null | undefined;
+          for (let index = Math.max(0, firstCandle - 1); index < Math.min(count, lastCandle + 1); index += 1) {
+            const candle = candles[index];
+            if (!candle.bar.vwap) {
+              previousSession = undefined;
+              continue;
+            }
+            const x = xOfCandle(index) + columnWidth;
+            const y = yOfPrice(Number(candle.bar.vwap) + sigmas * Number(candle.bar.vwap_sd ?? 0));
+            // A new session starts a new line (the VWAP resets).
+            if (previousSession !== candle.sessionStart) context.moveTo(xOfCandle(index), y);
+            context.lineTo(x, y);
+            previousSession = candle.sessionStart;
+          }
+          context.stroke();
+        }
+        context.setLineDash([]);
+        context.lineWidth = 1;
+      }
+      for (const level of naked) {
+        const y = Math.round(yOfPrice(level.price + priceStep / 2)) + 0.5;
+        const left = Math.max(0, xOfTime(level.from));
+        if (y < 0 || y > plotHeight || left >= plotWidth) continue;
+        context.strokeStyle = "rgba(245, 197, 66, 0.75)";
+        context.setLineDash([6, 4]);
+        context.beginPath();
+        context.moveTo(left, y);
+        context.lineTo(plotWidth, y);
+        context.stroke();
+        context.setLineDash([]);
+        context.font = "600 9px Inter, system-ui, sans-serif";
+        const text = `nPOC ${level.label}`;
+        const textWidth = context.measureText(text).width + 8;
+        context.fillStyle = "rgba(40, 32, 8, 0.92)";
+        context.fillRect(plotWidth - textWidth - 4, y - 7, textWidth, 13);
+        context.fillStyle = COLORS.poc;
+        context.textAlign = "right";
+        context.textBaseline = "middle";
+        context.fillText(text, plotWidth - 8, y);
+      }
 
       // ---- Order-flow signals -------------------------------------------------
       // Markers sit outside the candle (bullish below its low, bearish above its high) so they
@@ -869,6 +928,19 @@ export function FootprintCanvas({
         context.fillStyle = "#ffffff";
         context.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
         context.fillText(new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(last), width - 6, y);
+      }
+      const latestVwap = vwapOn ? [...candles].reverse().find((candle) => candle.bar.vwap)?.bar.vwap : null;
+      if (latestVwap) {
+        const y = yOfPrice(Number(latestVwap));
+        if (y >= 0 && y <= plotHeight) {
+          context.fillStyle = "#8b5cf6";
+          context.fillRect(axisX + 2, y - 7, PRICE_AXIS_WIDTH - 4, 14);
+          context.fillStyle = "#ffffff";
+          context.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+          context.textAlign = "right";
+          context.textBaseline = "middle";
+          context.fillText(`VWAP ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 }).format(Number(latestVwap))}`, width - 6, y);
+        }
       }
       for (const level of alerts) {
         const y = yOfPrice(level);

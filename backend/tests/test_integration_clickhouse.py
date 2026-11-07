@@ -488,3 +488,25 @@ def test_stored_depth_rows_are_whole_dollars_sorted_and_uncrossed() -> None:
     assert [price for price, _ in bids] == sorted((price for price, _ in bids), reverse=True)
     assert [price for price, _ in asks] == sorted(price for price, _ in asks)
     assert bids[0][0] <= asks[0][0], "the best bid row cannot be above the best ask row"
+
+
+def test_vwap_moments_from_rollups_equal_raw_trades() -> None:
+    """Volume-weighted price moments (VWAP, deviation) from the rollups must equal a raw scan
+    (floats summed in a different order: compared to 1e-9 relative)."""
+    if not api.trade_rollups_ready():
+        pytest.skip("trade rollups not backfilled yet")
+    end = datetime.now(timezone.utc) - timedelta(seconds=75.5)
+    start = end - timedelta(hours=3, seconds=11.5)
+    kwargs = {"exchange": api.DEFAULT_EXCHANGE, "symbol": api.settings.symbol, "seconds": 300, "start": start, "end": end}
+    from_rollups = api.query_bar_moments(**kwargs)
+    saved = dict(api._rollup_state)
+    api._rollup_state.update(ready=False, checked=float("inf"))
+    try:
+        from_raw = api.query_bar_moments(**kwargs)
+    finally:
+        api._rollup_state.clear()
+        api._rollup_state.update(saved)
+    assert from_rollups.keys() == from_raw.keys() and from_raw
+    for bucket, values in from_raw.items():
+        for rolled, raw in zip(from_rollups[bucket], values):
+            assert rolled == pytest.approx(raw, rel=1e-9)
