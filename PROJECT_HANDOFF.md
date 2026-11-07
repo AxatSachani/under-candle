@@ -233,7 +233,7 @@ Phase 2 is committed: `5ffae68`, plus `040345a` for row sizes as tick multiples.
 - **Why:** over the same 2.9 hours Binance traded $4,211M against CoinSwitch's $103M (41×), with 12,956 fills of 1 BTC or more against 69. CoinSwitch also had no trade IDs (no exact gap detection or backfill) and an unverified tick. Minute closes differed by a median of $3.50 (max $39.10).
 - **Removed:** `providers/coinswitch.py`, `tests/test_coinswitch.py`, the `EXCHANGE`, `PRICE_TICK`, `COINSWITCH_*` and `BINANCE_ENABLED` settings, and the `python-socketio` dependency. The book checks moved into `tests/test_validation.py`. The market API stays multi-market, so another venue can be added behind the same interface.
 - **Frontend:** Binance is the default. Saved settings or links that name `EXCHANGE_2` fall back to Binance. The market selector shows only when more than one market is recorded.
-- **Stored data:** the `EXCHANGE_2` trades and books are still in ClickHouse but are no longer served (the API rejects that exchange with 422). The user said losing them is acceptable, so they can be deleted later.
+- **Stored data:** all `EXCHANGE_2` rows (trades, books, both 10 s rollups) and the two `*_backup_dup_20261106` tables were deleted on 2026-11-06 at the user's request; the rollups were re-checked against the raw Binance snapshots afterwards. The old `phase2verify` and `order-flow-intelligence` Docker stacks (containers, volumes, images) were removed on 2026-11-07; only `order-flow-intelligence1` remains.
 
 **Limits and open items:**
 - **Heatmap depth:** it only covers the published 25 levels (about ±$8) and only starts from when book ingestion began. Earlier candles have no heatmap.
@@ -386,7 +386,8 @@ Phase 4 is committed as `a682c99`.
 - **Signal thresholds:** are not tunable from the UI.
 - **Backtests:** cover one symbol, one position at a time, per 1 BTC, with no funding.
 - **Alerts:** in-app only (no email, Telegram or webhook delivery). Desktop notifications need the browser permission.
-- **Separate verification stack:** a `phase2verify` Docker stack (its own ClickHouse) from earlier verification is still running. It does not write to this ClickHouse.
+- **Host sleep:** the stack runs on the user's Mac. Overnight 2026-11-06→07 the Mac slept from 23:22 IST with ~15-minute dark wakes (pmset log); the feed reconnected on each wake and backfilled every missed trade (0 trade-ID gaps, 0 duplicates), but order books for those ~13 hours are missing (25 silences of 4–58 min). Continuous book recording needs a host that does not sleep.
+- **ClickHouse client pool:** urllib3 logs "Connection pool is full" under concurrent UI queries; connections are discarded rather than reused. No query or insert failed.
 
 ## 7. Phase 2 implementation requirements
 
