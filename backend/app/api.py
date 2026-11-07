@@ -583,33 +583,66 @@ def query_feed_gaps(
         ch.close()
 
 
+# Trade IDs are checked in blocks of this many: a block whose distinct count equals its ID
+# span is complete, so only blocks with holes are read row by row.
+ID_BLOCK = 100_000
+
+IdBlock = tuple[int, int, int, int, datetime, datetime]  # first id, last id, rows, distinct ids, first time, last time
+
+
+def stitch_id_blocks(blocks: list[IdBlock]) -> tuple[list[tuple[datetime, datetime, int]], list[tuple[int, int]], int]:
+    """From per-block ID summaries (in ID order): the gaps between blocks, the ID ranges of
+    blocks that have holes inside them, and the number of duplicate rows."""
+    between = [
+        (previous[5], following[4], following[0] - previous[1] - 1)
+        for previous, following in zip(blocks, blocks[1:])
+        if following[0] > previous[1] + 1
+    ]
+    holed = [(first, last) for first, last, _, distinct, _, _ in blocks if last - first + 1 > distinct]
+    duplicates = sum(rows - distinct for _, _, rows, distinct, _, _ in blocks)
+    return between, holed, duplicates
+
+
 def query_trade_id_gaps(*, exchange: str, symbol: str, start: datetime, end: datetime) -> tuple[list[tuple[datetime, datetime, int]], int]:
     """Exact trade gaps for feeds with sequential aggregate trade IDs (Binance): each jump in
     stored IDs inside [start, end) as (last trade before, first trade after, IDs missing),
     plus the number of duplicate IDs stored in the range."""
     ch = client()
-    parameters = {"symbol": symbol, "exchange": exchange, "start": start, "end": end}
+    parameters = {"symbol": symbol, "exchange": exchange, "start": start, "end": end, "block": ID_BLOCK}
     window = """
       FROM trades
       WHERE symbol={symbol:String} AND exchange={exchange:String}
         AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}
     """
     try:
-        rows = ch.query(
-            f"""
-            SELECT previous_time, event_time, id - previous_id - 1 FROM (
-              SELECT id, event_time,
-                     lagInFrame(id) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous_id,
-                     lagInFrame(event_time) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous_time
-              FROM (SELECT DISTINCT JSONExtractUInt(raw_payload, 'a') AS id, event_time {window})
-            )
-            WHERE previous_id > 0 AND id > previous_id + 1
-            ORDER BY id
-            """,
-            parameters=parameters,
-        ).result_rows
-        duplicates = ch.query(f"SELECT count() - uniqExact(JSONExtractUInt(raw_payload, 'a')) {window}", parameters=parameters).result_rows[0][0]
-        return [(_utc(before), _utc(after), int(missing)) for before, after, missing in rows], int(duplicates)
+        blocks = [
+            (int(first), int(last), int(rows), int(distinct), _utc(first_time), _utc(last_time))
+            for _, first, last, rows, distinct, first_time, last_time in ch.query(
+                f"""
+                SELECT intDiv(agg_trade_id, {{block:UInt64}}) AS block, min(agg_trade_id), max(agg_trade_id), count(),
+                       uniqExact(agg_trade_id), argMin(event_time, agg_trade_id), argMax(event_time, agg_trade_id)
+                {window}
+                GROUP BY block ORDER BY block
+                """,
+                parameters=parameters,
+            ).result_rows
+        ]
+        gaps, holed, duplicates = stitch_id_blocks(blocks)
+        for first, last in holed:
+            rows = ch.query(
+                f"""
+                SELECT previous_time, event_time, id - previous_id - 1 FROM (
+                  SELECT id, event_time,
+                         lagInFrame(id) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous_id,
+                         lagInFrame(event_time) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous_time
+                  FROM (SELECT DISTINCT agg_trade_id AS id, event_time {window} AND agg_trade_id BETWEEN {{first:UInt64}} AND {{last:UInt64}})
+                )
+                WHERE previous_id > 0 AND id > previous_id + 1
+                """,
+                parameters={**parameters, "first": first, "last": last},
+            ).result_rows
+            gaps.extend((_utc(before), _utc(after), int(missing)) for before, after, missing in rows)
+        return sorted(gaps), duplicates
     finally:
         ch.close()
 

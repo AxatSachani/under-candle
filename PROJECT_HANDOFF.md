@@ -389,6 +389,20 @@ Phase 4 is committed as `a682c99`.
 - **Host sleep:** the stack runs on the user's Mac. Overnight 2026-11-06→07 the Mac slept from 23:22 IST with ~15-minute dark wakes (pmset log); the feed reconnected on each wake and backfilled every missed trade (0 trade-ID gaps, 0 duplicates), but order books for those ~13 hours are missing (25 silences of 4–58 min). Continuous book recording needs a host that does not sleep.
 - **ClickHouse client pool:** urllib3 logs "Connection pool is full" under concurrent UI queries; connections are discarded rather than reused. No query or insert failed.
 
+### 6.6 Historical trades import (branch `codex/archive-import`, 2026-11-07)
+
+Phase 5 (with the CoinSwitch removal) was fast-forwarded onto local `main` (`c093262`); nothing is pushed.
+
+- **Importer** (`backend/app/archive_import.py`, `python -m app.archive_import --days N [--end DAY]`): downloads data.binance.vision daily aggTrades zips (streamed, SHA-256 verified), parses every row with `parse_agg_trade`, and inserts straight into ClickHouse (no Redis, no alerts). Per 100k-row batch, IDs already stored are skipped and compared field by field (price, quantity, time, maker flag); mismatches are reported and stored rows are never changed. Days without a daily file fall back to the monthly zip, filtered to that UTC day. Raw payload: REST shape plus `"src": "archive"`.
+- **Verified on real data:** 2026-11-06 overlapped the live recording: all 773,073 live-stored trades equal the archive (0 mismatches), and the 691,847 earlier trades were filled in exactly. A re-run inserts 0. Then 2026-10-07..11-05 were imported: 32,198,612 trades, 0 mismatches, 0 IDs missing inside any file.
+- **2026-10-28 is missing upstream:** no daily file, and the October monthly file jumps from ID 3498290466 (10-27 23:59:59.473) to 3499251587 (10-29 00:00:00.006), 961,120 IDs. REST `aggTrades` only serves the last 2 days. It stays an exact, reported gap; research excludes it.
+- **`agg_trade_id` column** (`sql/005_trade_ids.sql`, `UInt64 DEFAULT JSONExtractUInt(raw_payload, 'a') CODEC(Delta, ZSTD)`): gap, duplicate, resume and import lookups no longer parse JSON. Materialized once on the existing parts; a cityHash64 fingerprint of all 33,786,020 pre-existing rows over every original column was identical before and after, and the column equals the payload ID on every row. 14 MB on disk.
+- **Gap check rewritten:** IDs are summarised per 100k block (min, max, count, distinct); only blocks with holes are read row by row. A month (33.8M trades) takes ~6.6 s through `/feed/gaps` (the old window-function query ran for over 5 minutes, and the terminal re-requested it while it ran). An integration test checks it against the row-by-row scan of the payload IDs.
+- **Store after import:** 33.8M trades, 1.24 GiB on disk (~46 B/trade, ~67 MB/day).
+- **First month-long research run (5m, 2026-10-07..11-07, defaults):** 8,928 bars, one data gap (10-28) excluded. Signal hit rates 3 bars ahead sit near 50%; the baseline itself was 52.9% bearish / 49.2% bullish. Backtest: 1,481 trades, win rate 26.3% (24.1–28.6%), expectancy −1.45R, gross −$7,115 before $119,706 of fees at the assumed 5 bps per side. These describe the past month only.
+- **Open:** each month-long research request takes ~3 minutes (bars are rebuilt from raw trades per request); 72-hour defaults remain fast. Optimising this (pre-aggregated bars) is the next performance step.
+- **Tests:** 82 backend unit (archive import 9), 26 ClickHouse integration, 26 frontend.
+
 ## 7. Phase 2 implementation requirements
 
 Complete the calculations in the original Phase 2 roadmap, in addition to the initial visualization already in the repository:

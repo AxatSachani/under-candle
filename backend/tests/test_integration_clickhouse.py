@@ -368,3 +368,38 @@ def test_research_endpoints_on_stored_data() -> None:
     assert result["signals_considered"] == summary["trades"] + sum(result["skipped"].values())
     if result["trades"]:
         assert Decimal(result["equity_curve"][-1]["net"]) == Decimal(summary["net"])
+
+
+def test_trade_id_gaps_equal_a_row_by_row_scan_of_the_raw_payload_ids() -> None:
+    """The block-based gap check must find exactly what a full ordered scan of the IDs in
+    the raw payloads finds, and the agg_trade_id column must equal those IDs."""
+    end = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=1)
+    start = end - timedelta(hours=36)
+    gaps, duplicates = api.query_trade_id_gaps(exchange=api.DEFAULT_EXCHANGE, symbol=api.settings.symbol, start=start, end=end)
+    ch = api.client()
+    try:
+        window = """FROM trades WHERE exchange={exchange:String} AND symbol={symbol:String}
+                    AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}"""
+        parameters = {"exchange": api.DEFAULT_EXCHANGE, "symbol": api.settings.symbol, "start": start, "end": end}
+        total, mismatched, distinct = ch.query(
+            f"SELECT count(), countIf(agg_trade_id != JSONExtractUInt(raw_payload, 'a')), uniqExact(JSONExtractUInt(raw_payload, 'a')) {window}",
+            parameters=parameters,
+        ).result_rows[0]
+        if not total:
+            pytest.skip("no stored trades in the window")
+        expected = ch.query(
+            f"""
+            SELECT previous_time, event_time, id - previous_id - 1 FROM (
+              SELECT id, event_time,
+                     lagInFrame(id) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous_id,
+                     lagInFrame(event_time) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous_time
+              FROM (SELECT DISTINCT JSONExtractUInt(raw_payload, 'a') AS id, event_time {window})
+            ) WHERE previous_id > 0 AND id > previous_id + 1 ORDER BY id
+            """,
+            parameters=parameters,
+        ).result_rows
+    finally:
+        ch.close()
+    assert mismatched == 0
+    assert duplicates == total - distinct
+    assert gaps == sorted((api._utc(before), api._utc(after), int(missing)) for before, after, missing in expected)

@@ -207,3 +207,18 @@ def test_heatmap_uses_rollup_only_for_ten_second_aligned_requests(monkeypatch) -
     api.query_heatmap(slice_seconds=15, **aligned)
     api.query_heatmap(slice_seconds=30, **{**aligned, "start": datetime(2026, 1, 1, 0, 0, 5, tzinfo=timezone.utc)})
     assert calls == ["rollup", "raw", "raw"]
+
+
+def test_id_blocks_are_stitched_into_exact_gaps_holes_and_duplicates() -> None:
+    at = lambda second: datetime(2026, 1, 1, 0, 0, second, tzinfo=timezone.utc)
+    blocks = [
+        (100, 199, 100, 100, at(0), at(1)),  # complete
+        (200, 299, 101, 100, at(2), at(3)),  # complete, one duplicate row
+        (305, 399, 90, 90, at(5), at(6)),  # starts 5 IDs late, 5 missing inside
+        (400, 499, 100, 100, at(7), at(8)),
+    ]
+    between, holed, duplicates = api.stitch_id_blocks(blocks)
+    assert between == [(at(3), at(5), 5)]
+    assert holed == [(305, 399)]
+    assert duplicates == 1
+    assert api.stitch_id_blocks([]) == ([], [], 0)

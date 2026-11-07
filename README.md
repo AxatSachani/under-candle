@@ -88,6 +88,21 @@ Each signal carries its evidence. Where possible it also carries the order book 
 
 API: `GET /api/v1/research/signal-stats`, `POST /api/v1/research/backtest`, `GET/POST/PUT/DELETE /api/v1/alerts/rules`, `GET /api/v1/alerts/events`; `trades/recent?end=` and `orderbook/latest?at=` serve the replay. `WS /ws/market?exchange=` also sends `alert` messages.
 
+## Historical trades import
+
+Binance publishes every day's aggregate trades as a checksummed zip on [data.binance.vision](https://data.binance.vision/?prefix=data/futures/um/daily/aggTrades/BTCUSDT/), usually by the next morning (UTC). To load history for research and replay:
+
+```bash
+docker compose -p order-flow-intelligence1 exec backend python -m app.archive_import --days 30
+# a specific range: --days 7 --end 2026-11-05
+```
+
+- Each zip is verified against its SHA-256 checksum, and each row goes through the same parser as live trades.
+- Re-running is safe: IDs that are already stored are skipped, and where the archive overlaps stored trades it must match them exactly (mismatches are reported, stored rows are never changed).
+- About 1.5 million trades and ~67 MB of ClickHouse storage per day; roughly a minute per day to import.
+- A few days are never published as daily files; the importer then cuts the day out of the monthly archive. If neither has it, the day stays a gap: 2026-10-28 (trade IDs 3498290467–3499251586) is missing from both Binance archives and the REST API only serves the last 2 days, so backtests exclude it.
+- Imported trades are not sent to the live stream or to alerts. The archives have no order books, so imported periods have trades, footprints, signals and backtests, but no heatmap, ladder or depth.
+
 ## Data semantics
 
 Binance aggregate trades contain `a` (aggregate trade ID), `p` (price), `q` (base quantity), `T` (trade time, Unix milliseconds), and `m` (true when buyer is maker). One aggregate trade is the fills of one taker order at one price.
@@ -95,7 +110,7 @@ Binance aggregate trades contain `a` (aggregate trade ID), `p` (price), `q` (bas
 - `m=true`: seller is taker, so classify as aggressive SELL / BID volume.
 - `m=false`: buyer is taker, so classify as aggressive BUY / ASK volume.
 
-This is executed-trade data, not candle-direction inference or resting order-book liquidity. Sequential trade IDs allow exact gap detection and recovery (duplicates are dropped by ID), and the $0.10 tick is verified against `exchangeInfo`. Order books have no history endpoint, so snapshots missed while offline stay missing.
+This is executed-trade data, not candle-direction inference or resting order-book liquidity. The ID is also stored as the `agg_trade_id` column. Sequential trade IDs allow exact gap detection and recovery (duplicates are dropped by ID), and the $0.10 tick is verified against `exchangeInfo`. Order books have no history endpoint, so snapshots missed while offline stay missing.
 
 ## Services
 

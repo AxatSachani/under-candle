@@ -195,7 +195,7 @@ class BinanceFeed:
         client = self.storage.ch
         row = client.query(
             """
-            SELECT max(JSONExtractUInt(raw_payload, 'a')), max(event_time), count()
+            SELECT max(agg_trade_id), max(event_time), count()
             FROM trades
             WHERE exchange = {exchange:String} AND symbol = {symbol:String}
               AND event_time >= now64(3) - toIntervalHour({hours:UInt32})
