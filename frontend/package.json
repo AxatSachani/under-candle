@@ -1,5 +1,5 @@
 {
-  "name": "order-flow-terminal",
+  "name": "undercandle",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -10,13 +10,17 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@react-three/fiber": "8.17.10",
+    "motion": "14.6.0",
     "next": "14.2.30",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "three": "0.169.0"
   },
   "devDependencies": {
     "@types/node": "^20.14.10",
     "@types/react": "^18.3.3",
+    "@types/three": "0.169.0",
     "typescript": "^5.5.4"
   }
 }

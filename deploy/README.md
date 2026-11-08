@@ -1,4 +1,4 @@
-# Deploying Order Flow Intelligence
+# Deploying Undercandle
 
 One server runs the whole stack with Docker Compose: a Caddy gateway (HTTPS), the
 FastAPI backend (ingestion, API, alerts), the Next.js frontend, Postgres (accounts and

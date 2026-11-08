@@ -15,6 +15,7 @@ from .config import settings
 from .markets import MARKETS
 from .storage import Storage
 from .providers.binance import BinanceFeed
+from .public import router as public_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("orderflow")
@@ -22,7 +23,7 @@ logger = logging.getLogger("orderflow")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("Starting Order Flow Intelligence API")
+    logger.info("Starting Undercandle API")
     logger.info("INGEST_ENABLED=%s", settings.ingest_enabled)
     app.state.pg = await create_pool()
     await migrate(app.state.pg)
@@ -45,7 +46,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        logger.info("Shutting down Order Flow Intelligence API")
+        logger.info("Shutting down Undercandle API")
         await app.state.alerts.stop()
         for task in tasks:
             task.cancel()
@@ -79,7 +80,7 @@ async def _expire_sessions(app: FastAPI) -> None:
 
 
 app = FastAPI(
-    title="Order Flow Intelligence API", version="0.6.0", lifespan=lifespan,
+    title="Undercandle API", version="0.6.0", lifespan=lifespan,
     # The schema documents every route; in production it is not published.
     docs_url=None if settings.production else "/docs", redoc_url=None, openapi_url=None if settings.production else "/openapi.json",
 )
@@ -104,6 +105,7 @@ app.include_router(auth_router)
 if not settings.production:
     app.include_router(auth_dev_router)
 app.include_router(account_router)
+app.include_router(public_router)
 app.include_router(router, dependencies=signed_in)
 app.include_router(ws_router)
 app.include_router(research_router, dependencies=[*signed_in, Depends(research_limit)])
@@ -151,4 +153,4 @@ async def readyz(request: Request) -> JSONResponse:
 
 @app.get("/api")
 async def root():
-    return {"name": "Order Flow Intelligence API"}
+    return {"name": "Undercandle API"}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { LogoMark } from "../(site)/_components/logo";
 
 const ERRORS: Record<string, string> = {
   cancelled: "Sign-in was cancelled.",
@@ -12,7 +13,7 @@ const ERRORS: Record<string, string> = {
 
 export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
-  const [returnTo, setReturnTo] = useState("/");
+  const [returnTo, setReturnTo] = useState("/terminal");
   const [available, setAvailable] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -31,9 +32,9 @@ export default function LoginPage() {
     <main className="login-page">
       <section className="login-card">
         <div className="login-brand">
-          <span className="login-mark" aria-hidden="true">◧</span>
+          <span className="login-mark" aria-hidden="true"><LogoMark size={34} /></span>
           <div>
-            <h1>Order Flow Intelligence</h1>
+            <h1>Undercandle</h1>
             <p>Footprint, liquidity and order-flow analytics for BTCUSDT perpetual futures.</p>
           </div>
         </div>

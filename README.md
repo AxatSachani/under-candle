@@ -1,4 +1,6 @@
-# Order Flow Intelligence Platform
+# Undercandle
+
+Order-flow terminal for BTC perpetuals (website: https://undercandle.com). Formerly the Order Flow Intelligence platform.
 
 This repository is an analytics platform for executed market trades. It records BTCUSDT perpetual futures trades and order books from Binance USD-M Futures (public market data, no API key), and provides a footprint and order flow terminal, signals, historical replay, a research/backtest page and alerts. It does not place trades.
 

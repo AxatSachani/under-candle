@@ -298,13 +298,13 @@ export default function Research() {
     [backtest, equityUnit],
   );
   const replayLink = (trade: TradeRow) =>
-    `/?exchange=${exchange}&interval=${interval}&aggregation=${aggregation}&replay=${encodeURIComponent(trade.entry_time)}&price=${trade.signal_price}`;
+    `/terminal?exchange=${exchange}&interval=${interval}&aggregation=${aggregation}&replay=${encodeURIComponent(trade.entry_time)}&price=${trade.signal_price}`;
 
   return (
     <main className="research">
       <header className="research-head">
         <div>
-          <a className="nav-link" href="/">← Terminal</a>
+          <a className="nav-link" href="/terminal">← Terminal</a>
           <h1>Research</h1>
           <p className="muted">Signal statistics and rule-based backtests on stored trades. Past results only; nothing here is advice and no orders are placed.</p>
         </div>

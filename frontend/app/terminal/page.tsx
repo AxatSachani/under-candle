@@ -1,12 +1,12 @@
 "use client";
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertsPanel, type AlertDraft } from "./components/alerts-panel";
-import { DepthChart } from "./components/depth-chart";
-import { DepthLadder } from "./components/depth-ladder";
-import { DEPTH_BAND, FootprintCanvas, LEVEL_SWINGS, LIQUIDITY_STYLES, type ChartView, type LevelSwing, type LiquidityStyle, type PaneKind } from "./components/footprint-canvas";
-import { Popover } from "./components/popover";
-import { HELP, tip } from "./components/help-text";
+import { AlertsPanel, type AlertDraft } from "../components/alerts-panel";
+import { DepthChart } from "../components/depth-chart";
+import { DepthLadder } from "../components/depth-ladder";
+import { DEPTH_BAND, FootprintCanvas, LEVEL_SWINGS, LIQUIDITY_STYLES, type ChartView, type LevelSwing, type LiquidityStyle, type PaneKind } from "../components/footprint-canvas";
+import { Popover } from "../components/popover";
+import { HELP, tip } from "../components/help-text";
 import {
   REPLAY_SPEEDS,
   advanceClock,
@@ -33,7 +33,7 @@ import {
   rowsToBook,
   signalKey,
   toLocalInput,
-} from "./components/footprint-data";
+} from "../components/footprint-data";
 import type {
   AlertEvent,
   AlertRule,
@@ -48,11 +48,11 @@ import type {
   OrderFlowSignal,
   SignalKind,
   TapeTrade,
-} from "./components/footprint-types";
-import { SignalList } from "./components/signal-list";
-import { UserMenu } from "./components/user-menu";
-import { apiFetch, apiJson, failureMessage, wsUrl } from "./lib/api";
-import { TimeAndSales } from "./components/time-and-sales";
+} from "../components/footprint-types";
+import { SignalList } from "../components/signal-list";
+import { UserMenu } from "../components/user-menu";
+import { apiFetch, apiJson, failureMessage, wsUrl } from "../lib/api";
+import { TimeAndSales } from "../components/time-and-sales";
 
 // Book snapshots arrive several times a second; the footprint must not re-render for them.
 const Footprint = memo(FootprintCanvas);
