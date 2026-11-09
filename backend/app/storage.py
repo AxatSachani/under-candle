@@ -2,6 +2,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable
 
@@ -9,7 +10,7 @@ import orjson
 import clickhouse_connect
 from redis.asyncio import Redis
 from .config import settings
-from .models import OrderBookSnapshot, Trade
+from .models import Liquidation, MarkPrice, OrderBookSnapshot, Trade
 
 logger = logging.getLogger("orderflow.storage")
 
@@ -26,6 +27,10 @@ DEPTH_COLUMNS = [
     "event_time", "received_at", "exchange", "symbol",
     "bid_prices", "bid_quantities", "ask_prices", "ask_quantities",
 ]
+LIQUIDATION_COLUMNS = ["event_time", "received_at", "exchange", "symbol", "side", "price", "avg_price", "quantity", "status", "raw_payload"]
+MARK_COLUMNS = ["event_time", "exchange", "symbol", "mark_price", "index_price", "funding_rate", "next_funding_time"]
+OPEN_INTEREST_COLUMNS = ["event_time", "exchange", "symbol", "open_interest", "source"]
+FUNDING_COLUMNS = ["event_time", "exchange", "symbol", "funding_rate", "mark_price"]
 DEPTH_QUEUE_SIZE = 600
 # Kept for callers that predate order book storage.
 COLUMNS = TRADE_COLUMNS
@@ -54,19 +59,24 @@ class TableWriter:
     queue: asyncio.Queue
     # Each writer owns its client: a clickhouse-connect client is one session, and
     # concurrent queries in one session are rejected.
-    client: object
+    # None: created on the first insert (by client_factory), so processes that never record do
+    # not open a client for this table.
+    client: object | None
     inserted: int = 0
     insert_failures: int = 0
     unpersisted_on_shutdown: int = 0
     last_insert_at: datetime | None = None
     last_insert_error: str | None = None
     flush_seconds: float = FLUSH_SECONDS
+    client_factory: Callable[[], object] | None = field(default=None, repr=False)
     task: asyncio.Task | None = field(default=None, repr=False)
     # Reused for every insert: without it the client asks ClickHouse to DESCRIBE the table first,
     # one extra query per insert.
     context: object | None = field(default=None, repr=False)
 
     def insert_rows(self, batch: list[list]) -> None:
+        if self.client is None and self.client_factory is not None:
+            self.client = self.client_factory()
         if self.context is None and hasattr(self.client, "create_insert_context"):
             self.context = self.client.create_insert_context(table=self.table, column_names=self.columns)
         if self.context is None:
@@ -112,6 +122,14 @@ class Storage:
             "orderbook_snapshots", BOOK_COLUMNS, asyncio.Queue(maxsize=BOOK_QUEUE_SIZE), new_clickhouse_client()
         )
         self.depth = TableWriter("orderbook_depth", DEPTH_COLUMNS, asyncio.Queue(maxsize=DEPTH_QUEUE_SIZE), new_clickhouse_client())
+        # Derivatives data (providers/binance_derivatives.py). Less urgent than trades, so batched
+        # longer: fewer, larger inserts. Liquidations are never dropped; mark prices (superseded a
+        # second later) are dropped and counted when the queue is full.
+        self.liquidations = TableWriter("liquidations", LIQUIDATION_COLUMNS, asyncio.Queue(maxsize=20_000), None, flush_seconds=2.0, client_factory=new_clickhouse_client)
+        self.marks = TableWriter("mark_prices", MARK_COLUMNS, asyncio.Queue(maxsize=3_600), None, flush_seconds=5.0, client_factory=new_clickhouse_client)
+        self.open_interest = TableWriter("open_interest", OPEN_INTEREST_COLUMNS, asyncio.Queue(maxsize=50_000), None, flush_seconds=10.0, client_factory=new_clickhouse_client)
+        self.funding = TableWriter("funding_settlements", FUNDING_COLUMNS, asyncio.Queue(maxsize=10_000), None, flush_seconds=5.0, client_factory=new_clickhouse_client)
+        self.marks_dropped = 0
         self.depth_dropped = 0
         # Kept as the trade queue for existing callers and tests.
         self.queue = self.trades.queue
@@ -250,9 +268,12 @@ class Storage:
         if settings.ingest_enabled:
             await asyncio.to_thread(self.backfill_trade_rollups)
         self.running = True
-        self.trades.task = asyncio.create_task(self._writer(self.trades))
-        self.books.task = asyncio.create_task(self._writer(self.books))
-        self.depth.task = asyncio.create_task(self._writer(self.depth))
+        for writer in self.writers:
+            writer.task = asyncio.create_task(self._writer(writer))
+
+    @property
+    def writers(self) -> tuple[TableWriter, ...]:
+        return (self.trades, self.books, self.depth, self.liquidations, self.marks, self.open_interest, self.funding)
 
     async def _publish(self, channel: str, message: str) -> None:
         # Live fanout is best effort: rows are already queued for ClickHouse, so a
@@ -286,6 +307,31 @@ class Storage:
                 if self.listener_errors == 1 or self.listener_errors % 1000 == 0:
                     logger.exception("Trade listener failed (%d failures so far)", self.listener_errors)
         await self._publish(f"trades:{trade.exchange}:{trade.symbol}", orjson.dumps(trade.wire()).decode())
+
+    async def save_liquidation(self, liquidation: Liquidation) -> None:
+        """Queue a liquidation for ClickHouse and publish it on liq:<exchange>:<symbol>."""
+        await self.liquidations.queue.put([
+            liquidation.event_time, liquidation.received_at, liquidation.exchange, liquidation.symbol, liquidation.side,
+            liquidation.price, liquidation.avg_price, liquidation.quantity, liquidation.status, liquidation.raw_payload,
+        ])
+        await self._publish(f"liq:{liquidation.exchange}:{liquidation.symbol}", orjson.dumps(liquidation.wire()).decode())
+
+    async def save_mark(self, mark: MarkPrice, live: dict[str, object]) -> None:
+        """Queue a mark price row; `live` (mark, index, funding and the latest open interest) goes
+        to deriv:<exchange>:<symbol>, where clients only need the newest."""
+        try:
+            self.marks.queue.put_nowait([mark.event_time, mark.exchange, mark.symbol, mark.mark_price, mark.index_price, mark.funding_rate, mark.next_funding_time])
+        except asyncio.QueueFull:
+            self.marks_dropped += 1
+        await self._publish(f"deriv:{mark.exchange}:{mark.symbol}", orjson.dumps(live).decode())
+
+    async def save_open_interest(self, exchange: str, symbol: str, rows: list[tuple[datetime, Decimal]], source: str) -> None:
+        for event_time, value in rows:
+            await self.open_interest.queue.put([event_time, exchange, symbol, value, source])
+
+    async def save_funding(self, exchange: str, symbol: str, rows: list[tuple[datetime, Decimal, Decimal]]) -> None:
+        for event_time, rate, mark_price in rows:
+            await self.funding.queue.put([event_time, exchange, symbol, rate, mark_price])
 
     def trades_mark(self) -> int:
         """How many trades have been queued so far. Rows are stored in queue order (a failed
@@ -406,13 +452,17 @@ class Storage:
                 "latest_event_time": self.latest_book.event_time.isoformat() if self.latest_book else None,
             },
             "depth": {**self.depth.status(), "dropped": self.depth_dropped},
+            "liquidations": self.liquidations.status(),
+            "mark_prices": {**self.marks.status(), "dropped": self.marks_dropped},
+            "open_interest": self.open_interest.status(),
+            "funding": self.funding.status(),
         }
 
     async def close(self):
         self.running = False
-        for writer in (self.trades, self.books, self.depth):
+        for writer in self.writers:
             if writer.task:
                 await writer.task
         await self.redis.aclose()
-        for clickhouse in (self.ch, self.trades.client, self.books.client, self.depth.client):
+        for clickhouse in (self.ch, *(writer.client for writer in self.writers if writer.client is not None)):
             await asyncio.to_thread(clickhouse.close)

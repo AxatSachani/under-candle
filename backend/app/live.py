@@ -24,8 +24,11 @@ logger = logging.getLogger("orderflow.live")
 BATCH_SECONDS = 0.1
 # A socket that cannot keep up (no read for minutes) is closed; the client reconnects and reseeds.
 MAX_PENDING = 20_000
-# data:<exchange>:<symbol> announces stored history that changed (a backfill), so charts reload it.
-PATTERNS = ("trades:*", "book:*", "alerts:*", "data:*")
+# data:<exchange>:<symbol> announces stored history that changed (a backfill), so charts reload it;
+# liq: carries liquidations, deriv: the newest mark price, funding and open interest.
+PATTERNS = ("trades:*", "book:*", "alerts:*", "data:*", "liq:*", "deriv:*")
+# Channels where only the newest message matters: a batch keeps just that one.
+CONFLATED = ("book:", "deriv:")
 # Trade fields the terminal uses; the rest of the stored trade stays out of every frame.
 TRADE_FIELDS = ("type", "id", "event_time", "price", "quantity", "aggressor_side")
 
@@ -46,7 +49,7 @@ class Subscriber:
         self.overflow = False
 
     def push(self, channel: str, data: str) -> None:
-        if channel.startswith("book:"):
+        if channel.startswith(CONFLATED):
             self.latest[channel] = data
         else:
             self.items.append(data)

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { changeTouchesWindow, isDataChanged } from "../app/components/footprint-data.ts";
 
-const change = { type: "data_changed", exchange: "BINANCE_USDM", symbol: "BTCUSDT", start: "2026-11-09T10:19:20+00:00", end: "2026-11-09T10:21:32+00:00", reason: "backfill" };
+const change = { type: "data_changed" as const, exchange: "BINANCE_USDM", symbol: "BTCUSDT", start: "2026-11-09T10:19:20+00:00", end: "2026-11-09T10:21:32+00:00", reason: "backfill" };
 
 test("data_changed announcements are recognised and malformed ones ignored", () => {
   assert.equal(isDataChanged(change), true);

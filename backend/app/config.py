@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     binance_trades_ws_url: str = "wss://fstream.binance.com/market/stream"
     binance_book_ws_url: str = "wss://fstream.binance.com/public/stream"
     binance_rest_url: str = "https://fapi.binance.com"
+    # Liquidations, mark price and funding, open interest (providers/binance_derivatives.py).
+    binance_derivatives_enabled: bool = True
     binance_book_levels: int = 20
     binance_book_ms: int = 500
     # The whole local book is stored in $1 rows this often (heatmap/ladder at rows >= $1).

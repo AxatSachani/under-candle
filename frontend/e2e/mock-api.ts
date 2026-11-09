@@ -18,6 +18,33 @@ const windowInfo = () => fixture<{ end: string; symbol: string; exchange: string
 /** The moment the tests run at: just after the recorded window. */
 export const fixedNow = () => new Date(Date.parse(windowInfo().end) + 20_000);
 
+// Liquidations and open interest are made up for the recorded window (recorded before these
+// were collected), at prices inside it, so the markers and panes have something to draw.
+const minutesBeforeEnd = (minutes: number) => new Date(Date.parse(windowInfo().end) - minutes * 60_000).toISOString();
+const liquidationsFixture = () => ({
+  coverage: "Binance reports at most one liquidation per market per second: totals are a lower bound.",
+  range: { start: minutesBeforeEnd(200), end: windowInfo().end },
+  liquidations: [
+    { event_time: minutesBeforeEnd(42), side: "SELL", liquidated: "long", price: "74480.0", quantity: "1.8" },
+    { event_time: minutesBeforeEnd(27), side: "BUY", liquidated: "short", price: "74560.0", quantity: "0.6" },
+    { event_time: minutesBeforeEnd(11), side: "SELL", liquidated: "long", price: "74420.0", quantity: "3.2" },
+  ],
+  bars: [
+    { time: minutesBeforeEnd(45), long_usd: "134064", short_usd: "0", long_quantity: "1.8", short_quantity: "0", long_count: 1, short_count: 0 },
+    { time: minutesBeforeEnd(30), long_usd: "0", short_usd: "44736", long_quantity: "0", short_quantity: "0.6", long_count: 0, short_count: 1 },
+    { time: minutesBeforeEnd(15), long_usd: "238144", short_usd: "0", long_quantity: "3.2", short_quantity: "0", long_count: 1, short_count: 0 },
+  ],
+});
+const derivativesFixture = () => ({
+  open_interest_before: "81000",
+  bars: Array.from({ length: 40 }, (_, index) => ({
+    time: minutesBeforeEnd((40 - index) * 5),
+    open_interest: String(81000 + Math.round(Math.sin(index / 4) * 400 + index * 15)),
+    mark_price: "74440.3", index_price: "74452.1", funding_rate: "0.0001", next_funding_time: new Date(Date.parse(windowInfo().end) + 2 * 3_600_000).toISOString(),
+  })),
+  settlements: [],
+});
+
 export type MockOptions = {
   /** Stored terminal settings (merged over the defaults the terminal fills in). */
   settings?: Record<string, unknown>;
@@ -82,6 +109,10 @@ export async function mockBackend(page: Page, options: MockOptions = {}): Promis
         return json(route, { rules: [] });
       case "/api/v1/alerts/events":
         return json(route, { events: [] });
+      case "/api/v1/liquidations":
+        return json(route, liquidationsFixture());
+      case "/api/v1/derivatives":
+        return json(route, derivativesFixture());
       case "/api/v1/time":
         return json(route, { server_ms: fixedNow().getTime() });
       case "/api/v1/admin/metrics":
@@ -97,6 +128,10 @@ export async function mockBackend(page: Page, options: MockOptions = {}): Promis
     const trades = fixture<{ trades: Record<string, unknown>[] }>("trades-recent").trades.slice(0, 40).reverse();
     socket.send(JSON.stringify({ type: "subscribed", channels: [] }));
     socket.send(JSON.stringify({ type: "batch", items: trades.map((trade, index) => ({ ...trade, id: 1_000_000 + index })) }));
+    socket.send(JSON.stringify({
+      type: "derivatives", exchange, symbol, event_time: end, mark_price: "74440.3", index_price: "74452.1", funding_rate: "0.0001",
+      next_funding_time: new Date(Date.parse(end) + 2 * 3_600_000).toISOString(), open_interest: "81612.4", open_interest_time: end,
+    }));
   });
 }
 

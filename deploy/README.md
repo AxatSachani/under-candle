@@ -110,6 +110,11 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
   an applied Postgres migration, add a new one.
 - **Restarts:** the feed resumes from the last stored trade and re-fetches missed trades by
   ID (up to `BINANCE_BACKFILL_MAX_HOURS`); order books missed while down stay missing.
+- **Derivatives data** (`BINANCE_DERIVATIVES_ENABLED`, default on): liquidations, mark price and
+  funding (streams), open interest (polled every 10 s; 30 days of 5-minute history imported at
+  start, from where the stored history ends) and funding settlements (90 days, re-checked every
+  10 minutes). Binance reports at most one liquidation per market per second and keeps no
+  liquidation history: those totals are a lower bound, and a recorder outage leaves them empty.
 
 ## 6. Security model
 
