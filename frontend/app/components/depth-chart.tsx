@@ -8,10 +8,12 @@ import { HELP, tip } from "./help-text";
 const MAX_DPR = 2;
 
 /** Cumulative resting quantity from the touch outward: bids to the left, asks to the right. */
-export const DepthChart = memo(function DepthChart({ book, caption }: { book: BookSnapshot | null; caption?: string }) {
+export const DepthChart = memo(function DepthChart({ book, caption, asset = "BTC" }: { book: BookSnapshot | null; caption?: string; asset?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bookRef = useRef(book);
   bookRef.current = book;
+  const assetRef = useRef(asset);
+  assetRef.current = asset;
   const scheduleRef = useRef<() => void>(() => undefined);
 
   useEffect(() => scheduleRef.current(), [book]);
@@ -84,10 +86,10 @@ export const DepthChart = memo(function DepthChart({ book, caption }: { book: Bo
       context.textBaseline = "top";
       context.textAlign = "left";
       context.fillStyle = "#5c9dff";
-      context.fillText(`Bids ${formatQuantity(totalBid)} BTC`, 6, 5);
+      context.fillText(`Bids ${formatQuantity(totalBid)} ${assetRef.current}`, 6, 5);
       context.textAlign = "right";
       context.fillStyle = "#ffa257";
-      context.fillText(`Asks ${formatQuantity(totalAsk)} BTC`, width - 6, 5);
+      context.fillText(`Asks ${formatQuantity(totalAsk)} ${assetRef.current}`, width - 6, 5);
       context.textBaseline = "bottom";
       context.textAlign = "center";
       context.fillStyle = "#cbd5e1";

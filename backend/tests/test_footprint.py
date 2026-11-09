@@ -10,6 +10,7 @@ from app.footprint import (
     build_bar,
     build_sessions,
     calculate_value_area,
+    default_aggregation,
     supported_aggregations,
     enrich_levels,
 )
@@ -101,14 +102,21 @@ def test_supported_aggregations_keep_only_whole_tick_multiples() -> None:
     assert supported_aggregations(Decimal("0.1")) == tuple(
         Decimal(value) for value in ("0.10", "0.20", "0.50", "1.00", "2.00", "5.00", "10.00", "25.00")
     )
-    # A finer tick makes 0.25 an even row size again.
-    assert Decimal("0.25") in supported_aggregations(Decimal("0.01"))
+    # A finer tick (ETH) gets finer rows.
+    assert supported_aggregations(Decimal("0.01")) == tuple(
+        Decimal(value) for value in ("0.01", "0.02", "0.05", "0.1", "0.2", "0.5", "1", "2.5")
+    )
     # Every supported row holds the same number of ticks.
-    tick_units = aggregation_to_units(Decimal("0.1"))
-    for aggregation in supported_aggregations(Decimal("0.1")):
-        assert aggregation_to_units(aggregation) % tick_units == 0
+    for tick in (Decimal("0.1"), Decimal("0.01"), Decimal("0.00001")):
+        tick_units = aggregation_to_units(tick)
+        for aggregation in supported_aggregations(tick):
+            assert aggregation_to_units(aggregation) % tick_units == 0
 
 
-def test_tick_that_excludes_the_default_row_size_is_rejected() -> None:
+def test_each_market_opens_at_ten_ticks_and_bad_ticks_are_rejected() -> None:
+    assert default_aggregation(Decimal("0.1")) == Decimal("1")
+    assert default_aggregation(Decimal("0.01")) == Decimal("0.1")
     with pytest.raises(ValueError):
-        supported_aggregations(Decimal("0.3"))
+        supported_aggregations(Decimal("0"))
+    with pytest.raises(ValueError):
+        supported_aggregations(Decimal("0.000000001"))

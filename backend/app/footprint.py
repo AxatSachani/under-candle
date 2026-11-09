@@ -11,21 +11,11 @@ from zoneinfo import ZoneInfo
 
 Side = Literal["BUY", "SELL"]
 
-# Candidate display row sizes. Only those that are a whole multiple of the instrument
-# tick are offered (see supported_aggregations): a row size like 0.25 on a 0.10 tick
-# would alternate 3- and 2-tick rows, inflating every other row's volume and biasing
-# POC and diagonal imbalance.
-CANDIDATE_AGGREGATIONS = (
-    Decimal("0.10"),
-    Decimal("0.20"),
-    Decimal("0.25"),
-    Decimal("0.50"),
-    Decimal("1.00"),
-    Decimal("2.00"),
-    Decimal("5.00"),
-    Decimal("10.00"),
-    Decimal("25.00"),
-)
+# Display row sizes are whole multiples of the instrument tick, so every row spans the same
+# number of ticks (a 0.25 row on a 0.10 tick would alternate 3- and 2-tick rows, inflating every
+# other row's volume and biasing POC and diagonal imbalance). On a 0.10 tick (BTC) these are
+# 0.1 0.2 0.5 1 2 5 10 25; on a 0.01 tick (ETH) 0.01 … 2.5.
+ROW_TICK_MULTIPLES = (1, 2, 5, 10, 20, 50, 100, 250)
 DEFAULT_DISPLAY_AGGREGATION = Decimal("1.00")
 DEFAULT_IMBALANCE_RATIO = Decimal("3")
 DEFAULT_STACKED_MINIMUM = 3
@@ -78,17 +68,16 @@ class SessionProfile:
 
 
 def supported_aggregations(price_tick: Decimal) -> tuple[Decimal, ...]:
-    """Candidate row sizes that hold a whole number of ticks, so every row spans equal price."""
+    """Row sizes offered for an instrument: whole multiples of its tick."""
     if price_tick <= 0:
         raise ValueError("price_tick must be positive")
-    tick_units = aggregation_to_units(price_tick)
-    supported = tuple(
-        aggregation for aggregation in CANDIDATE_AGGREGATIONS
-        if aggregation_to_units(aggregation) % tick_units == 0
-    )
-    if DEFAULT_DISPLAY_AGGREGATION not in supported:
-        raise ValueError(f"default aggregation {DEFAULT_DISPLAY_AGGREGATION} is not a multiple of tick {price_tick}")
-    return supported
+    aggregation_to_units(price_tick)  # at most eight decimal places
+    return tuple((price_tick * multiple).normalize() for multiple in ROW_TICK_MULTIPLES)
+
+
+def default_aggregation(price_tick: Decimal) -> Decimal:
+    """The row size a market opens with when none is given: ten ticks."""
+    return (price_tick * 10).normalize()
 
 
 def aggregation_to_units(aggregation: Decimal) -> int:

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from . import api
 from .footprint import aggregation_to_units
-from .markets import DEFAULT_EXCHANGE, Market
+from .markets import DEFAULT_EXCHANGE, DEFAULT_SYMBOL, Market
 from .research import (
     BacktestTrade,
     StrategyRules,
@@ -263,7 +263,7 @@ async def _load(market: Market, interval: str, aggregation: str, start: datetime
 async def _load_unthrottled(market: Market, interval: str, aggregation: str, start: datetime, end: datetime):
     started = time.perf_counter()
     seconds, first_epoch, end_epoch = _range(market, interval, start, end)
-    units = aggregation_to_units(api.parse_aggregation(aggregation, market.exchange))
+    units = aggregation_to_units(api.parse_aggregation(aggregation, market.exchange, market.symbol))
     parameters = SignalParameters()
     bars = await api.load_signal_bars(
         exchange=market.exchange, symbol=market.symbol, seconds=seconds, first_epoch=first_epoch, end_epoch=end_epoch,
@@ -299,9 +299,9 @@ async def prewarm_loop() -> None:
         for item in (part.strip() for part in api.settings.research_prewarm.split(",") if part.strip()):
             try:
                 interval, aggregation = item.split(":")
-                market = api.MARKETS[api.DEFAULT_EXCHANGE]
+                market = api.MARKETS[(api.DEFAULT_EXCHANGE, api.DEFAULT_SYMBOL)]
                 seconds = api.INTERVALS[interval]
-                units = aggregation_to_units(api.parse_aggregation(aggregation, market.exchange))
+                units = aggregation_to_units(api.parse_aggregation(aggregation, market.exchange, market.symbol))
                 today = int(datetime.now(timezone.utc).timestamp()) // 86_400 * 86_400
                 started = time.perf_counter()
                 await api.build_footprint_bars(
@@ -321,6 +321,7 @@ async def prewarm_loop() -> None:
 @router.get("/api/v1/research/signal-stats")
 async def signal_stats(
     exchange: str = Query(default=DEFAULT_EXCHANGE),
+    symbol: str = Query(default=DEFAULT_SYMBOL, pattern="^[A-Z0-9]+$"),
     interval: str = Query(default="5m"),
     aggregation: str = Query(default="1"),
     start: datetime = Query(...),
@@ -328,7 +329,7 @@ async def signal_stats(
     horizons: str = Query(default="1,3,5,10,20"),
 ) -> dict[str, object]:
     """How price moved after each signal kind, at several bar horizons, versus all bars."""
-    market = api.resolve_market(exchange)
+    market = api.resolve_market(exchange, symbol)
     try:
         selected = tuple(sorted({int(item) for item in horizons.split(",") if item.strip()}))
     except ValueError as exc:
@@ -357,6 +358,7 @@ async def signal_stats(
 
 class BacktestRequest(BaseModel):
     exchange: str = DEFAULT_EXCHANGE
+    symbol: str = Field(default=DEFAULT_SYMBOL, pattern="^[A-Z0-9]+$")
     interval: str = "5m"
     aggregation: str = "1"
     start: datetime
@@ -403,7 +405,7 @@ def _trade_row(trade: BacktestTrade) -> dict[str, object]:
 @router.post("/api/v1/research/backtest")
 async def backtest(request: BacktestRequest) -> dict[str, object]:
     """Simulate the strategy rules on stored trades: one position at a time, $ per 1 BTC."""
-    market = api.resolve_market(request.exchange)
+    market = api.resolve_market(request.exchange, request.symbol)
     rules = StrategyRules(
         kinds=frozenset(request.kinds), sides=frozenset(request.sides), mtf_filter=request.mtf_filter,
         stop_mode=request.stop_mode, stop_distance=request.stop_distance, target_r=request.target_r,

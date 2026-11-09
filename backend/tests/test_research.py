@@ -169,7 +169,7 @@ def test_chunked_price_source_equals_the_reference_across_chunk_edges(chunk_seco
     class SmallChunks(ChunkedPriceSource):
         CHUNK_SECONDS = chunk_seconds  # small chunks put many boundaries inside the data
 
-    chunked = SmallChunks(MARKETS["BINANCE_USDM"], client=FakeClient())
+    chunked = SmallChunks(MARKETS[("BINANCE_USDM", "BTCUSDT")], client=FakeClient())
     reference = ListPriceSource(trades)
     end = trades[-1][0]
     for _ in range(300):

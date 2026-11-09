@@ -94,7 +94,7 @@ def test_feed_rule_fires_once_per_outage() -> None:
     class Feed:
         last_message_at = now - timedelta(seconds=40)
 
-    engine.feeds = {"BINANCE_USDM": Feed()}
+    engine.feeds = {("BINANCE_USDM", "BTCUSDT"): Feed()}
     engine._check_feeds(now)
     engine._check_feeds(now + timedelta(seconds=5))
     Feed.last_message_at = now + timedelta(seconds=6)

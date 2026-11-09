@@ -6,7 +6,7 @@ export type Help = readonly [title: string, body: string];
 
 export const HELP = {
   // ---- Header --------------------------------------------------------------------------
-  symbol: ["BTCUSDT perpetual", "Binance USD-M perpetual swap. Every number on this screen comes from executed trades and the exchange order book; quantities are in BTC."],
+  symbol: ["Perpetual contract", "Binance USD-M perpetual swap. Every number on this screen comes from executed trades and the exchange order book; quantities are in the coin itself (BTC on BTCUSDT, ETH on ETHUSDT)."],
   change: ["Change", "Price change from the first to the last loaded bar."],
   footprint: ["Footprint", "Executed volume at every price inside each bar, split into aggressive sells (hitting the bid) and buys (lifting the ask). Read imbalances, stacked imbalances and the bar POC to see which side is in control at each level."],
   liquidity: ["Liquidity map", "Resting limit orders over time, with the traded price on top. Locate walls, see whether they hold, get absorbed or are pulled, and how price reacts when it reaches them."],
@@ -14,7 +14,7 @@ export const HELP = {
   rows: ["Price rows", "Price aggregation per row. Wider rows condense the profile so imbalances and walls stand out; narrower rows show exact levels."],
   bars: ["Bars loaded", "Bars of history loaded into the chart."],
   replay: ["Replay", "Step through stored market data from any past moment at adjustable speed: chart, tape, book and signals exactly as they were."],
-  live: ["Live stream", "Trades and order book stream in real time. If the connection drops it reconnects automatically and missed trades are recovered."],
+  live: ["Live stream", "Trades and order book stream in real time; the number is the delay from Binance to this screen. Click for feed health. If the connection drops it reconnects automatically and missed trades are recovered."],
   research: ["Research", "Signal statistics and backtests over the stored history."],
 
   // ---- Stats bar -----------------------------------------------------------------------
@@ -53,7 +53,7 @@ export const HELP = {
   // ---- Sidebar -------------------------------------------------------------------------
   ladder: ["Depth ladder", "Resting bids and asks per row around the price, with session volume sold and bought at each level. Outlined rows are walls (at least 3× the average row)."],
   marketDepth: ["Market depth", "Cumulative resting size away from the mid price on both sides: the shape of the book right now."],
-  tape: ["Time & sales", "Every executed trade with aggressor side. Large prints are highlighted; fills of one order can be grouped."],
+  tape: ["Time & sales", "Every executed trade with aggressor side. Large prints are highlighted, very large ones more strongly; fills of one order can be grouped. The meter shows the trade rate and who is aggressing; a size filter hides small orders."],
   signalsTab: ["Signals", "All order-flow signals in the loaded window. Click one to centre the chart on it; filter kinds here."],
   alertsTab: ["Alerts", "Price and signal alerts on this market. Right-click a price on the chart to create one."],
 

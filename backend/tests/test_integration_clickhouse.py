@@ -316,7 +316,7 @@ def test_backtest_on_clickhouse_prices_equals_the_in_memory_reference() -> None:
     from app.research_api import ChunkedPriceSource, ClickHousePriceSource
     from app.signals import SignalParameters, detect_signals
 
-    market = MARKETS[api.DEFAULT_EXCHANGE]
+    market = MARKETS[(api.DEFAULT_EXCHANGE, api.DEFAULT_SYMBOL)]
     end_epoch = int(datetime.now(timezone.utc).timestamp()) // 60 * 60 - 600
     start_epoch = end_epoch - 12 * 3600
     bars = asyncio.run(
@@ -360,7 +360,7 @@ def test_research_endpoints_on_stored_data() -> None:
 
     end = datetime.fromtimestamp(int(datetime.now(timezone.utc).timestamp()) // 300 * 300, timezone.utc)
     start = end - timedelta(hours=24)
-    stats = asyncio.run(research_api.signal_stats(exchange=api.DEFAULT_EXCHANGE, interval="5m", aggregation="1", start=start, end=end, horizons="1,3,6"))
+    stats = asyncio.run(research_api.signal_stats(exchange=api.DEFAULT_EXCHANGE, symbol=api.DEFAULT_SYMBOL, interval="5m", aggregation="1", start=start, end=end, horizons="1,3,6"))
     assert stats["coverage"]["bars"] == 288
     assert {group["direction"] for group in stats["groups"]} <= {"bullish", "bearish"}
     baseline = stats["baseline"]["bullish"]["1"]
@@ -510,3 +510,57 @@ def test_vwap_moments_from_rollups_equal_raw_trades() -> None:
     for bucket, values in from_raw.items():
         for rolled, raw in zip(from_rollups[bucket], values):
             assert rolled == pytest.approx(raw, rel=1e-9)
+
+
+def test_forming_bar_query_equals_the_bar_path_and_its_watermark_is_exact() -> None:
+    """query_forming_bar (one query, raw trades) must give the same rows, OHLC and trade count as
+    the rollup + raw path the footprint uses, and its trade ID must be the highest one stored."""
+    start, end = closed_window()
+    bar_start, bar_end = end - timedelta(seconds=SECONDS), end
+    for aggregation in (Decimal("0.10"), Decimal("1.00"), Decimal("10.00")):
+        units = aggregation_to_units(aggregation)
+        last_id, stats, levels, moments = api.query_forming_bar(
+            exchange=api.DEFAULT_EXCHANGE, symbol=api.settings.symbol, start=bar_start, end=bar_end, aggregation_units=units,
+        )
+        rows = api.query_aggregated_rows(
+            exchange=api.DEFAULT_EXCHANGE, symbol=api.settings.symbol, seconds=SECONDS, start=bar_start, end=bar_end, aggregation_units=units,
+        )
+        assert [(level.price_units, level.bid, level.ask) for level in levels] == [(price, bid, ask) for _, price, bid, ask in rows]
+        expected_stats = api.query_bar_stats(exchange=api.DEFAULT_EXCHANGE, symbol=api.settings.symbol, seconds=SECONDS, start=bar_start, end=bar_end)
+        assert stats == expected_stats[bar_start]
+        expected_moments = api.query_moments(exchange=api.DEFAULT_EXCHANGE, symbol=api.settings.symbol, start=bar_start, end=bar_end)
+        assert moments == pytest.approx(expected_moments, rel=1e-9)
+    ch = api.client()
+    try:
+        stored_max = ch.query(
+            "SELECT max(agg_trade_id) FROM trades WHERE symbol={symbol:String} AND exchange={exchange:String} "
+            "AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}",
+            parameters={"symbol": api.settings.symbol, "exchange": api.DEFAULT_EXCHANGE, "start": bar_start, "end": bar_end},
+        ).result_rows[0][0]
+    finally:
+        ch.close()
+    assert last_id == stored_max
+
+
+def test_every_feed_reads_its_resume_point_at_once_through_one_storage_client() -> None:
+    """On startup each market's feed asks for its last stored trade at the same moment, through
+    the storage's one client; a ClickHouse session would refuse the second query."""
+    from types import SimpleNamespace
+
+    from app.markets import DEFAULT_MARKET
+    from app.providers.binance import BinanceFeed
+    from app.storage import new_clickhouse_client
+
+    client = new_clickhouse_client()
+    storage = SimpleNamespace(ch=client)
+    # The same market several times: the race needs concurrent queries, not distinct symbols.
+    feeds = [BinanceFeed(storage, DEFAULT_MARKET) for _ in range(6)]
+
+    async def resume_all() -> None:
+        await asyncio.gather(*(feed.resume() for feed in feeds))
+
+    try:
+        asyncio.run(resume_all())
+    finally:
+        client.close()
+    assert len({feed.last_id for feed in feeds}) == 1 and feeds[0].last_id is not None

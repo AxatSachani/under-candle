@@ -75,6 +75,7 @@ def parse_agg_trade(item: dict, market: Market, received_at: datetime) -> tuple[
         aggressor_side="SELL" if maker else "BUY",
         buyer_is_maker=maker,
         raw_payload=orjson.dumps(item).decode(),
+        trade_id=trade_id,
     )
 
 

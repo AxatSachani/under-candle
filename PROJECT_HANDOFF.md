@@ -416,6 +416,51 @@ Branches up to the archive import were merged into `main` and pushed (`efc41d4`)
 - **Production (`docker-compose.prod.yml`, `deploy/README.md`, `deploy/backup.sh`):** only 80/443 published, required secrets, log rotation, Redis memory policy, Postgres daily backup, optional order book retention (`ORDERBOOK_RETENTION_DAYS`, default keep).
 - **Not done yet:** payments/subscriptions and the marketing site (deferred by the user); email/Telegram alerts (declined); liquidations/funding/open-interest data; component tests for React; a separate research worker service if research load grows.
 
+### 6.8 Speed and data (branch `perf/speed-and-data`, 2026-11-08)
+
+The marketing site, the Undercandle brand and the PWA landed on `main` first (`1faedd5`). This branch is the first of the terminal work (speed and data; then scalability, UI/UX, reliability; new order-flow features last).
+
+- **Baseline (measured in Chrome on the terminal, 1h bars, $10 rows, 2.3 trades/s):** 102 frames over 50 ms in 69 s (2.9 s of blocked main thread), p95/p99 frame 32.8/83 ms, 53 fps; 89 API requests and ~800 KB per minute per open terminal (the heatmap alone ~740 KB/min although the footprint view does not draw it); the 2-bar live footprint took ~630 ms, mostly six new ClickHouse clients at ~20 ms each.
+- **Frontend:**
+  - Stream messages are applied together: one render per server batch (or per 100 ms for single messages), not per trade.
+  - The heatmap is fetched only while drawn (liquidity view or depth pane).
+  - Hidden tabs stop polling and reload when shown.
+  - The chart reads its size from its ResizeObserver instead of `getBoundingClientRect` in every frame (forced layout).
+  - `indexBars` caches parsed rows per bar object.
+- **Live forming candle (`components/live-bar.ts`, `GET /api/v1/footprint/live`):**
+  - The server returns the forming bar from raw trades in one SELECT, so `last_trade_id` is exactly the highest trade it counts.
+  - The client adds streamed trades with a higher ID in exact 1e-8 integer units; imbalances, stacks, POC and value area are ported from `footprint.py`; session CVD and VWAP continue from `session.delta_before` and `session.moments`.
+  - The snapshot is re-read every 30 s and after a reconnect; each candle is read back 1.5 s after it closes (with signals and big trades); full reload every 60 s.
+  - Self-check: whenever a new snapshot covers exactly the trades of the streamed candle, the two must be identical; a difference is logged as `[live] streamed candle differed from storage` (a `performance.mark("undercandle:live-check")` counts the checks).
+  - A backend without the endpoint (404) falls back to the old 2 s polling.
+- **Backend:**
+  - Trades carry their Binance aggregate ID on the wire (`Trade.trade_id`, wire `id`).
+  - `app/live.py` `LiveHub`: one Redis pattern subscription per process; each socket gets one frame per 100 ms (`{"type":"batch","items":[...]}`); trades are compacted once per process to the fields the terminal uses; book channels are conflated; a socket more than 20k messages behind is closed (1013) and reconnects. Before: one Redis connection per socket, polled every 20 ms.
+  - `shared_when_live`: identical live requests (no start/end) to footprint, footprint/live, signals, heatmap, trades/large, trades/recent and feed/gaps share one computation and its result for 1 s.
+  - `api.client()` is one process-wide client: no session id (safe for concurrent queries), pooled HTTP connections (32); `close()` on it is a no-op, closed at shutdown.
+- **No Web Worker:** JSON.parse of the largest response (100 bars at $0.10, 5.5 MB) takes 12 ms on the main thread, but structured-cloning it back from a worker takes 10–52 ms; a worker would be slower.
+- **Measured after (same view, 2.8 trades/s, live mode):** p95/p99 frame 17.6/17.7 ms, 59 fps, 74 ms blocked in 95 s; 10.7 API requests and ~83 KB per minute per terminal (most of it the 60 s full reload). 50 identical concurrent `/footprint/live` requests ran 1 ClickHouse query. 50 extra sockets: every socket received every trade, no duplicates; backend 5.7% CPU.
+- **Tests:** backend 134 unit (live hub, request sharing, forming bar) + 35 ClickHouse integration (`query_forming_bar` equals the rollup path: rows, OHLC, count, moments; exact watermark); frontend 58 (live-bar parity with Python on 1,261 trades from `tests/fixtures/live_bar_fixture.py`).
+
+### 6.9 Scalability and infrastructure (same branch, 2026-11-08)
+
+- **Three backend roles from one image** (`docker-compose.yml`): `ingester` records every market and evaluates alerts (exactly one may run, or every trade is stored twice); `api` serves the terminal and the live WebSocket and is stateless (`--scale api=N`); `research` serves `/api/v1/research/*` and keeps research bars warm (`RESEARCH_PREWARM_ENABLED`), so long backtests never slow the terminal.
+- **Gateway (`deploy/Caddyfile`):** research requests go to `research`; everything else under `/api` and `/ws` is balanced over the `api` copies found by DNS (`dynamic a api 8000`, `least_conn` because live sockets are long-lived, health checks on `/healthz`).
+- **Several markets (`app/markets.py`):** `BINANCE_SYMBOLS=BTCUSDT:0.1,ETHUSDT:0.01` (symbol:price tick, first is the default). Markets are keyed by (exchange, symbol) everywhere: feeds, storage, live channels, alerts (an ETH trade cannot fire a BTC rule), research. Row sizes are whole multiples of each market's tick. ETH has been recorded since 2026-11-08 19:36 UTC.
+- **Order book retention in two tiers:** `ORDERBOOK_RETENTION_DAYS` (raw snapshots, ~150 MB/day) and `ORDERBOOK_ROLLUP_RETENTION_DAYS` (10 s rollups the heatmap reads, ~25 MB/day), both default 0 = keep everything (the user chose to keep everything). Trades never expire.
+- **ClickHouse clients:** `new_clickhouse_client()` sets `autogenerate_session_id=False`; with a session id, concurrent queries through one client failed ("concurrent session"). Regression test: six feeds resume at once through one client.
+
+### 6.10 UI and UX (same branch, 2026-11-09, in progress)
+
+- **Header layout:** the end toolbar no longer shrinks (it pushed the account picture off screen at 100% zoom on 1366–1512 px screens); up to 1360 px the header wraps to two rows. Checked for overflow at 1190, 1280, 1366, 1512 and 1920 px.
+- **Feed health (`components/feed-health.ts`, `live-health.tsx`, `GET /api/v1/time`):** the header's Live indicator shows the median exchange → screen latency over 10 s, timed on the server's clock (NTP-style offset from the lowest-RTT of 5 samples, re-measured every 5 min), and opens a panel with last trade age, trades/s, buy share, uptime, reconnects and gaps in view. Amber over 1.5 s latency or 15 s without a trade.
+- **Time & sales:** trades/s and a 10 s buy/sell flow bar; a "Hide <" size filter that fills the list with stored orders from the last 6 h (`/api/v1/trades/large`) and keeps streamed ones that pass; two highlight levels (large, and 5× large). Sizes are in the market's own coin.
+- **Command palette and shortcuts (`command-palette.tsx`, `command-search.ts`):** ⌘/Ctrl+K searches every setting (markets, intervals, views, rows, panes, layers, replay, research, tour); single keys outside fields: 1–6 interval, F/L view, ? shortcut list with the chart's real colour key.
+- **Drawing tools (`components/drawings.ts`, `GET/PUT /api/v1/me/drawings/{exchange}/{symbol}`, table `user_drawings`, migration `003_drawings.sql`):** horizontal line, trend line, box; points are (epoch ms, raw price), so drawings keep their place across intervals, row sizes and zoom. Select by clicking a line or box edge (the inside of a box still pans), drag the body or handles, Delete removes, Esc cancels; ⌥/Alt+H, T, B pick tools. A selected trend line or box shows price change, %, bars and time. One list per user and market, at most 200, validated by the server (ids, kinds, point counts, finite positive prices, times before 2100). Drawing stays off until the list has loaded, so a failed load can never be followed by a save that wipes the stored list; saves are debounced 600 ms, sent with keepalive on page close, retried on network or 5xx errors. Two tabs editing the same market: last save wins.
+- **First-run tour (`components/tour.tsx`):** six spotlight steps (market, view, chart, drawing tools, side panel, live feed and ⌘K), shown once per browser after the chart loads (`localStorage` key `orderflow.terminal.tour.v1`), again from the status bar or ⌘K.
+- **Still to do in this category:** workspaces (saved layouts), several charts with a linked crosshair.
+- **Tests:** backend 177 (with ClickHouse integration), frontend 74.
+
 ## 7. Phase 2 implementation requirements
 
 Complete the calculations in the original Phase 2 roadmap, in addition to the initial visualization already in the repository:

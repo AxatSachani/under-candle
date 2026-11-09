@@ -235,3 +235,22 @@ def test_cached_bars_decode_to_exactly_the_built_bars() -> None:
     # Same exponent as ClickHouse Decimal(38, 8), so text output is unchanged too.
     assert [str(level.bid) for level in decoded_bars[0].levels] == [str(level.bid) for level in bars[0].levels]
     assert any(level.buy_imbalance or level.sell_imbalance for level in decoded_bars[0].levels)
+
+
+def test_order_book_retention_has_separate_tiers_for_raw_snapshots_and_rollups(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from app import storage as storage_module
+
+    commands: list[str] = []
+    fake = SimpleNamespace(
+        ch=SimpleNamespace(command=commands.append),
+        RAW_BOOK_TABLES=storage_module.Storage.RAW_BOOK_TABLES,
+        BOOK_ROLLUP_TABLES=storage_module.Storage.BOOK_ROLLUP_TABLES,
+    )
+    monkeypatch.setattr(storage_module.settings, "orderbook_retention_days", 7)
+    monkeypatch.setattr(storage_module.settings, "orderbook_rollup_retention_days", 0)
+    storage_module.Storage.apply_retention(fake)
+    assert "ALTER TABLE orderbook_snapshots MODIFY TTL toDateTime(event_time) + INTERVAL 7 DAY" in commands
+    assert "ALTER TABLE orderbook_depth MODIFY TTL toDateTime(event_time) + INTERVAL 7 DAY" in commands
+    assert "ALTER TABLE orderbook_levels_10s REMOVE TTL" in commands
+    assert not any("trades" in command for command in commands)

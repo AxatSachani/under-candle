@@ -33,7 +33,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Iterator
 
-from .markets import DEFAULT_EXCHANGE, MARKETS, Market
+from .markets import DEFAULT_EXCHANGE, DEFAULT_SYMBOL, MARKETS, Market, market_for
 from .models import Trade
 from .providers.binance import parse_agg_trade
 from .storage import TRADE_COLUMNS, new_clickhouse_client
@@ -276,11 +276,15 @@ def main(argv: list[str] | None = None) -> int:
         "--end", type=date.fromisoformat, default=None,
         help="last UTC day to import, YYYY-MM-DD (default: yesterday, the newest published archive)",
     )
+    parser.add_argument("--symbol", default=DEFAULT_SYMBOL, help=f"which recorded market to import (default {DEFAULT_SYMBOL})")
     args = parser.parse_args(argv)
     if args.days < 1:
         parser.error("--days must be at least 1")
+    market = market_for(DEFAULT_EXCHANGE, args.symbol)
+    if market is None:
+        parser.error(f"{args.symbol} is not a recorded market; one of {[market.symbol for market in MARKETS.values()]}")
     end = args.end or (datetime.now(timezone.utc).date() - timedelta(days=1))
-    return run(args.days, end, MARKETS[DEFAULT_EXCHANGE])
+    return run(args.days, end, market)
 
 
 if __name__ == "__main__":

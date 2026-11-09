@@ -1,0 +1,8137 @@
+[
+ {
+  "step": "0.1",
+  "ratio": "3",
+  "stacked": 3,
+  "value_area": "0.70",
+  "trades": [
+   {
+    "price": "75999",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76002.7",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75997",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75999.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76001.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75998.9",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75999.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75999.3",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76002.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76000.6",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75999.5",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75998.1",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75999.5",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76001.3",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75999.9",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75997.4",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75999.4",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76002.1",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76002",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75998.7",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75997.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76000.3",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75998.6",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75998.3",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76000.2",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75999.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75997.9",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75999.1",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75999.3",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76002.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76000.4",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76001.3",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76003",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75997.4",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75998.7",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75999.9",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75998.3",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76001.1",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76001.7",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75999.7",
+    "quantity": "0.001",
+    "buy": false
+   }
+  ],
+  "expected": {
+   "rows": [
+    {
+     "price": "75997",
+     "bid": "0.5",
+     "ask": "0",
+     "delta": "-0.5",
+     "volume": "0.5",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75997.4",
+     "bid": "3",
+     "ask": "0.5",
+     "delta": "-2.5",
+     "volume": "3.5",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75997.9",
+     "bid": "0",
+     "ask": "3.001",
+     "delta": "3.001",
+     "volume": "3.001",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75998.1",
+     "bid": "0.001",
+     "ask": "0",
+     "delta": "-0.001",
+     "volume": "0.001",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75998.3",
+     "bid": "0.501",
+     "ask": "0",
+     "delta": "-0.501",
+     "volume": "0.501",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75998.6",
+     "bid": "0",
+     "ask": "3",
+     "delta": "3",
+     "volume": "3",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75998.7",
+     "bid": "0.125",
+     "ask": "0.125",
+     "delta": "0",
+     "volume": "0.25",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75998.9",
+     "bid": "0",
+     "ask": "1.234",
+     "delta": "1.234",
+     "volume": "1.234",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75999",
+     "bid": "0.125",
+     "ask": "0",
+     "delta": "-0.125",
+     "volume": "0.125",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75999.1",
+     "bid": "0.002",
+     "ask": "0",
+     "delta": "-0.002",
+     "volume": "0.002",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75999.3",
+     "bid": "3",
+     "ask": "3.001",
+     "delta": "0.001",
+     "volume": "6.001",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": true
+    },
+    {
+     "price": "75999.4",
+     "bid": "1.234",
+     "ask": "0",
+     "delta": "-1.234",
+     "volume": "1.234",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75999.5",
+     "bid": "1.359",
+     "ask": "0",
+     "delta": "-1.359",
+     "volume": "1.359",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75999.7",
+     "bid": "0.002",
+     "ask": "0",
+     "delta": "-0.002",
+     "volume": "0.002",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75999.9",
+     "bid": "3",
+     "ask": "0.501",
+     "delta": "-2.499",
+     "volume": "3.501",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76000.2",
+     "bid": "1.234",
+     "ask": "0",
+     "delta": "-1.234",
+     "volume": "1.234",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76000.3",
+     "bid": "0.125",
+     "ask": "0",
+     "delta": "-0.125",
+     "volume": "0.125",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76000.4",
+     "bid": "0.002",
+     "ask": "0",
+     "delta": "-0.002",
+     "volume": "0.002",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76000.6",
+     "bid": "0",
+     "ask": "0.01",
+     "delta": "0.01",
+     "volume": "0.01",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76001.1",
+     "bid": "0.002",
+     "ask": "0",
+     "delta": "-0.002",
+     "volume": "0.002",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76001.3",
+     "bid": "0.126",
+     "ask": "0",
+     "delta": "-0.126",
+     "volume": "0.126",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76001.4",
+     "bid": "0",
+     "ask": "0.001",
+     "delta": "0.001",
+     "volume": "0.001",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76001.7",
+     "bid": "0",
+     "ask": "1.234",
+     "delta": "1.234",
+     "volume": "1.234",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76002",
+     "bid": "0",
+     "ask": "1.234",
+     "delta": "1.234",
+     "volume": "1.234",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76002.1",
+     "bid": "0.001",
+     "ask": "0",
+     "delta": "-0.001",
+     "volume": "0.001",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76002.7",
+     "bid": "0.001",
+     "ask": "0.011",
+     "delta": "0.01",
+     "volume": "0.012",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76003",
+     "bid": "0",
+     "ask": "0.01",
+     "delta": "0.01",
+     "volume": "0.01",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    }
+   ],
+   "poc": "75999.3",
+   "vah": "76001.3",
+   "val": "75997.9",
+   "volume": "28.202",
+   "delta": "-0.478"
+  }
+ },
+ {
+  "step": "1",
+  "ratio": "3",
+  "stacked": 3,
+  "value_area": "0.70",
+  "trades": [
+   {
+    "price": "76011.5",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75976.1",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75993",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75991.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76016.3",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75977.4",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76006.6",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75976.8",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76007",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75991.2",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76009.2",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75992.9",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75989.7",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76002.2",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75982.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75976.5",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76012.1",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76002.1",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76001.5",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75977.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75993.7",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75998.1",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75984",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75987.6",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75997.6",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76018.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76008.3",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75993.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75998.5",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75994.7",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76024.7",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75981.4",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76004.9",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75980.4",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76018.6",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76024",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75987.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75997.1",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75975.1",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75981",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76018.7",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76020.9",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75996.2",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75999.5",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75995.3",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75983.7",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75978.2",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76013.4",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75996",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75993.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75993.2",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76002.3",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75994.6",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76002.7",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76022.1",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76002.2",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75987",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75980.6",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76011.5",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76014.9",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75992.4",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75988.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76007",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76013.3",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76005.2",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75984.4",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75989.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76001.6",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75998.8",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75977.9",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75999.5",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75993.4",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75998.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76024.4",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75996.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75994.7",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75985.2",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76004.1",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75999.1",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76002.2",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76011.7",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76003",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75993",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75980.2",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75989.4",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76021.4",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75980.7",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76022.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76010.8",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75980.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76022",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75980.2",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75995",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75979.5",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76007.9",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76013.3",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76001.3",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75996.5",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75975",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76012.3",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75992.7",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76007",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75977.2",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76016.1",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75978.6",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75976.2",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76001.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75980.2",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75993.8",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76001",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75993.7",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76011.6",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76024.4",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76007.6",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75986.7",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75977.7",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75999.9",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76015.7",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76023.6",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75991.3",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76011.9",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76017.7",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76001.2",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75994.1",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76024.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75989.2",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76003.8",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75983.5",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76007.8",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75998.1",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76021.6",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76018.8",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76001.7",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75993.8",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75995.6",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75978.7",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75991.3",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75977.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75992.1",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76020",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75991.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75983.7",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75977.5",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75993.1",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76019.1",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75980.3",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75992.5",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75980.1",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75976.4",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76004.7",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76020.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76010.4",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76021.3",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75989.3",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76010.2",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76003.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76015.8",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75982.1",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75988",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75989.4",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75995",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76014",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76004.1",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75977.9",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76021.2",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75980.6",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75998.3",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76023.6",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75981",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76002.7",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76019.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75999.4",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76024.6",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75985.9",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76024.2",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75982.5",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76016.5",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76018.8",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75980.4",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75996",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75997.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76022.6",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75997.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76009.9",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75994.4",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75976.1",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75979.1",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76023.7",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75993.4",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76017",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75982.5",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76021.7",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75984.8",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75992.6",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76009",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75984.9",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76019.8",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76011",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75991.3",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76010.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76010.8",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75981.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76009.5",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76024.2",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76019.7",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75991.4",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75997.2",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76020.6",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76021.2",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75982.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76023.2",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75977.2",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75988.1",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75994.3",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75991.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76022.7",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75984.2",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76012.3",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76013.4",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75994.5",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76009.2",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76009.3",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75990.1",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76004.1",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76014.2",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75976.8",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76020.3",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75999.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75975.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76004.8",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76018",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76002.5",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76012.1",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75981.2",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75989.1",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76018",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76011.9",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76020.8",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76007.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75984.7",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76002.9",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75990.1",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76021.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76003.5",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76006",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75999.6",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75991.4",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75996.2",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75979.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76010.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75978.1",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76016.1",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75996",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76011.6",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76023.1",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76005.6",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76012.7",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75987.9",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76009.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75984.4",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75980.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76015",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75982.3",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76016.1",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75984.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75992.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75991.8",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76005.4",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75999",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75990.6",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76005.8",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75996.5",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75976.5",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76019.8",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76017.4",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75982.6",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75993.9",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75985.9",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75995",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76015.2",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75979.3",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75985",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76011.4",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75985.6",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76003.3",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75984.1",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76011.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75994.6",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76010.3",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75984.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76017.1",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76009.4",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75986.5",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76000",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75976.8",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76011.2",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75986.7",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76014.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76016.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75984.2",
+    "quantity": "0.125",
+    "buy": true
+   }
+  ],
+  "expected": {
+   "rows": [
+    {
+     "price": "75975",
+     "bid": "1.236",
+     "ask": "0.5",
+     "delta": "-0.736",
+     "volume": "1.736",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75976",
+     "bid": "1.372",
+     "ask": "1.869",
+     "delta": "0.497",
+     "volume": "3.241",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75977",
+     "bid": "1.235",
+     "ask": "2.87",
+     "delta": "1.635",
+     "volume": "4.105",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75978",
+     "bid": "0.502",
+     "ask": "3.01",
+     "delta": "2.508",
+     "volume": "3.512",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75979",
+     "bid": "2.468",
+     "ask": "1.359",
+     "delta": "-1.109",
+     "volume": "3.827",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75980",
+     "bid": "0.505",
+     "ask": "5.483",
+     "delta": "4.978",
+     "volume": "5.988",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75981",
+     "bid": "1",
+     "ask": "0.136",
+     "delta": "-0.864",
+     "volume": "1.136",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75982",
+     "bid": "3.625",
+     "ask": "1.237",
+     "delta": "-2.388",
+     "volume": "4.862",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75983",
+     "bid": "0.004",
+     "ask": "0.5",
+     "delta": "0.496",
+     "volume": "0.504",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75984",
+     "bid": "6.003",
+     "ask": "1.146",
+     "delta": "-4.857",
+     "volume": "7.149",
+     "buy_imbalance": true,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75985",
+     "bid": "1.238",
+     "ask": "0.01",
+     "delta": "-1.228",
+     "volume": "1.248",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75986",
+     "bid": "0.625",
+     "ask": "0.002",
+     "delta": "-0.623",
+     "volume": "0.627",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75987",
+     "bid": "5.468",
+     "ask": "0.5",
+     "delta": "-4.968",
+     "volume": "5.968",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75988",
+     "bid": "0.002",
+     "ask": "6",
+     "delta": "5.998",
+     "volume": "6.002",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75989",
+     "bid": "3.012",
+     "ask": "1.501",
+     "delta": "-1.511",
+     "volume": "4.513",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75990",
+     "bid": "3.51",
+     "ask": "0",
+     "delta": "-3.51",
+     "volume": "3.51",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75991",
+     "bid": "4.452",
+     "ask": "4.484",
+     "delta": "0.032",
+     "volume": "8.936",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75992",
+     "bid": "1.238",
+     "ask": "0.76",
+     "delta": "-0.478",
+     "volume": "1.998",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75993",
+     "bid": "7.022",
+     "ask": "3.76",
+     "delta": "-3.262",
+     "volume": "10.782",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": true
+    },
+    {
+     "price": "75994",
+     "bid": "0.645",
+     "ask": "3.127",
+     "delta": "2.482",
+     "volume": "3.772",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75995",
+     "bid": "0.126",
+     "ask": "2.469",
+     "delta": "2.343",
+     "volume": "2.595",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75996",
+     "bid": "4.938",
+     "ask": "1.859",
+     "delta": "-3.079",
+     "volume": "6.797",
+     "buy_imbalance": true,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75997",
+     "bid": "1.246",
+     "ask": "0.51",
+     "delta": "-0.736",
+     "volume": "1.756",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75998",
+     "bid": "1.735",
+     "ask": "3.502",
+     "delta": "1.767",
+     "volume": "5.237",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75999",
+     "bid": "0.763",
+     "ask": "1.734",
+     "delta": "0.971",
+     "volume": "2.497",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76000",
+     "bid": "0",
+     "ask": "0.5",
+     "delta": "0.5",
+     "volume": "0.5",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76001",
+     "bid": "2.47",
+     "ask": "3.012",
+     "delta": "0.542",
+     "volume": "5.482",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76002",
+     "bid": "3.01",
+     "ask": "4.251",
+     "delta": "1.241",
+     "volume": "7.261",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76003",
+     "bid": "4.234",
+     "ask": "0.512",
+     "delta": "-3.722",
+     "volume": "4.746",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76004",
+     "bid": "1.244",
+     "ask": "5.47",
+     "delta": "4.226",
+     "volume": "6.714",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76005",
+     "bid": "0.001",
+     "ask": "3.002",
+     "delta": "3.001",
+     "volume": "3.003",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76006",
+     "bid": "1.244",
+     "ask": "0",
+     "delta": "-1.244",
+     "volume": "1.244",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76007",
+     "bid": "0.627",
+     "ask": "6.25",
+     "delta": "5.623",
+     "volume": "6.877",
+     "buy_imbalance": true,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76008",
+     "bid": "0",
+     "ask": "0.001",
+     "delta": "0.001",
+     "volume": "0.001",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76009",
+     "bid": "3.512",
+     "ask": "0.627",
+     "delta": "-2.885",
+     "volume": "4.139",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76010",
+     "bid": "0.01",
+     "ask": "6.013",
+     "delta": "6.003",
+     "volume": "6.023",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76011",
+     "bid": "4.757",
+     "ask": "1.984",
+     "delta": "-2.773",
+     "volume": "6.741",
+     "buy_imbalance": true,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76012",
+     "bid": "0.251",
+     "ask": "0.02",
+     "delta": "-0.231",
+     "volume": "0.271",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76013",
+     "bid": "0.002",
+     "ask": "0.51",
+     "delta": "0.508",
+     "volume": "0.512",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76014",
+     "bid": "1.234",
+     "ask": "1.245",
+     "delta": "0.011",
+     "volume": "2.479",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76015",
+     "bid": "4",
+     "ask": "0.5",
+     "delta": "-3.5",
+     "volume": "4.5",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76016",
+     "bid": "0.375",
+     "ask": "1.246",
+     "delta": "0.871",
+     "volume": "1.621",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76017",
+     "bid": "0.135",
+     "ask": "2.468",
+     "delta": "2.333",
+     "volume": "2.603",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76018",
+     "bid": "3.125",
+     "ask": "4.485",
+     "delta": "1.36",
+     "volume": "7.61",
+     "buy_imbalance": true,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76019",
+     "bid": "3.003",
+     "ask": "0.127",
+     "delta": "-2.876",
+     "volume": "3.13",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76020",
+     "bid": "0.002",
+     "ask": "4.86",
+     "delta": "4.858",
+     "volume": "4.862",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76021",
+     "bid": "3.013",
+     "ask": "1.361",
+     "delta": "-1.652",
+     "volume": "4.374",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76022",
+     "bid": "0.501",
+     "ask": "3.502",
+     "delta": "3.001",
+     "volume": "4.003",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76023",
+     "bid": "1.744",
+     "ask": "0.135",
+     "delta": "-1.609",
+     "volume": "1.879",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76024",
+     "bid": "0.511",
+     "ask": "6.704",
+     "delta": "6.193",
+     "volume": "7.215",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    }
+   ],
+   "poc": "75993",
+   "vah": "76009",
+   "val": "75975",
+   "volume": "200.088",
+   "delta": "14.138"
+  }
+ },
+ {
+  "step": "10",
+  "ratio": "2.5",
+  "stacked": 2,
+  "value_area": "0.70",
+  "trades": [
+   {
+    "price": "75926.2",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76116.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76011.2",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75971.9",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76110.6",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76073.1",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76051.3",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76069",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76103.1",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75988.6",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75946.4",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76051.2",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75949.2",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75931.2",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76077.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75954.5",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75910.6",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76104.6",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76088.5",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75901.4",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75954.6",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76017.4",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76091",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75990.5",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75995",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75942.3",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75940.9",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75910.8",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76120",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75953.7",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75970.5",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76101.3",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75936.4",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75931.2",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75891.3",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76018.7",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75899.8",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76002.5",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75981.5",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75974.6",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75942",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75967.8",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75888.3",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75891.1",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76088.8",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76005.3",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76023.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76097.8",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75985.9",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76060.4",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75893.8",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75941.3",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75900.8",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76062.3",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76057.8",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76104",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75890.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76079.3",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75961.2",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75895.9",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75923.8",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75982.3",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75914.3",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75974.4",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76102.6",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76043.8",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75917.2",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76066.2",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75902.2",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76097.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75903.4",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76017.2",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75974",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76039.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76057.8",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76044.1",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75915",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76104.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75888.6",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76022.2",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76027.4",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75976.2",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76084.9",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75881.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76026.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76028.5",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76056.1",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76059.6",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75951.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75990",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76090.8",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76082.6",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75888.4",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76057.1",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76044",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76064.1",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76074.2",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76084.6",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76004.7",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75965.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75917.5",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76119.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75958.5",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76049",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76035.9",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76082.6",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75973.3",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76025.3",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76118.8",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75934.2",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76007.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76047.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76038.2",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75967.1",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75911.7",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75906.3",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75994",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75976.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76104.9",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76008.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76107.3",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75955.6",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75972.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76117",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76043.7",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76092.1",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75906.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75953.8",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75964.1",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76065.2",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75975.4",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76007.9",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76037",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75890.2",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76034.5",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75925.5",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75988.3",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76083.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75901.3",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76020.7",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75915.7",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75883.5",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76088.9",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76065.9",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76035",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76093.1",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76049",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76118",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76096.9",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76028.1",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75960.4",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76112.4",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76080.7",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76034.1",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75892.5",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75964.4",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76040.4",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75927.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75983.6",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76004.4",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76075.1",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76058.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75974.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75958.3",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76100.2",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76052.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76100.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75967.8",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76049.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76054.9",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76011.4",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75905.1",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75947.7",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75950.8",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76062.9",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75918.9",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76067.5",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76117.6",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76016.6",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75971",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75926.7",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75969.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75893.7",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75957.1",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75961.7",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75933.9",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76109",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75895.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75911",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75933.9",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76043.3",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76091.1",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75991",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75910.8",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76052.3",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75925.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76056.9",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76087.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75979.7",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76000.1",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76005.8",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75945.7",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76069.6",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75962.4",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76017",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76068.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75998.2",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75910.5",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75988.5",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76071.6",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76098",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75979.7",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75969.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75953.8",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76108.7",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75891.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75978.6",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75887.8",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76091.2",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76008.2",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76070.3",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76084",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75928.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75923",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76105.1",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75984.2",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76072.9",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75949.5",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75921.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75956.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75980.6",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76059.2",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76045",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75967",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75979.4",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75994.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76100.1",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76062.1",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75960.1",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76095",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76032.8",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76051.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76094",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75914.8",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76066.7",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75909.1",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75911.3",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76040.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76073.7",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75974.1",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76119.1",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75930.6",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75989.6",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75985.9",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75946",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76105",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76001",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76004.7",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75939",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75888.6",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75891.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75986.4",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76107.4",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76094.1",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75971.4",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75938.8",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76003.9",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76107.9",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75954.4",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75915.9",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76093.4",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75898.4",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75897.7",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75931.2",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75880.1",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76098.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76040.4",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75933.1",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76031.8",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76098.4",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75938.6",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76112.3",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75938.5",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75924.8",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76029.3",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76049.7",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75904.8",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75955.5",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76021.9",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75964.7",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75982.9",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75974.2",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76083.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76014.1",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76094.1",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75927.6",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75884.6",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76106",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76059.5",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75966.6",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75901.3",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75954.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75985",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75915.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76013",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76040.3",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76053.1",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76023.7",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75880.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76054",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75928.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76019.9",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76036.3",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75965.3",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75975.1",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76116.4",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75940.7",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76119.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75987.4",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76096.8",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76033.5",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76074.5",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76100.9",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76011.4",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76095.1",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75960.2",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75999.5",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75940.7",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75986.8",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76100.1",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75997.4",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75981.7",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76042.4",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75984.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76105.6",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75937.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75966.8",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76064.1",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76015.8",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76043.9",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76119.8",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75921.8",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76069.9",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76107.7",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75930.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75923.2",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76020.3",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75958",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75999.2",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76019.9",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75896.9",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76111.9",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75969.4",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75913.8",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75908.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75902.8",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76016.9",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75932.3",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76088.3",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75961.9",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75922",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75888.5",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76115.1",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76022.5",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75914",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76016.8",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76118.3",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75882.7",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76117.8",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76118.6",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75881.7",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76111.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75905.9",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75896",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75983.6",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75962.3",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75924.1",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76113.4",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76030.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76020.3",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75967.4",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75968.7",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75969.4",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75999.4",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76102.5",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75997",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76017.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75984.6",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75883.4",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75899.3",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76038.3",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75892.2",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75973.6",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75969.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75957.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75894",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76083",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76109.7",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75887.5",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75947.9",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75886.1",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75934.5",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76007.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76068.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76067.5",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75939.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76010.1",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76010.4",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76080.7",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75981.8",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76088.4",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76027",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75939.1",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75911.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76037.4",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76068.6",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75918.1",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76061",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75884.4",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76105.6",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75924",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75940.2",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75929",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76010.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76109.7",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75975.8",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75961.7",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76039.4",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76025.1",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75927.9",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76051.1",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75921.5",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75941.2",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76054.1",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76075.8",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76102.3",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76086.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76081.2",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75970.9",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76102.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76107.8",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75909.8",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75898.7",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76038.7",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76022.2",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76047.3",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76067.5",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75895.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75971.5",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76062",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75991.6",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75982.3",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76117",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75948.9",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76035.1",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76075.9",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76024.3",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75946.5",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75951.8",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76001.7",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76004.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75908",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75986.3",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75947.3",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76007.6",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76080.8",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75953",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76062.5",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76097.6",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76076.2",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76077",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76103.1",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76017.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76111.2",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76074.2",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75946",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76118.9",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76118.1",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75921.5",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75924.6",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75984.1",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75924.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75882.3",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75902.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76011",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75967",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75957.6",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75904.7",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76076.1",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76075.8",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75970.7",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75987.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75959.8",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76092",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76100.2",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76005.6",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75946.5",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75998.1",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75984.9",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75982.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75898.8",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75955.9",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76024.1",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75960.9",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76063.6",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75959.2",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76026.7",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75900",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75933.9",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75924.9",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76020",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75963.4",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75896.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75970.8",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75933.9",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76119.6",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76063.7",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75890.1",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75940.1",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75932.1",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76012.1",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75963.3",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76119.2",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75909.4",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75906",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76102.9",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75954.3",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75919.9",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75937.3",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75997.6",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75884.8",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75929.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76098.2",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76050.7",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76101.2",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75897.7",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75951.4",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76080.1",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76042.2",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75974.2",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75965.5",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76009.8",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75964.9",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76057.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76086.8",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76088",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75930.9",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76107.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76060.4",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76085.3",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76060.1",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75944.2",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76096.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75886.5",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75891.7",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76006.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76092",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76026.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76026.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76060.1",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76092.4",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76083",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75885.6",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75918.5",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76059.6",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75936",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75950.9",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76114.4",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75970.1",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75900.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76025.5",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76060.2",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75976.5",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76064.2",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76021.9",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75912.9",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76112.4",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75917.9",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75929",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75895.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75935.8",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75970.4",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76104.5",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75935.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75906.3",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75935.5",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75939",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75922.3",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76008.1",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76116.2",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75966.6",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76020.8",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76076.8",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76102",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76073.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75983",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75916.8",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76059.6",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75899.7",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75956.6",
+    "quantity": "0.5",
+    "buy": true
+   }
+  ],
+  "expected": {
+   "rows": [
+    {
+     "price": "75880",
+     "bid": "8.629",
+     "ask": "4.388",
+     "delta": "-4.241",
+     "volume": "13.017",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75890",
+     "bid": "10.288",
+     "ask": "3.752",
+     "delta": "-6.536",
+     "volume": "14.04",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75900",
+     "bid": "7.866",
+     "ask": "4.755",
+     "delta": "-3.111",
+     "volume": "12.621",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75910",
+     "bid": "7.348",
+     "ask": "13.64",
+     "delta": "6.292",
+     "volume": "20.988",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75920",
+     "bid": "7.665",
+     "ask": "8.255",
+     "delta": "0.59",
+     "volume": "15.92",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75930",
+     "bid": "8.509",
+     "ask": "7.615",
+     "delta": "-0.894",
+     "volume": "16.124",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75940",
+     "bid": "4.873",
+     "ask": "5.791",
+     "delta": "0.918",
+     "volume": "10.664",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75950",
+     "bid": "5.844",
+     "ask": "14.502",
+     "delta": "8.658",
+     "volume": "20.346",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75960",
+     "bid": "7.621",
+     "ask": "4.798",
+     "delta": "-2.823",
+     "volume": "12.419",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75970",
+     "bid": "11.136",
+     "ask": "15.122",
+     "delta": "3.986",
+     "volume": "26.258",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75980",
+     "bid": "8.013",
+     "ask": "10.655",
+     "delta": "2.642",
+     "volume": "18.668",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75990",
+     "bid": "0.631",
+     "ask": "5.873",
+     "delta": "5.242",
+     "volume": "6.504",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76000",
+     "bid": "7.871",
+     "ask": "2.503",
+     "delta": "-5.368",
+     "volume": "10.374",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76010",
+     "bid": "10.269",
+     "ask": "7.49",
+     "delta": "-2.779",
+     "volume": "17.759",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76020",
+     "bid": "3.671",
+     "ask": "4.425",
+     "delta": "0.754",
+     "volume": "8.096",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76030",
+     "bid": "4.725",
+     "ask": "7.871",
+     "delta": "3.146",
+     "volume": "12.596",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76040",
+     "bid": "7.001",
+     "ask": "2.513",
+     "delta": "-4.488",
+     "volume": "9.514",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76050",
+     "bid": "10.104",
+     "ask": "6.005",
+     "delta": "-4.099",
+     "volume": "16.109",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76060",
+     "bid": "7.619",
+     "ask": "10.73",
+     "delta": "3.111",
+     "volume": "18.349",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76070",
+     "bid": "3.897",
+     "ask": "2.011",
+     "delta": "-1.886",
+     "volume": "5.908",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76080",
+     "bid": "10.838",
+     "ask": "6.945",
+     "delta": "-3.893",
+     "volume": "17.783",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76090",
+     "bid": "2.516",
+     "ask": "10.367",
+     "delta": "7.851",
+     "volume": "12.883",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76100",
+     "bid": "9.735",
+     "ask": "21.636",
+     "delta": "11.901",
+     "volume": "31.371",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": true
+    },
+    {
+     "price": "76110",
+     "bid": "5.751",
+     "ask": "15.771",
+     "delta": "10.02",
+     "volume": "21.522",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76120",
+     "bid": "0",
+     "ask": "0.5",
+     "delta": "0.5",
+     "volume": "0.5",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    }
+   ],
+   "poc": "76100",
+   "vah": "76110",
+   "val": "75950",
+   "volume": "370.333",
+   "delta": "25.493"
+  }
+ },
+ {
+  "step": "25",
+  "ratio": "3",
+  "stacked": 3,
+  "value_area": "0.68",
+  "trades": [
+   {
+    "price": "76000.9",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75806.8",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75873",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75899.3",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76292.9",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76233.9",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76288.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76254",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75813.5",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75870",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75754.9",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76204.4",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76192.5",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76175.5",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75906.5",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75811.4",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75766.5",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76222",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75736.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76108",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75924.4",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76276.1",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75723.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75790",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75906.1",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76142.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76064.2",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76196.5",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76214.2",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76029.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75849.1",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76065.7",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76075.8",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75803.6",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76061",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75758.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75948.9",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76130.7",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76092",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75706.8",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75825.5",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76117.9",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75963.1",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75789.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75941.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75902.9",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75929.9",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75928.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75987",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75973.6",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75888.3",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75777.1",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75930.8",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76075.3",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75968.2",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75961.7",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76009",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75839",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76088.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75874.8",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76114.4",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76147.6",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75914.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76099.8",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75763.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76066.2",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75704.7",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76086.9",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76178",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75745.2",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76240.9",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75998.3",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76189.8",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75774.8",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75892.9",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75921.4",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75827.8",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75743.7",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76097.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76029.8",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75956.4",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75999",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75738.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75909.9",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75731",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75846.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76187.2",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76047.3",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75975.5",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75843.2",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76088.3",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76003.2",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76068.5",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75874.1",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76089.9",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75758",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76236.6",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75850.8",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76245.9",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75934",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75709.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75941.8",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75703.4",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76216.7",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75976",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75962.3",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76070.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76154.7",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75961.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76087.9",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76138.8",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76087.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76104.9",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76020.2",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76083.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76243.3",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76207.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76054.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75833.7",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75736.4",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75854.8",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75853.6",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75870",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76086.1",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76179",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75745.5",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75859.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75926.5",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76142.4",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75753.2",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75763.2",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75979.1",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76253.3",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76048.3",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75937.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75863.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76198.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76268.6",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75831.8",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76008.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75937.7",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76218.8",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75860.3",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76068.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75767.3",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75924.2",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75730.6",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75773.1",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75733.6",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75741.6",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76090.2",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76071.1",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75808.5",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76155.7",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76180.5",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76268.3",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76069.1",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75738.1",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76023.3",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75938.4",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75985.5",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76268.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76098",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76041.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75999.2",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76071.7",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75852.8",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76123.8",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76210.9",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75878.6",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75957.2",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76273.7",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76252.3",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76194.6",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75893.1",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76077.5",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75933",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75853.2",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76216.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76195.1",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76220.9",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75754.4",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75887.6",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75942.9",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76045.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75888",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75908.6",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76255.9",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76076.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76118.3",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75916.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76241.3",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75830.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75947",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76152.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76149.6",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76105.1",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75795.9",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76239.3",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76250.4",
+    "quantity": "1.234",
+    "buy": false
+   }
+  ],
+  "expected": {
+   "rows": [
+    {
+     "price": "75700",
+     "bid": "0",
+     "ask": "4.737",
+     "delta": "4.737",
+     "volume": "4.737",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75725",
+     "bid": "3.752",
+     "ask": "7.238",
+     "delta": "3.486",
+     "volume": "10.99",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": true
+    },
+    {
+     "price": "75750",
+     "bid": "9.138",
+     "ask": "1.369",
+     "delta": "-7.769",
+     "volume": "10.507",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75775",
+     "bid": "0.01",
+     "ask": "6.001",
+     "delta": "5.991",
+     "volume": "6.011",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75800",
+     "bid": "3.003",
+     "ask": "2.468",
+     "delta": "-0.535",
+     "volume": "5.471",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75825",
+     "bid": "4.363",
+     "ask": "3.136",
+     "delta": "-1.227",
+     "volume": "7.499",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75850",
+     "bid": "0.53",
+     "ask": "4.15",
+     "delta": "3.62",
+     "volume": "4.68",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75875",
+     "bid": "3.52",
+     "ask": "7.234",
+     "delta": "3.714",
+     "volume": "10.754",
+     "buy_imbalance": true,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75900",
+     "bid": "3.704",
+     "ask": "0.515",
+     "delta": "-3.189",
+     "volume": "4.219",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75925",
+     "bid": "6.482",
+     "ask": "4.256",
+     "delta": "-2.226",
+     "volume": "10.738",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75950",
+     "bid": "1.361",
+     "ask": "3.093",
+     "delta": "1.732",
+     "volume": "4.454",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75975",
+     "bid": "4.377",
+     "ask": "0.125",
+     "delta": "-4.252",
+     "volume": "4.502",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76000",
+     "bid": "1.003",
+     "ask": "0.502",
+     "delta": "-0.501",
+     "volume": "1.505",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76025",
+     "bid": "0.002",
+     "ask": "3.504",
+     "delta": "3.502",
+     "volume": "3.506",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76050",
+     "bid": "0.636",
+     "ask": "0.888",
+     "delta": "0.252",
+     "volume": "1.524",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76075",
+     "bid": "6.474",
+     "ask": "1.489",
+     "delta": "-4.985",
+     "volume": "7.963",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76100",
+     "bid": "1.246",
+     "ask": "3.512",
+     "delta": "2.266",
+     "volume": "4.758",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76125",
+     "bid": "0.135",
+     "ask": "0.262",
+     "delta": "0.127",
+     "volume": "0.397",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76150",
+     "bid": "3.01",
+     "ask": "1.234",
+     "delta": "-1.776",
+     "volume": "4.244",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76175",
+     "bid": "1.513",
+     "ask": "2.238",
+     "delta": "0.725",
+     "volume": "3.751",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76200",
+     "bid": "4.382",
+     "ask": "3.01",
+     "delta": "-1.372",
+     "volume": "7.392",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76225",
+     "bid": "0.012",
+     "ask": "2.472",
+     "delta": "2.46",
+     "volume": "2.484",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76250",
+     "bid": "1.238",
+     "ask": "4.012",
+     "delta": "2.774",
+     "volume": "5.25",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76275",
+     "bid": "1",
+     "ask": "3",
+     "delta": "2",
+     "volume": "4",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    }
+   ],
+   "poc": "75725",
+   "vah": "76025",
+   "val": "75700",
+   "volume": "131.336",
+   "delta": "9.554"
+  }
+ },
+ {
+  "step": "1",
+  "ratio": "1.5",
+  "stacked": 4,
+  "value_area": "1",
+  "trades": [
+   {
+    "price": "76000",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "75992",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "75993.6",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76006.6",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76000.3",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75992.1",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76008",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76001",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "75992",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76001.1",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76005.9",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76002.2",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75999.8",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75993.8",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76002",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "75997.8",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76005.5",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76005.6",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75992",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76006.2",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75993.6",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76000",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "75994.9",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75997.4",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76000.3",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "75999.9",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75993.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75994.6",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76001",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "76005.5",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76001.5",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75993.5",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76004.5",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75996.5",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76007",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76002",
+    "quantity": "1",
+    "buy": false
+   },
+   {
+    "price": "76004.6",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76003.2",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75999.3",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76007.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75992.9",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76005.2",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76000",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "76002.3",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75992.6",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "76002",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76005",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "76003.7",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76002.7",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76001",
+    "quantity": "1",
+    "buy": false
+   },
+   {
+    "price": "75994.4",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75999.4",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75999.5",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76007.4",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "75999.8",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75998",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76002",
+    "quantity": "1",
+    "buy": false
+   },
+   {
+    "price": "75996.3",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76005.1",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76003.2",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75999.7",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75993.8",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75998.1",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76000",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "76004.6",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76005.1",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "75993.1",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76006.1",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "75993.7",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "75997.8",
+    "quantity": "0.002",
+    "buy": false
+   },
+   {
+    "price": "76001",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "76002.1",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "75999.6",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76006.7",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75996.7",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75994.8",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76002",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76002",
+    "quantity": "1",
+    "buy": false
+   },
+   {
+    "price": "75996.4",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76001.9",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76000.6",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75997.6",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76007.1",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76003.5",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76000",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "75998",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76004.4",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "75995.8",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75996.1",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75999.7",
+    "quantity": "0.001",
+    "buy": false
+   },
+   {
+    "price": "75998.1",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76001",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "76005.8",
+    "quantity": "1.234",
+    "buy": false
+   },
+   {
+    "price": "76002.3",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76001.6",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76001.7",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "75999.4",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76001",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76002",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "76004.8",
+    "quantity": "3",
+    "buy": true
+   },
+   {
+    "price": "76001.3",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "75995.9",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76003.8",
+    "quantity": "0.5",
+    "buy": false
+   },
+   {
+    "price": "76003.8",
+    "quantity": "0.01",
+    "buy": true
+   },
+   {
+    "price": "76007.5",
+    "quantity": "0.125",
+    "buy": true
+   },
+   {
+    "price": "76000",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "76007.5",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75993",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76003.3",
+    "quantity": "0.002",
+    "buy": true
+   },
+   {
+    "price": "76005.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "75993",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76001.9",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "76001",
+    "quantity": "1",
+    "buy": true
+   },
+   {
+    "price": "75994.7",
+    "quantity": "0.001",
+    "buy": true
+   },
+   {
+    "price": "76003.2",
+    "quantity": "3",
+    "buy": false
+   },
+   {
+    "price": "76008",
+    "quantity": "0.01",
+    "buy": false
+   },
+   {
+    "price": "75993",
+    "quantity": "0.125",
+    "buy": false
+   },
+   {
+    "price": "75997.2",
+    "quantity": "0.5",
+    "buy": true
+   },
+   {
+    "price": "76004.1",
+    "quantity": "1.234",
+    "buy": true
+   },
+   {
+    "price": "76002",
+    "quantity": "1",
+    "buy": false
+   }
+  ],
+  "expected": {
+   "rows": [
+    {
+     "price": "75992",
+     "bid": "2.244",
+     "ask": "1.236",
+     "delta": "-1.008",
+     "volume": "3.48",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75993",
+     "bid": "0.753",
+     "ask": "7.361",
+     "delta": "6.608",
+     "volume": "8.114",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75994",
+     "bid": "0.625",
+     "ask": "3.126",
+     "delta": "2.501",
+     "volume": "3.751",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75995",
+     "bid": "0.25",
+     "ask": "0",
+     "delta": "-0.25",
+     "volume": "0.25",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75996",
+     "bid": "1.36",
+     "ask": "3.125",
+     "delta": "1.765",
+     "volume": "4.485",
+     "buy_imbalance": true,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75997",
+     "bid": "3.512",
+     "ask": "0.5",
+     "delta": "-3.012",
+     "volume": "4.012",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75998",
+     "bid": "1.236",
+     "ask": "0.011",
+     "delta": "-1.225",
+     "volume": "1.247",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "75999",
+     "bid": "1.36",
+     "ask": "1.997",
+     "delta": "0.637",
+     "volume": "3.357",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76000",
+     "bid": "1.235",
+     "ask": "6.001",
+     "delta": "4.766",
+     "volume": "7.236",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76001",
+     "bid": "4.375",
+     "ask": "9.002",
+     "delta": "4.627",
+     "volume": "13.377",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": true
+    },
+    {
+     "price": "76002",
+     "bid": "8",
+     "ask": "3.754",
+     "delta": "-4.246",
+     "volume": "11.754",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76003",
+     "bid": "6.625",
+     "ask": "6.012",
+     "delta": "-0.613",
+     "volume": "12.637",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76004",
+     "bid": "0.51",
+     "ask": "4.246",
+     "delta": "3.736",
+     "volume": "4.756",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76005",
+     "bid": "1.374",
+     "ask": "0.505",
+     "delta": "-0.869",
+     "volume": "1.879",
+     "buy_imbalance": false,
+     "sell_imbalance": true,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76006",
+     "bid": "0.126",
+     "ask": "0.135",
+     "delta": "0.009",
+     "volume": "0.261",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76007",
+     "bid": "0.125",
+     "ask": "5.359",
+     "delta": "5.234",
+     "volume": "5.484",
+     "buy_imbalance": true,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    },
+    {
+     "price": "76008",
+     "bid": "0.135",
+     "ask": "0",
+     "delta": "-0.135",
+     "volume": "0.135",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": false
+    }
+   ],
+   "poc": "76001",
+   "vah": "76008",
+   "val": "75992",
+   "volume": "86.215",
+   "delta": "18.525"
+  }
+ },
+ {
+  "step": "0.5",
+  "ratio": "3",
+  "stacked": 3,
+  "value_area": "0.70",
+  "trades": [
+   {
+    "price": "76000.2",
+    "quantity": "0.002",
+    "buy": false
+   }
+  ],
+  "expected": {
+   "rows": [
+    {
+     "price": "76000",
+     "bid": "0.002",
+     "ask": "0",
+     "delta": "-0.002",
+     "volume": "0.002",
+     "buy_imbalance": false,
+     "sell_imbalance": false,
+     "buy_stacked": false,
+     "sell_stacked": false,
+     "is_poc": true
+    }
+   ],
+   "poc": "76000",
+   "vah": "76000",
+   "val": "76000",
+   "volume": "0.002",
+   "delta": "-0.002"
+  }
+ }
+]

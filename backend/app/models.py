@@ -15,10 +15,14 @@ class Trade:
     aggressor_side: Literal["BUY", "SELL"]
     buyer_is_maker: bool
     raw_payload: str
+    # The exchange's sequential trade ID (Binance aggregate trade ID), when it has one. Live
+    # clients use it to add only trades newer than a stored snapshot, without double counting.
+    trade_id: int | None = None
 
     def wire(self):
         return {
             "type": "trade",
+            "id": self.trade_id,
             "event_time": self.event_time.isoformat(),
             "received_at": self.received_at.isoformat(),
             "exchange": self.exchange,

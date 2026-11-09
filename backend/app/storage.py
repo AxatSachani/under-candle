@@ -70,16 +70,18 @@ class TableWriter:
 
 
 def new_clickhouse_client():
+    # No session: a session refuses concurrent queries, and each market's feed reads its resume
+    # point through the shared client at the same moment on startup. Nothing here needs session state.
     return clickhouse_connect.get_client(
         host=settings.clickhouse_host, port=settings.clickhouse_port,
         username=settings.clickhouse_user, password=settings.clickhouse_password,
-        database=settings.clickhouse_database,
+        database=settings.clickhouse_database, autogenerate_session_id=False,
     )
 
 
 class Storage:
     def __init__(self):
-        # Used for schema migrations only; each table writer has its own client.
+        # Schema migrations and each feed's resume point; each table writer has its own client.
         self.ch = new_clickhouse_client()
         self.redis = Redis.from_url(settings.redis_url, decode_responses=True)
         self.trades = TableWriter("trades", TRADE_COLUMNS, asyncio.Queue(maxsize=QUEUE_SIZE), new_clickhouse_client())
@@ -147,26 +149,31 @@ class Storage:
         )
         logger.info("Order book rollup backfill complete")
 
-    # Order book tables and the time column their TTL applies to.
-    RETENTION_TABLES = {
-        "orderbook_snapshots": "event_time", "orderbook_depth": "event_time",
+    # Order book tables and the time column their TTL applies to: raw snapshots, then rollups.
+    RAW_BOOK_TABLES = {"orderbook_snapshots": "event_time", "orderbook_depth": "event_time"}
+    BOOK_ROLLUP_TABLES = {
         "orderbook_levels_10s": "bucket", "orderbook_snapshots_10s": "bucket",
         "orderbook_depth_levels_10s": "bucket", "orderbook_depth_snapshots_10s": "bucket",
     }
 
     def apply_retention(self) -> None:
-        """Set (or remove) the order book TTL from ORDERBOOK_RETENTION_DAYS. ClickHouse drops
-        expired rows during merges; trades are never given a TTL."""
-        days = settings.orderbook_retention_days
-        for table, column in self.RETENTION_TABLES.items():
-            if days > 0:
-                self.ch.command(f"ALTER TABLE {table} MODIFY TTL toDateTime({column}) + INTERVAL {int(days)} DAY")
-            else:
-                try:
-                    self.ch.command(f"ALTER TABLE {table} REMOVE TTL")
-                except Exception:
-                    pass  # no TTL set
-        logger.info("Order book retention: %s", f"{days} days" if days > 0 else "keep everything")
+        """Set (or remove) the order book TTLs from ORDERBOOK_RETENTION_DAYS (raw snapshots) and
+        ORDERBOOK_ROLLUP_RETENTION_DAYS (10 s rollups). ClickHouse drops expired rows during
+        merges; trades are never given a TTL."""
+        for tables, days in ((self.RAW_BOOK_TABLES, settings.orderbook_retention_days), (self.BOOK_ROLLUP_TABLES, settings.orderbook_rollup_retention_days)):
+            for table, column in tables.items():
+                if days > 0:
+                    self.ch.command(f"ALTER TABLE {table} MODIFY TTL toDateTime({column}) + INTERVAL {int(days)} DAY")
+                else:
+                    try:
+                        self.ch.command(f"ALTER TABLE {table} REMOVE TTL")
+                    except Exception:
+                        pass  # no TTL set
+        describe = lambda days: f"{days} days" if days > 0 else "keep everything"
+        logger.info(
+            "Order book retention: raw snapshots %s, 10 s rollups %s",
+            describe(settings.orderbook_retention_days), describe(settings.orderbook_rollup_retention_days),
+        )
 
     def backfill_trade_rollups(self) -> None:
         """Fill footprint_1m / bars_1m from all stored trades once, then verify them.

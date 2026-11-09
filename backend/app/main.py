@@ -6,12 +6,13 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from .account import router as account_router
 from .alerts import AlertEngine, router as alerts_router
-from .api import router, ws_router
+from .api import close_shared_client, router, ws_router
 from .auth import dev_router as auth_dev_router, require_user, router as auth_router
 from .db import create_pool, migrate
 from .ratelimit import research_limit
 from .research_api import prewarm_loop as research_prewarm_loop, router as research_router
 from .config import settings
+from .live import LiveHub
 from .markets import MARKETS
 from .storage import Storage
 from .providers.binance import BinanceFeed
@@ -31,15 +32,19 @@ async def lifespan(app: FastAPI):
     await app.state.storage.start()
     app.state.redis = app.state.storage.redis
     logger.info("Storage started")
-    app.state.feeds = {exchange: BinanceFeed(app.state.storage, market) for exchange, market in MARKETS.items()}
+    app.state.hub = LiveHub(settings.redis_url)
+    await app.state.hub.start()
+    app.state.feeds = {market.key: BinanceFeed(app.state.storage, market) for market in MARKETS.values()}
     # Rules can be edited from any API process; only an ingesting one evaluates them.
     app.state.alerts = AlertEngine(app.state.storage, app.state.feeds, app.state.pg, evaluate=settings.ingest_enabled and settings.alerts_enabled)
     await app.state.alerts.start()
     tasks: list[asyncio.Task] = [asyncio.create_task(_expire_sessions(app))]
-    if settings.ingest_enabled:
+    prewarm = settings.ingest_enabled if settings.research_prewarm_enabled is None else settings.research_prewarm_enabled
+    if prewarm:
         tasks.append(asyncio.create_task(research_prewarm_loop()))
-        for exchange, feed in app.state.feeds.items():
-            logger.info("Starting %s ingestion task", exchange)
+    if settings.ingest_enabled:
+        for (exchange, symbol), feed in app.state.feeds.items():
+            logger.info("Starting %s %s ingestion task", exchange, symbol)
             tasks.append(asyncio.create_task(feed.run()))
     else:
         logger.warning("Ingestion is disabled")
@@ -47,6 +52,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         logger.info("Shutting down Undercandle API")
+        await app.state.hub.stop()
         await app.state.alerts.stop()
         for task in tasks:
             task.cancel()
@@ -67,6 +73,7 @@ async def lifespan(app: FastAPI):
             # Always flush queued trades to ClickHouse, even if a feed failed to stop cleanly.
             await app.state.storage.close()
             await app.state.pg.close()
+            await asyncio.to_thread(close_shared_client)
 
 
 async def _expire_sessions(app: FastAPI) -> None:

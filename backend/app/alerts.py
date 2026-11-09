@@ -26,13 +26,13 @@ from typing import Annotated, Any, Literal, Union
 
 import orjson
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field, TypeAdapter, field_validator
+from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_validator
 
 from . import api
 from .auth import User, require_user
 from .config import settings
 from .footprint import aggregation_to_units
-from .markets import DEFAULT_EXCHANGE, MARKETS
+from .markets import DEFAULT_EXCHANGE, DEFAULT_SYMBOL, MARKETS, market_for
 from .models import Trade
 from .signals import SignalParameters, detect_signals
 
@@ -54,16 +54,18 @@ class RuleBase(BaseModel):
     name: str = Field(default="", max_length=120)
     enabled: bool = True
     exchange: str = DEFAULT_EXCHANGE
+    # Rules saved before markets had several symbols have none: they are for the default market.
+    symbol: str = DEFAULT_SYMBOL
     # "once" disables the rule after it fires; "every" re-arms after the cooldown.
     repeat: Literal["once", "every"] = "every"
     cooldown_seconds: int = Field(default=60, ge=0, le=86_400)
 
-    @field_validator("exchange")
-    @classmethod
-    def known_exchange(cls, value: str) -> str:
-        if value not in MARKETS:
-            raise ValueError(f"unknown exchange; one of {list(MARKETS)}")
-        return value
+    @model_validator(mode="after")
+    def known_market(self):
+        self.symbol = self.symbol.upper()
+        if market_for(self.exchange, self.symbol) is None:
+            raise ValueError(f"unknown market; one of {[market.id for market in MARKETS.values()]}")
+        return self
 
 
 class PriceRule(RuleBase):
@@ -130,6 +132,14 @@ def _fmt(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
+def base_asset(symbol: str) -> str:
+    """BTCUSDT -> BTC: the unit quantities are counted in."""
+    for quote in ("USDT", "USDC", "BUSD", "USD"):
+        if symbol.endswith(quote) and len(symbol) > len(quote):
+            return symbol[: -len(quote)]
+    return symbol
+
+
 class AlertEngine:
     def __init__(self, storage: Any, feeds: dict[str, Any], pg: Any, *, evaluate: bool):
         self.storage = storage
@@ -194,10 +204,11 @@ class AlertEngine:
             raise KeyError(rule_id)
         self.rules.pop(rule_id, None)
 
-    def _active(self, kind: str, exchange: str | None = None) -> list[StoredRule]:
+    def _active(self, kind: str, market: tuple[str, str] | None = None) -> list[StoredRule]:
         return [
             rule for rule in self.rules.values()
-            if rule.definition.enabled and rule.definition.type == kind and (exchange is None or rule.definition.exchange == exchange)
+            if rule.definition.enabled and rule.definition.type == kind
+            and (market is None or (rule.definition.exchange, rule.definition.symbol) == market)
         ]
 
     def _ready(self, rule: StoredRule, now: datetime) -> bool:
@@ -225,32 +236,32 @@ class AlertEngine:
         if (now - trade.event_time).total_seconds() > LIVE_TRADE_SECONDS:
             self.skipped_history += 1
             return
-        exchange = trade.exchange
-        previous = self.last_price.get(exchange)
-        self.last_price[exchange] = trade.price
+        market = (trade.exchange, trade.symbol)
+        previous = self.last_price.get(market)
+        self.last_price[market] = trade.price
         if previous is not None:
-            for rule in self._active("price", exchange):
+            for rule in self._active("price", market):
                 definition = rule.definition
                 if price_crossed(definition.direction, definition.price, previous, trade.price):
                     moved = "up through" if trade.price >= definition.price else "down through"
                     self._fire(rule, trade.event_time, f"{trade.symbol} traded {moved} {_fmt(definition.price)} (last {_fmt(trade.price)})",
                                {"price": str(trade.price), "level": str(definition.price)})
 
-        order = self.order.get(exchange)
+        order = self.order.get(market)
         if order and order[0] == trade.event_time and order[1] == trade.aggressor_side:
             before = order[2]
             order = (order[0], order[1], order[2] + trade.quantity, order[3] + trade.price * trade.quantity)
         else:
             before = Decimal(0)
             order = (trade.event_time, trade.aggressor_side, trade.quantity, trade.price * trade.quantity)
-        self.order[exchange] = order
-        for rule in self._active("large_order", exchange):
+        self.order[market] = order
+        for rule in self._active("large_order", market):
             definition = rule.definition
             if definition.side not in ("any", order[1]):
                 continue
             if before < definition.min_quantity <= order[2]:
                 vwap = (order[3] / order[2]).quantize(Decimal("0.01"))
-                self._fire(rule, order[0], f"{trade.symbol} aggressive {'buy' if order[1] == 'BUY' else 'sell'} of {_fmt(order[2])} BTC at ~{_fmt(vwap)}",
+                self._fire(rule, order[0], f"{trade.symbol} aggressive {'buy' if order[1] == 'BUY' else 'sell'} of {_fmt(order[2])} {base_asset(trade.symbol)} at ~{_fmt(vwap)}",
                            {"side": order[1], "quantity": str(order[2]), "vwap": str(vwap)})
 
     # -- closed bars ------------------------------------------------------------------
@@ -259,10 +270,10 @@ class AlertEngine:
         groups: dict[tuple, list[StoredRule]] = {}
         for rule in self._active("signal") + self._active("bar_delta"):
             definition = rule.definition
-            key = (definition.type, definition.exchange, definition.interval, getattr(definition, "aggregation", ""))
+            key = (definition.type, definition.exchange, definition.symbol, definition.interval, getattr(definition, "aggregation", ""))
             groups.setdefault(key, []).append(rule)
         for key, rules in groups.items():
-            kind, exchange, interval, aggregation = key
+            kind, exchange, symbol, interval, aggregation = key
             seconds = api.INTERVALS[interval]
             settled = int((now - timedelta(seconds=BAR_SETTLE_SECONDS)).timestamp()) // seconds * seconds
             bar_start = datetime.fromtimestamp(settled - seconds, timezone.utc)
@@ -271,7 +282,7 @@ class AlertEngine:
             # The first look at a group only records where to start: no alerts for the past.
             if done is None or bar_start <= done:
                 continue
-            market = MARKETS[exchange]
+            market = MARKETS[(exchange, symbol)]
             if kind == "bar_delta":
                 delta = await asyncio.to_thread(
                     api.query_delta, exchange=exchange, symbol=market.symbol, start=bar_start, end=bar_start + timedelta(seconds=seconds)
@@ -279,7 +290,7 @@ class AlertEngine:
                 for rule in rules:
                     definition = rule.definition
                     if abs(delta) >= definition.threshold and (definition.side == "any" or (delta > 0) == (definition.side == "positive")):
-                        self._fire(rule, bar_start, f"{market.symbol} {interval} bar closed with delta {'+' if delta > 0 else ''}{_fmt(delta)} BTC",
+                        self._fire(rule, bar_start, f"{market.symbol} {interval} bar closed with delta {'+' if delta > 0 else ''}{_fmt(delta)} {base_asset(market.symbol)}",
                                    {"interval": interval, "delta": str(delta), "bar_start": bar_start.isoformat()})
                 continue
             parameters = SignalParameters()
@@ -305,14 +316,14 @@ class AlertEngine:
 
     def _check_feeds(self, now: datetime) -> None:
         for rule in self._active("feed"):
-            exchange = rule.definition.exchange
-            feed = self.feeds.get(exchange)
+            market = MARKETS[(rule.definition.exchange, rule.definition.symbol)]
+            feed = self.feeds.get(market.key)
             last = getattr(feed, "last_message_at", None)
             silent = last is None or (now - last).total_seconds() >= rule.definition.stale_seconds
-            key = f"{rule.id}:{exchange}"
+            key = f"{rule.id}:{market.id}"
             if silent and key not in self.feed_down:
                 self.feed_down.add(key)
-                self._fire(rule, now, f"No market data from {MARKETS[exchange].label} for {rule.definition.stale_seconds}s or more",
+                self._fire(rule, now, f"No {market.symbol} data from {market.label} for {rule.definition.stale_seconds}s or more",
                            {"last_message_at": last.isoformat() if last else None})
             elif not silent:
                 self.feed_down.discard(key)
@@ -330,7 +341,7 @@ class AlertEngine:
                     """INSERT INTO alert_events (user_id, rule_id, rule_name, fired_at, event_time, exchange, symbol, kind, message, details)
                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id::text""",
                     fired.rule.user_id, fired.rule.id, definition.name, fired_at, fired.event_time, definition.exchange,
-                    MARKETS[definition.exchange].symbol, definition.type, fired.message, fired.details,
+                    definition.symbol, definition.type, fired.message, fired.details,
                 )
                 if definition.repeat == "once":
                     await self.save(fired.rule.user_id, fired.rule.id, definition.model_copy(update={"enabled": False}))
@@ -341,7 +352,7 @@ class AlertEngine:
             self.fired += 1
             payload = {
                 "type": "alert", "id": event_id, "rule_id": fired.rule.id, "rule_name": definition.name,
-                "kind": definition.type, "exchange": definition.exchange, "fired_at": fired_at.isoformat(),
+                "kind": definition.type, "exchange": definition.exchange, "symbol": definition.symbol, "fired_at": fired_at.isoformat(),
                 "event_time": fired.event_time.isoformat(), "message": fired.message, "details": fired.details,
             }
             await self.storage._publish(user_channel(fired.rule.user_id), orjson.dumps(payload).decode())
@@ -442,7 +453,7 @@ async def delete_rule(request: Request, rule_id: uuid.UUID, user: User = Depends
 
 def _validate(definition: Any) -> None:
     if definition.type == "signal":
-        api.parse_aggregation(definition.aggregation, definition.exchange)
+        api.parse_aggregation(definition.aggregation, definition.exchange, definition.symbol)
 
 
 @router.get("/api/v1/alerts/events")
