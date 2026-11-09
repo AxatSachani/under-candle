@@ -427,6 +427,8 @@ span.market-select { display: inline-block; border: 1px solid #1f2a38; border-ra
 .chip i { width: 7px; height: 7px; border-radius: 2px; border: 1px solid #415166; }
 .chip.on { color: #e2e8f0; background: #122032; border-color: #2a4a6e; }
 .chip.on i { background: #3b9cff; border-color: #3b9cff; box-shadow: 0 0 6px rgba(59, 156, 255, .5); }
+.chip .chip-short { display: none; }
+@media (max-width: 1500px) { .chip .chip-long { display: none; } .chip .chip-short { display: inline; } }
 .chip em { font-style: normal; font-size: 10px; color: #8fa3bb; background: #18263a; border-radius: 4px; padding: 0 4px; }
 .chip:focus-visible, .chip-select:focus-visible { outline: 2px solid #3b82f6; outline-offset: 1px; }
 .chip-pair { display: inline-flex; align-items: center; }
@@ -646,5 +648,8 @@ span.market-select { display: inline-block; border: 1px solid #1f2a38; border-ra
 /* Liquidation swatches (legend): outlined diamonds, longs liquidated red, shorts green. */
 .legend .swatch.liq-long, .legend .swatch.liq-short { width: 7px; height: 7px; transform: rotate(45deg); border: 1px solid rgba(255, 255, 255, .85); border-radius: 1px; margin-right: 3px; }
 .legend .swatch.liq-long { background: #ef4458; }
+.legend .swatch.pull-bid, .legend .swatch.pull-ask { width: 7px; height: 7px; border: 1.5px solid; border-radius: 1px; margin-right: 3px; background: linear-gradient(45deg, transparent 43%, currentColor 43% 57%, transparent 57%), linear-gradient(-45deg, transparent 43%, currentColor 43% 57%, transparent 57%); }
+.legend .swatch.pull-bid { color: #38bdf8; }
+.legend .swatch.pull-ask { color: #f59e0b; }
 .legend .swatch.liq-short { background: #16c784; margin-right: 5px; }
 .colour-key .key-diamond { width: 8px; height: 8px; transform: rotate(45deg); border: 1px solid rgba(255, 255, 255, .85); border-radius: 1px; }

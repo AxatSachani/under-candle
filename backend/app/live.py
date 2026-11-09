@@ -25,8 +25,8 @@ BATCH_SECONDS = 0.1
 # A socket that cannot keep up (no read for minutes) is closed; the client reconnects and reseeds.
 MAX_PENDING = 20_000
 # data:<exchange>:<symbol> announces stored history that changed (a backfill), so charts reload it;
-# liq: carries liquidations, deriv: the newest mark price, funding and open interest.
-PATTERNS = ("trades:*", "book:*", "alerts:*", "data:*", "liq:*", "deriv:*")
+# liq: carries liquidations, deriv: the newest mark price, funding and open interest, pull: pulled walls.
+PATTERNS = ("trades:*", "book:*", "alerts:*", "data:*", "liq:*", "deriv:*", "pull:*")
 # Channels where only the newest message matters: a batch keeps just that one.
 CONFLATED = ("book:", "deriv:")
 # Trade fields the terminal uses; the rest of the stored trade stays out of every frame.

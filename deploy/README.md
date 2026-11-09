@@ -119,6 +119,11 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
   perpetual's symbol, stored in `trades` as exchange `BINANCE_SPOT` (gaps re-fetched by ID like the
   perpetual's), for the spot vs perp CVD pane. Not a market: no chart, alerts or live fan-out.
   Roughly doubles trade storage.
+- **Pulled walls:** detected live by the recorder (no setting; perpetual markets only): large
+  resting orders that disappeared, untraded, as price came toward them. Nothing is detected while
+  the recorder is down or rebuilding its book, and only within the depth its book keeps. Events
+  carry the rule version they were found under; to re-check thresholds against recorded history
+  run `backend/scripts/pulled_walls_replay.py` (reads ClickHouse in small chunks).
 
 ## 6. Security model
 

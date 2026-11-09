@@ -32,6 +32,7 @@ from ..models import OrderBookSnapshot, Trade
 from ..storage import Storage
 from .binance_derivatives import BinanceDerivatives
 from .orderbook import UNIT, BookGap, LocalOrderBook
+from .pulled_walls import PulledWallDetector
 from .validation import book_problem
 
 logger = logging.getLogger("binance.feed")
@@ -46,6 +47,9 @@ DEPTH_SNAPSHOT_LIMIT = 1000
 # Rows per side in each live grouped book (row size x rows covers the visible ladder).
 LIVE_BOOK_ROWS = 80
 STORED_DEPTH_ROW = UNIT  # $1 rows
+# Pulled-wall detection needs every trade: with no trade message for this long (BTC and ETH
+# trade many times a second), fills may be missing, so the detector starts over.
+WALL_TRADES_FRESH_SECONDS = 3.0
 
 
 def _amount(units: int) -> Decimal:
@@ -112,6 +116,8 @@ class BinanceFeed:
         self.backfill_errors = 0
         self.last_message_at: datetime | None = None
         self.last_trade_time: datetime | None = None
+        # When the last trade message arrived (last_message_at also counts depth messages).
+        self.last_trade_message_at: datetime | None = None
         self.books_received = 0
         self.books_accepted = 0
         self.books_rejected = 0
@@ -126,6 +132,9 @@ class BinanceFeed:
         self.book_snapshots = 0
         self.last_depth_store = 0.0
         self.row_sizes = [(size, int(size * UNIT)) for size in supported_aggregations(market.price_tick)]
+        # Large orders pulled as price approached them (providers/pulled_walls.py). None for a
+        # feed without an order book.
+        self.wall_detector: PulledWallDetector | None = PulledWallDetector(int(market.price_tick * UNIT))
 
     # -- trades -----------------------------------------------------------------------
 
@@ -133,6 +142,7 @@ class BinanceFeed:
         """One live aggTrade event."""
         self.received += 1
         self.last_message_at = datetime.now(timezone.utc)
+        self.last_trade_message_at = self.last_message_at
         try:
             if not isinstance(item, dict):
                 raise ValueError("not an object")
@@ -147,6 +157,10 @@ class BinanceFeed:
             if trade_id > self.last_id + 1:
                 self.gaps_detected += 1
                 self.queue_backfill(self.last_id + 1, trade_id - 1)
+                if self.wall_detector is not None:
+                    self.wall_detector.reset()  # the missing trades may have filled a wall
+        if self.wall_detector is not None:
+            self.wall_detector.on_trade(int(trade.price * UNIT), int(trade.quantity * UNIT), trade.aggressor_side)
         await self.storage.save_trade(trade, live=self.publish_live)
         self.last_id = trade_id
         self.accepted += 1
@@ -295,6 +309,8 @@ class BinanceFeed:
         self.book.last_update_id = None
         self.book.synced = False
         self.book_buffer.clear()
+        if self.wall_detector is not None:
+            self.wall_detector.reset()
         if event is not None:
             self.book_buffer.append(event)
         self.book_resync.set()
@@ -380,6 +396,7 @@ class BinanceFeed:
                 "bids": [[str(_amount(price)), str(_amount(quantity))] for price, quantity in row_bids],
                 "asks": [[str(_amount(price)), str(_amount(quantity))] for price, quantity in row_asks],
             })
+        await self._detect_walls()
         if store_depth:
             depth_bids, depth_asks = self.book.grouped(STORED_DEPTH_ROW, 1_000_000)
             await self.storage.save_depth([
@@ -387,6 +404,19 @@ class BinanceFeed:
                 [_amount(price) for price, _ in depth_bids], [_amount(quantity) for _, quantity in depth_bids],
                 [_amount(price) for price, _ in depth_asks], [_amount(quantity) for _, quantity in depth_asks],
             ])
+
+    async def _detect_walls(self) -> None:
+        detector = self.wall_detector
+        if detector is None:
+            return
+        quiet = self.last_trade_message_at is None or (datetime.now(timezone.utc) - self.last_trade_message_at).total_seconds() > WALL_TRADES_FRESH_SECONDS
+        if not self.trades_connected or quiet or not self.book.bids or not self.book.asks:
+            if detector.walls:
+                detector.reset()
+            return
+        bids, asks = self.book.grouped(detector.row_units, 1_000_000)
+        for event in detector.on_book(self.book.event_time_ms, dict(bids), dict(asks), min(self.book.bids), max(self.book.asks)):
+            await self.storage.save_pulled_wall(self.market.exchange, self.market.symbol, event)
 
     async def _book_emitter(self) -> None:
         interval = settings.binance_book_ms / 1000
@@ -526,6 +556,9 @@ class BinanceFeed:
             "backfill_pending_ranges": len(self.backfill_ranges),
             "derivatives_connected": self.derivatives_connected,
             "derivatives": self.derivatives.status(),
+            "pulled_walls": {
+                "watching": len(self.wall_detector.walls), "detected": self.wall_detector.detected, "resets": self.wall_detector.resets,
+            } if self.wall_detector is not None else None,
             "backfill_missing_ids": self.backfill_missing_ids,
             "backfill_errors": self.backfill_errors,
             "price_tick_verified": self.tick_verified,
