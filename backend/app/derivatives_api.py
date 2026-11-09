@@ -1,5 +1,5 @@
-"""Liquidations, open interest, funding and spot vs perpetual CVD for the terminal, per candle of
-the chart's window.
+"""Liquidations, open interest, funding, spot vs perpetual CVD and pulled walls for the terminal,
+in the chart's window.
 
 The data is recorded by providers/binance_derivatives.py. Every response says what it covers:
 Binance reports at most one liquidation per symbol per second and keeps no liquidation history,
@@ -19,6 +19,7 @@ from .api import INTERVALS, RAW_EDGES, ROLLUP_MINUTES, _utc, client, decimal_str
 from .config import settings
 from .encoding import EncodedJSONRoute
 from .markets import DEFAULT_EXCHANGE, DEFAULT_SYMBOL, SPOT_EXCHANGE
+from .providers.pulled_walls import RULES
 from .sharing import live_shared
 
 router = APIRouter(route_class=EncodedJSONRoute)
@@ -250,4 +251,55 @@ async def derivatives(
         "open_interest_before": decimal_string(before),
         "bars": [by_time[bucket] for bucket in sorted(by_time)],
         "settlements": [{"time": _utc(when).isoformat(), "funding_rate": decimal_string(rate), "mark_price": decimal_string(mark)} for when, rate, mark in settlements],
+    }
+
+
+PULLED_WALL_COVERAGE = (
+    "Detected live by the recorder from its full local order book and the trades: nothing is detected for times the recorder "
+    "was down or its book was rebuilding, and only within the depth the book keeps (about 20 bps from the price on BTCUSDT). "
+    "A pulled wall is evidence, not a verdict: spoofing and a trader changing their mind look the same."
+)
+
+
+def query_pulled_walls(*, exchange: str, symbol: str, start: datetime, end: datetime, limit: int, rules: str = RULES.version, ch: Any = None) -> list[tuple]:
+    """Pulled walls found under `rules` (the current rule version) in the window, oldest first
+    (sql/010). Events from earlier thresholds stay stored but are not mixed in."""
+    ch = ch or client()
+    return ch.query(
+        """SELECT event_time, side, row_price, row_size, size_before, size_after, rested_ms, distance_bps, formed_distance_bps, traded, mid_price, rules
+           FROM pulled_walls
+           WHERE exchange = {exchange:String} AND symbol = {symbol:String} AND rules = {rules:String}
+             AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}
+           ORDER BY event_time DESC LIMIT {limit:UInt32}""",
+        parameters={"exchange": exchange, "symbol": symbol, "start": start, "end": end, "limit": limit, "rules": rules},
+    ).result_rows[::-1]
+
+
+@router.get("/api/v1/pulled-walls")
+@live_shared
+async def pulled_walls(
+    symbol: str = Query(default=DEFAULT_SYMBOL, pattern="^[A-Z0-9]+$"),
+    exchange: str = Query(default=DEFAULT_EXCHANGE),
+    interval: str = Query(default=settings.default_interval),
+    candles: int = Query(default=100, ge=1, le=2000),
+    start: datetime | None = Query(default=None),
+    end: datetime | None = Query(default=None),
+    limit: int = Query(default=2000, ge=1, le=10000),
+) -> dict[str, object]:
+    """Large resting orders pulled as price approached them, in the chart window (the newest
+    `limit`, oldest first), each with its evidence. Fields match the live pull: messages."""
+    resolve_market(exchange, symbol)
+    query_start, query_end = resolve_window(interval, candles, start, end)
+    rows = await asyncio.to_thread(query_pulled_walls, exchange=exchange, symbol=symbol, start=query_start, end=query_end, limit=limit)
+    return {
+        "exchange": exchange, "symbol": symbol, "interval": interval,
+        "range": {"start": query_start.isoformat(), "end": query_end.isoformat(), "end_exclusive": True},
+        "coverage": PULLED_WALL_COVERAGE,
+        "pulled_walls": [
+            {"event_time": _utc(when).isoformat(), "side": side, "row_price": decimal_string(row_price), "row_size": decimal_string(row_size),
+             "size_before": decimal_string(before), "size_after": decimal_string(after), "rested_ms": int(rested),
+             "distance_bps": round(float(distance), 2), "formed_distance_bps": round(float(formed), 2), "traded": decimal_string(traded),
+             "mid_price": decimal_string(mid), "rules": rules}
+            for when, side, row_price, row_size, before, after, rested, distance, formed, traded, mid, rules in rows
+        ],
     }

@@ -15,6 +15,7 @@ import { Tour, tourSeen, type TourStep } from "../components/tour";
 import { WorkspaceMenu } from "../components/workspace-menu";
 import { Channel, type CrosshairEvent, type TradeBatch } from "../components/chart-link";
 import { SecondChart, type SplitChart } from "../components/second-chart";
+import { addPulledWalls, mergePulledWalls, parseLivePulledWall, parsePulledWalls, type PulledWall, type PulledWalls } from "../components/pulled-walls";
 import { addLiquidation, mergeLiquidations, mergeSpotPerp, openInterestSeries, parseDerivatives, parseLiquidations, parseLiveDerivatives, parseLiveLiquidation, parseSpotPerp, spotPerpSeries, type Derivatives, type LiquidationOrder, type Liquidations, type LiveDerivatives, type SpotPerp } from "../components/derivatives-data";
 import { FundingStat } from "../components/funding-stat";
 import { currentWorkspace, parseWorkspaces, saveWorkspace, type Workspace } from "../components/workspaces";
@@ -161,6 +162,8 @@ type Settings = {
   showNakedPocs: boolean;
   /** Liquidation markers on the chart. */
   showLiquidations: boolean;
+  /** Pulled-wall markers on the chart. */
+  showPulledWalls: boolean;
   /** The second chart beside the main one (null: one chart). */
   split: SplitChart | null;
   /** Saved layouts, and the one applied last (null: none). */
@@ -172,7 +175,7 @@ type Settings = {
 // per-market big-trade thresholds are preferences, kept outside layouts.
 const LAYOUT_KEYS = [
   "exchange", "symbol", "interval", "aggregation", "history", "view", "chartView", "brightness", "liquidityStyle", "liquidityFilter", "levelSwing",
-  "showSignals", "showAbsorption", "signalKinds", "panes", "statsTable", "showBook", "showProfile", "showVwap", "showNakedPocs", "showLiquidations", "split",
+  "showSignals", "showAbsorption", "signalKinds", "panes", "statsTable", "showBook", "showProfile", "showVwap", "showNakedPocs", "showLiquidations", "showPulledWalls", "split",
 ] as const;
 type Layout = Pick<Settings, (typeof LAYOUT_KEYS)[number]>;
 const pickLayout = (settings: Settings): Layout => Object.fromEntries(LAYOUT_KEYS.map((key) => [key, settings[key]])) as Layout;
@@ -186,7 +189,7 @@ const describeLayout = (layout: Layout) =>
 const DEFAULT_SETTINGS: Settings = {
   exchange: DEFAULT_EXCHANGE, symbol: DEFAULT_SYMBOL, interval: "5m", aggregation: "10", history: "100", view: "cluster", chartView: "footprint", brightness: 25, liquidityStyle: "heat", liquidityFilter: 0, levelSwing: 3,
   bigTrades: {}, showSignals: true, showAbsorption: false, signalKinds: SIGNAL_KINDS, notify: { sound: true, desktop: false },
-  panes: ["delta", "cvd"], statsTable: false, showBook: true, showProfile: true, showVwap: true, showNakedPocs: true, showLiquidations: true,
+  panes: ["delta", "cvd"], statsTable: false, showBook: true, showProfile: true, showVwap: true, showNakedPocs: true, showLiquidations: true, showPulledWalls: true,
   split: null, workspaces: [], workspace: null,
 };
 
@@ -238,6 +241,7 @@ function parseSettings(stored: Partial<Settings> | null): Settings {
       showVwap: typeof stored.showVwap === "boolean" ? stored.showVwap : DEFAULT_SETTINGS.showVwap,
       showNakedPocs: typeof stored.showNakedPocs === "boolean" ? stored.showNakedPocs : DEFAULT_SETTINGS.showNakedPocs,
       showLiquidations: typeof stored.showLiquidations === "boolean" ? stored.showLiquidations : DEFAULT_SETTINGS.showLiquidations,
+      showPulledWalls: typeof stored.showPulledWalls === "boolean" ? stored.showPulledWalls : DEFAULT_SETTINGS.showPulledWalls,
       split: parseSplit(stored.split),
       workspaces: parseWorkspaces(stored.workspaces, parseLayout),
       workspace: typeof stored.workspace === "string" ? stored.workspace : null,
@@ -303,11 +307,13 @@ type Replay = { clock: number; playing: boolean; speed: number };
 const PANE_CHIP_LABELS: Record<PaneKind, string> = { delta: "Delta", volume: "Volume", cvd: "CVD", depth: `Depth ±${DEPTH_BAND * 100}%`, liq: "Liqs", oi: "OI", spot: "Spot CVD" };
 
 /** A toggle button for a layer or pane, with its tooltip. */
-function Chip({ on, onToggle, help, count, children }: { on: boolean; onToggle: () => void; help: readonly [string, string]; count?: number; children: React.ReactNode }) {
+/** `short`: the label on narrower screens (the layers row fits on one line at 1366 px); the full
+ * label stays the button's name and the tooltip title. */
+function Chip({ on, onToggle, help, count, short, children }: { on: boolean; onToggle: () => void; help: readonly [string, string]; count?: number; short?: string; children: string }) {
   return (
-    <button type="button" className={`chip${on ? " on" : ""}`} aria-pressed={on} onClick={onToggle} {...tip(help)}>
+    <button type="button" className={`chip${on ? " on" : ""}`} aria-pressed={on} aria-label={short ? children : undefined} onClick={onToggle} {...tip(help)}>
       <i aria-hidden="true" />
-      {children}
+      {short ? <><span className="chip-long">{children}</span><span className="chip-short">{short}</span></> : children}
       {count !== undefined && count > 0 && <em>{count}</em>}
     </button>
   );
@@ -352,6 +358,8 @@ export default function Home() {
   const [showNakedPocs, setShowNakedPocs] = useState(DEFAULT_SETTINGS.showNakedPocs);
   const [showLiquidations, setShowLiquidations] = useState(DEFAULT_SETTINGS.showLiquidations);
   const [liquidations, setLiquidations] = useState<Liquidations | null>(null);
+  const [showPulledWalls, setShowPulledWalls] = useState(DEFAULT_SETTINGS.showPulledWalls);
+  const [pulledWalls, setPulledWalls] = useState<PulledWalls | null>(null);
   const [derivatives, setDerivatives] = useState<Derivatives | null>(null);
   const [spotPerp, setSpotPerp] = useState<SpotPerp | null>(null);
   // The stream's mark, funding and open interest, for the header cell only (once a second).
@@ -496,8 +504,8 @@ export default function Home() {
   // Restore the viewer's last layout once on mount, then keep it saved. A link such as
   // /?exchange=…&interval=…&replay=<ISO time> (from the research page) opens a paused replay.
   const layout: Layout = useMemo(
-    () => ({ exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, showLiquidations, split }),
-    [exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, showLiquidations, split],
+    () => ({ exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, showLiquidations, showPulledWalls, split }),
+    [exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, showLiquidations, showPulledWalls, split],
   );
 
   const applySettings = useCallback((saved: Settings) => {
@@ -524,6 +532,7 @@ export default function Home() {
     setShowVwap(saved.showVwap);
     setShowNakedPocs(saved.showNakedPocs);
     setShowLiquidations(saved.showLiquidations);
+    setShowPulledWalls(saved.showPulledWalls);
     setSplit(saved.split);
     setWorkspaces(saved.workspaces);
     setActiveWorkspace(saved.workspace);
@@ -556,6 +565,7 @@ export default function Home() {
     setShowVwap(saved.showVwap);
     setShowNakedPocs(saved.showNakedPocs);
     setShowLiquidations(saved.showLiquidations);
+    setShowPulledWalls(saved.showPulledWalls);
     setSplit(saved.split);
     setWorkspaces(saved.workspaces);
     setActiveWorkspace(saved.workspace);
@@ -653,6 +663,7 @@ export default function Home() {
     setGaps([]);
     setSignals([]);
     setLiquidations(null);
+    setPulledWalls(null);
     setDerivatives(null);
     setSpotPerp(null);
     if (replaying) {
@@ -709,6 +720,10 @@ export default function Home() {
         getJson("/api/v1/liquidations", withRange(base(candles), range)).then((body) => {
           const incoming = parseLiquidations(body);
           if (active && incoming) setLiquidations((current) => (replace ? incoming : mergeLiquidations(current, incoming, Date.parse(windowStart))));
+        }),
+        getJson("/api/v1/pulled-walls", withRange(base(candles), range)).then((body) => {
+          const incoming = parsePulledWalls(body);
+          if (active && incoming) setPulledWalls((current) => (replace ? incoming : mergePulledWalls(current, incoming, Date.parse(windowStart))));
         }),
         getJson("/api/v1/derivatives", withRange(base(candles), range)).then((body) => {
           const incoming = parseDerivatives(body);
@@ -1199,6 +1214,7 @@ export default function Home() {
     // Messages are collected and applied together: one render per batch, not one per trade.
     const arrived: TapeTrade[] = [];
     const arrivedLiquidations: LiquidationOrder[] = [];
+    const arrivedPulls: PulledWall[] = [];
     let latestBook: BookSnapshot | null = null;
     let latestRows: BookRows | null = null;
     health.reset();
@@ -1210,6 +1226,7 @@ export default function Home() {
       if (modeRef.current !== "live") {
         arrived.length = 0;
         arrivedLiquidations.length = 0;
+        arrivedPulls.length = 0;
         latestBook = latestRows = null;
         return;
       }
@@ -1220,6 +1237,10 @@ export default function Home() {
         const orders = arrivedLiquidations.splice(0);
         const intervalMs = intervalMsRef.current;
         setLiquidations((current) => orders.reduce((state, order) => addLiquidation(state, order, intervalMs), current));
+      }
+      if (arrivedPulls.length) {
+        const walls = arrivedPulls.splice(0);
+        setPulledWalls((current) => addPulledWalls(current, walls));
       }
       if (!arrived.length) return;
       const batch = arrived.splice(0);
@@ -1247,8 +1268,11 @@ export default function Home() {
 
     const take = (incoming: unknown) => {
       const liquidation = parseLiveLiquidation(incoming);
-      const live = liquidation ? null : parseLiveDerivatives(incoming);
-      if (liquidation) {
+      const pull = liquidation ? null : parseLivePulledWall(incoming);
+      const live = liquidation || pull ? null : parseLiveDerivatives(incoming);
+      if (pull) {
+        if (pull.exchange === exchange && pull.symbol === symbol) arrivedPulls.push(pull);
+      } else if (liquidation) {
         if (liquidation.exchange === exchange && liquidation.symbol === symbol) arrivedLiquidations.push(liquidation);
       } else if (live) {
         if (live.exchange === exchange && live.symbol === symbol && modeRef.current === "live") derivativesLive.publish(live);
@@ -1552,6 +1576,7 @@ export default function Home() {
     { id: "layer-vwap", group: "Layers", label: "VWAP", active: showVwap, run: () => setShowVwap((value) => !value) },
     { id: "layer-naked", group: "Layers", label: "Naked POCs", active: showNakedPocs, run: () => setShowNakedPocs((value) => !value) },
     { id: "layer-liquidations", group: "Layers", label: "Liquidations", keywords: "liqs forced orders longs shorts", active: showLiquidations, run: () => setShowLiquidations((value) => !value) },
+    { id: "layer-pulled-walls", group: "Layers", label: "Pulled walls", keywords: "spoof spoofing pulled cancelled walls orders book", active: showPulledWalls, run: () => setShowPulledWalls((value) => !value) },
     { id: "layer-big", group: "Layers", label: "Big trades", keywords: "bubbles large", active: bigTrades !== "off", run: toggleBigTrades },
     { id: "layer-book", group: "Layers", label: "Live book", keywords: "depth", active: showBook, run: () => setShowBook((value) => !value) },
     { id: "layer-profile", group: "Layers", label: "Session profile", keywords: "volume profile poc", active: showProfile, run: () => setShowProfile((value) => !value) },
@@ -1732,8 +1757,9 @@ export default function Home() {
           <Chip on={showSignals} onToggle={() => setShowSignals((value) => !value)} help={HELP.signals} count={visibleSignals.length - absorptionCount}>Signals</Chip>
           <Chip on={showAbsorption} onToggle={() => setShowAbsorption((value) => !value)} help={HELP.absorption} count={absorptionCount}>Absorption</Chip>
           <Chip on={showVwap} onToggle={() => setShowVwap((value) => !value)} help={HELP.vwap}>VWAP</Chip>
-          <Chip on={showNakedPocs} onToggle={() => setShowNakedPocs((value) => !value)} help={HELP.nakedPocs}>Naked POCs</Chip>
-          <Chip on={showLiquidations} onToggle={() => setShowLiquidations((value) => !value)} help={HELP.liquidations}>Liquidations</Chip>
+          <Chip on={showNakedPocs} onToggle={() => setShowNakedPocs((value) => !value)} help={HELP.nakedPocs} short="nPOCs">Naked POCs</Chip>
+          <Chip on={showLiquidations} onToggle={() => setShowLiquidations((value) => !value)} help={HELP.liquidations} short="Liqs">Liquidations</Chip>
+          <Chip on={showPulledWalls} onToggle={() => setShowPulledWalls((value) => !value)} help={HELP.pulledWalls}>Pulled walls</Chip>
           {!(liquidityView && liquidityStyle === "levels") && (
             <span className={`chip-pair${bigTrades !== "off" ? " on" : ""}`}>
               <Chip on={bigTrades !== "off"} onToggle={toggleBigTrades} help={HELP.bigTrades}>Big trades</Chip>
@@ -1744,8 +1770,8 @@ export default function Home() {
               )}
             </span>
           )}
-          <Chip on={showBook} onToggle={() => setShowBook((value) => !value)} help={HELP.book}>Live book</Chip>
-          <Chip on={showProfile} onToggle={() => setShowProfile((value) => !value)} help={HELP.profile}>Session profile</Chip>
+          <Chip on={showBook} onToggle={() => setShowBook((value) => !value)} help={HELP.book} short="Book">Live book</Chip>
+          <Chip on={showProfile} onToggle={() => setShowProfile((value) => !value)} help={HELP.profile} short="Sess. profile">Session profile</Chip>
         </div>
         <div className="chartbar-group chartbar-end">
           <button
@@ -1803,6 +1829,11 @@ export default function Home() {
                 <i className="swatch liq-long" /><i className="swatch liq-short" />Liquidations ({liquidations?.orders.length ?? 0})
               </span>
             )}
+            {showPulledWalls && (
+              <span data-tip-title={HELP.pulledWalls[0]} data-tip={`${HELP.pulledWalls[1]} ${pulledWalls?.coverage ?? ""}`.trim()}>
+                <i className="swatch pull-bid" /><i className="swatch pull-ask" />Pulled walls ({pulledWalls?.walls.length ?? 0})
+              </span>
+            )}
             <span className="units" data-tip={`Quantities in ${asset}; times in your local time zone.`}>{asset} · {rowSizeLabel(aggregation)} rows</span>
           </div>
           {data === null ? <div className="loading">{reconnecting ? "Connecting to market data…" : `Loading ${liquidityView ? "liquidity map" : "footprint"}…`}</div> : null}
@@ -1833,6 +1864,8 @@ export default function Home() {
             nakedPocs={showNakedPocs ? nakedPocs : EMPTY_LEVELS}
             liquidations={liquidations}
             showLiquidations={showLiquidations}
+            pulledWalls={pulledWalls}
+            showPulledWalls={showPulledWalls}
             openInterest={openInterest}
             spotPerp={spotPerpLines}
             chartView={chartView}

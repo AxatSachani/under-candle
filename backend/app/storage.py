@@ -11,6 +11,7 @@ import clickhouse_connect
 from redis.asyncio import Redis
 from .config import settings
 from .models import Liquidation, MarkPrice, OrderBookSnapshot, Trade
+from .providers.pulled_walls import PULLED_WALL_COLUMNS, PulledWall
 
 logger = logging.getLogger("orderflow.storage")
 
@@ -129,6 +130,8 @@ class Storage:
         self.marks = TableWriter("mark_prices", MARK_COLUMNS, asyncio.Queue(maxsize=3_600), None, flush_seconds=5.0, client_factory=new_clickhouse_client)
         self.open_interest = TableWriter("open_interest", OPEN_INTEREST_COLUMNS, asyncio.Queue(maxsize=50_000), None, flush_seconds=10.0, client_factory=new_clickhouse_client)
         self.funding = TableWriter("funding_settlements", FUNDING_COLUMNS, asyncio.Queue(maxsize=10_000), None, flush_seconds=5.0, client_factory=new_clickhouse_client)
+        # Pulled walls (providers/pulled_walls.py): a few an hour.
+        self.pulled_walls = TableWriter("pulled_walls", PULLED_WALL_COLUMNS, asyncio.Queue(maxsize=10_000), None, flush_seconds=5.0, client_factory=new_clickhouse_client)
         self.marks_dropped = 0
         self.depth_dropped = 0
         # Kept as the trade queue for existing callers and tests.
@@ -273,7 +276,7 @@ class Storage:
 
     @property
     def writers(self) -> tuple[TableWriter, ...]:
-        return (self.trades, self.books, self.depth, self.liquidations, self.marks, self.open_interest, self.funding)
+        return (self.trades, self.books, self.depth, self.liquidations, self.marks, self.open_interest, self.funding, self.pulled_walls)
 
     async def _publish(self, channel: str, message: str) -> None:
         # Live fanout is best effort: rows are already queued for ClickHouse, so a
@@ -315,6 +318,11 @@ class Storage:
             liquidation.price, liquidation.avg_price, liquidation.quantity, liquidation.status, liquidation.raw_payload,
         ])
         await self._publish(f"liq:{liquidation.exchange}:{liquidation.symbol}", orjson.dumps(liquidation.wire()).decode())
+
+    async def save_pulled_wall(self, exchange: str, symbol: str, event: PulledWall) -> None:
+        """Queue a pulled wall for ClickHouse and publish it on pull:<exchange>:<symbol>."""
+        await self.pulled_walls.queue.put(event.row(exchange, symbol))
+        await self._publish(f"pull:{exchange}:{symbol}", orjson.dumps(event.wire(exchange, symbol)).decode())
 
     async def save_mark(self, mark: MarkPrice, live: dict[str, object]) -> None:
         """Queue a mark price row; `live` (mark, index, funding and the latest open interest) goes
@@ -456,6 +464,7 @@ class Storage:
             "mark_prices": {**self.marks.status(), "dropped": self.marks_dropped},
             "open_interest": self.open_interest.status(),
             "funding": self.funding.status(),
+            "pulled_walls": self.pulled_walls.status(),
         }
 
     async def close(self):

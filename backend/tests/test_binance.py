@@ -204,3 +204,81 @@ def test_spot_trades_are_stored_but_never_published_and_backfills_are_announced_
         assert "orderbook" not in status and status["reference_for"] == MARKET.id
 
     asyncio.run(run())
+
+
+class WallStorage(BookStorage):
+    def __init__(self) -> None:
+        super().__init__()
+        self.pulled: list[tuple[str, str, object]] = []
+
+    async def save_pulled_wall(self, exchange, symbol, event) -> None:
+        self.pulled.append((exchange, symbol, event))
+
+
+WALL_SNAPSHOT = {
+    "lastUpdateId": 100,
+    "bids": [[f"{75_000 - k}.0", "20" if k == 10 else "1"] for k in range(100)],  # a 20 BTC wall at 74,990
+    "asks": [[f"{75_000 + k}.1", "1"] for k in range(100)],
+}
+
+
+def wall_feed() -> tuple[BinanceFeed, WallStorage]:
+    storage = WallStorage()
+    feed = BinanceFeed(storage, MARKET)
+    feed._resync("test start", None)
+    feed.load_snapshot(WALL_SNAPSHOT)
+    asyncio.run(feed.handle_depth(depth_event(99, 100, 98)))  # the first event spans the snapshot: synced
+    assert feed.book.synced
+    feed.trades_connected = True
+    return feed, storage
+
+
+async def step(feed: BinanceFeed, update: int, seconds: float, bids=()) -> None:
+    """One depth update at `seconds` of book time (touching a far ask so the book changed), then an emit."""
+    feed.last_trade_message_at = datetime.now(timezone.utc)  # the trade stream is live
+    event = depth_event(update, update, update - 1, bids=bids, asks=[["75090.1", str(1 + update % 2)]])
+    event["T"] = 1793970000000 + int(seconds * 1000)
+    await feed.handle_depth(event)
+    await feed.emit_book(store_depth=False)
+
+
+def test_the_feed_reports_a_wall_pulled_from_its_local_book() -> None:
+    feed, storage = wall_feed()
+
+    async def run() -> None:
+        update = 101
+        for t in range(25):  # 12 s resting
+            await step(feed, update, t / 2)
+            update += 1
+        await step(feed, update, 12.5, bids=[["74990.0", "0.5"]])
+        for t in range(1, 6):
+            await step(feed, update + t, 12.5 + t / 2)
+
+    asyncio.run(run())
+    [(exchange, symbol, event)] = storage.pulled
+    assert (exchange, symbol, event.side, event.row_units, event.size_before_units) == ("BINANCE_USDM", "BTCUSDT", "bid", 74_990 * 10**8, 20 * 10**8)
+    assert event.time_ms == 1793970012500
+    assert feed.status()["pulled_walls"]["detected"] == 1
+
+
+def test_a_trade_gap_or_a_silent_trade_stream_makes_the_detector_start_over() -> None:
+    feed, storage = wall_feed()
+
+    async def run() -> None:
+        for t in range(4):
+            await step(feed, 101 + t, t / 2)
+        assert feed.wall_detector.walls
+        await feed.handle_trade(agg(1))
+        await feed.handle_trade(agg(5))  # 2..4 missing: they may have filled a wall
+        assert not feed.wall_detector.walls
+        await step(feed, 105, 2.5)
+        assert feed.wall_detector.walls
+        feed.last_trade_message_at = datetime(2020, 1, 1, tzinfo=timezone.utc)  # no trade for years
+        event = depth_event(106, 106, 105, asks=[["75090.1", "7"]])
+        event["T"] = 1793970003000
+        await feed.handle_depth(event)
+        await feed.emit_book(store_depth=False)
+        assert not feed.wall_detector.walls
+
+    asyncio.run(run())
+    assert storage.pulled == []

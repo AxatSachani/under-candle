@@ -1807,11 +1807,12 @@ def market_channels(exchange: str, symbol: str, user_id: str, book_rows: str | N
     market's trades, without the book (the heaviest stream) or the user's alerts (which the
     terminal's main socket already delivers once)."""
     # data:… announces stored history that changed (a backfill), so the chart reloads that span.
-    # liq: liquidations (drawn on every chart); deriv: mark, funding and open interest (main chart).
+    # liq: liquidations (drawn on every chart); deriv: mark, funding and open interest, and pull:
+    # pulled walls (main chart).
     if trades_only:
         return [f"trades:{exchange}:{symbol}", f"data:{exchange}:{symbol}", f"liq:{exchange}:{symbol}"]
     channels = [f"trades:{exchange}:{symbol}", f"data:{exchange}:{symbol}", f"liq:{exchange}:{symbol}", f"deriv:{exchange}:{symbol}",
-                f"book:{exchange}:{symbol}", f"alerts:{user_id}"]
+                f"pull:{exchange}:{symbol}", f"book:{exchange}:{symbol}", f"alerts:{user_id}"]
     # The live book grouped at the client's row size (published by the ingesting feed).
     if book_rows is not None:
         try:

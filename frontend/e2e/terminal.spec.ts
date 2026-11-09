@@ -114,6 +114,22 @@ test("liquidations, open interest and funding", async ({ page }) => {
   await expect(page).toHaveScreenshot("liquidations-oi.png");
 });
 
+test("pulled walls on the chart", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await mockBackend(page, { settings: { showLiquidations: false } });
+  await page.goto("/terminal");
+  await chartReady(page);
+  await expect(page.locator(".legend")).toContainText("Pulled walls (2)");
+  const chart = page.locator(".chart-panel canvas.chart");
+  await expect(chart).toHaveScreenshot("pulled-walls.png");
+  // Hovering the bid's marker (11:06, 74,390) shows its evidence.
+  await chart.hover({ position: { x: 155, y: 281 } });
+  await expect(chart).toHaveScreenshot("pulled-walls-evidence.png");
+  // The layer chip hides them.
+  await page.getByRole("button", { name: "Pulled walls" }).click();
+  await expect(page.locator(".legend")).not.toContainText("Pulled walls");
+});
+
 test("spot vs perp CVD pane", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await mockBackend(page, { settings: { panes: ["spot", "cvd"] } });

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { LEVEL_KINDS, SIGNAL_LABELS, bookDepthSeries, cumulativeHeatmap, liquidityLevels, rowIndexOfRawPrice, swingLevels, bookRows, signalKey, formatQuantity, indexBars, indexProfile, mergeGapsForDisplay, percentile, wallThreshold, type IndexedHeatmap, type LiquidityLevel, type SwingLevel } from "./footprint-data";
 import { HELP, type Help } from "./help-text";
 import type { Liquidations } from "./derivatives-data";
+import { pulledWallLines, type PulledWalls } from "./pulled-walls";
 import { typingInto } from "./command-search";
 import type { Channel, CrosshairEvent } from "./chart-link";
 import { DRAWING_COLOR, DRAWING_NAMES, MAX_DRAWINGS, drawingHandles, hitDrawing, measureText, moveDrawing, newDrawingId, type ChartMap, type Drawing, type DrawingKind, type DrawingPart, type DrawingPoint, type DrawTool } from "./drawings";
@@ -28,6 +29,9 @@ const VENUE_COLORS = { perp: "#60a5fa", spot: "#f472b6" } as const;
 // Longs liquidated (the exchange sold) and shorts liquidated (it bought): the sell and buy colours,
 // drawn as outlined diamonds so they never read as traded cells or trade bubbles.
 const LIQUIDATION_COLORS = { long: "#ef4458", short: "#16c784" } as const;
+// Pulled walls: crossed hollow squares, by the book side the wall rested on.
+const PULLED_WALL_COLORS = { bid: "#38bdf8", ask: "#f59e0b" } as const;
+const pulledWallHalf = (usd: number) => clamp(4 + Math.sqrt(usd / 100_000), 4, 9);
 const liquidationRadius = (usd: number) => clamp(3 + Math.sqrt(usd / 2_000), 3, 11);
 // Resting-liquidity walls labelled with their size on the liquidity map.
 const MAX_WALL_LABELS = 10;
@@ -272,6 +276,8 @@ export function FootprintCanvas({
   market = "",
   liquidations = null,
   showLiquidations = true,
+  pulledWalls = null,
+  showPulledWalls = true,
   openInterest = null,
   spotPerp = null,
 }: {
@@ -334,6 +340,9 @@ export function FootprintCanvas({
   /** Liquidations in the window: markers on the plot (when shown) and the liquidations pane. */
   liquidations?: Liquidations | null;
   showLiquidations?: boolean;
+  /** Pulled walls in the window: markers on the plot (when shown), with their evidence on hover. */
+  pulledWalls?: PulledWalls | null;
+  showPulledWalls?: boolean;
   /** Open interest per candle (same order as `bars`), for the open interest pane. */
   openInterest?: { value: number | null; change: number | null }[] | null;
   /** Spot and perpetual CVD per candle (same order as `bars`), for the spot vs perp pane. */
@@ -351,6 +360,7 @@ export function FootprintCanvas({
   // Hit boxes of the markers drawn in the last frame, for hover and click.
   // Liquidation markers drawn in the last frame, for their tooltips.
   const liquidationMarksRef = useRef<{ x: number; y: number; radius: number; order: Liquidations["orders"][number] }[]>([]);
+  const pulledWallMarksRef = useRef<{ x: number; y: number; half: number; wall: PulledWalls["walls"][number] }[]>([]);
   const markerBoxesRef = useRef<{ left: number; top: number; right: number; bottom: number; signal: OrderFlowSignal }[]>([]);
   // "◀ n signals" chips for signals outside the visible candles; a click jumps to the nearest.
   const edgeChipsRef = useRef<{ left: number; top: number; right: number; bottom: number; signal: OrderFlowSignal }[]>([]);
@@ -410,8 +420,8 @@ export function FootprintCanvas({
     return null;
   }, [indexed, livePrice]);
 
-  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market, liquidations, showLiquidations, openInterest, spotPerp });
-  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market, liquidations, showLiquidations, openInterest, spotPerp };
+  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market, liquidations, showLiquidations, pulledWalls, showPulledWalls, openInterest, spotPerp });
+  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market, liquidations, showLiquidations, pulledWalls, showPulledWalls, openInterest, spotPerp };
 
   useEffect(() => {
     if (!crosshair) return undefined;
@@ -468,7 +478,7 @@ export function FootprintCanvas({
 
   useEffect(() => {
     scheduleRef.current();
-  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, liquidations, showLiquidations, openInterest, spotPerp]);
+  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, liquidations, showLiquidations, pulledWalls, showPulledWalls, openInterest, spotPerp]);
 
   // Another market's drawings (or none while they load): nothing half-drawn or selected carries over.
   const drawingsReady = drawings !== null;
@@ -1454,6 +1464,41 @@ export function FootprintCanvas({
         context.lineWidth = 1;
       }
       liquidationMarksRef.current = liquidationMarks;
+
+      // Pulled walls: a crossed hollow square at the middle of the wall's row, sized by its value.
+      const pulledWallMarks: typeof pulledWallMarksRef.current = [];
+      const { pulledWalls: pulledData, showPulledWalls: pulledOn } = dataRef.current;
+      if (pulledOn && pulledData) {
+        const from = firstTime + firstCandle * barSeconds * 1000;
+        const to = firstTime + lastCandle * barSeconds * 1000;
+        for (const wall of pulledData.walls) {
+          if (wall.time < from || wall.time >= to) continue;
+          const x = xOfTime(wall.time);
+          const y = yOfPrice(wall.rowPrice + wall.rowSize / 2);
+          if (y < -12 || y > plotHeight + 12) continue;
+          const half = pulledWallHalf(wall.sizeBefore * wall.rowPrice);
+          const path = () => {
+            context.beginPath();
+            context.rect(x - half, y - half, half * 2, half * 2);
+            context.moveTo(x - half, y - half);
+            context.lineTo(x + half, y + half);
+            context.moveTo(x + half, y - half);
+            context.lineTo(x - half, y + half);
+          };
+          // A dark ring first, so the mark reads over bright heatmap cells.
+          context.lineWidth = 3.5;
+          context.strokeStyle = "rgba(0, 0, 0, 0.6)";
+          path();
+          context.stroke();
+          context.lineWidth = 1.5;
+          context.strokeStyle = PULLED_WALL_COLORS[wall.side];
+          path();
+          context.stroke();
+          pulledWallMarks.push({ x, y, half, wall });
+        }
+        context.lineWidth = 1;
+      }
+      pulledWallMarksRef.current = pulledWallMarks;
 
       // User drawings, with handles and a measure label on the selected one (or the one being drawn).
       let measureLabel: { text: string; x: number; y: number } | null = null;
@@ -2522,6 +2567,14 @@ export function FootprintCanvas({
             `  ${time.toLocaleTimeString([], { hour12: false })} · Binance reports at most one a second`,
           ];
         };
+        const pulledWallTooltip = () => {
+          let nearest: (typeof pulledWallMarksRef.current)[number] | null = null;
+          for (const mark of pulledWallMarksRef.current) {
+            const distance = Math.hypot(mark.x - pointer.x, mark.y - pointer.y);
+            if (distance <= mark.half + 4 && (!nearest || distance < Math.hypot(nearest.x - pointer.x, nearest.y - pointer.y))) nearest = mark;
+          }
+          return nearest ? pulledWallLines(nearest.wall, unit, (value) => priceFormat.format(value), formatQuantity) : [];
+        };
         const bubbleLines = () => {
           let nearest: LargeOrder | null = null;
           let nearestDistance = Infinity;
@@ -2580,6 +2633,7 @@ export function FootprintCanvas({
             ...(liquidityView ? [...swingInfo, ...levelInfo, ...(style === "levels" ? [] : resting), ...traded] : traded),
             ...bubbleLines(),
             ...liquidationLines(),
+            ...pulledWallTooltip(),
             ...cellOrderLines(),
           ].filter(Boolean);
           const signalInfo = signalLines();

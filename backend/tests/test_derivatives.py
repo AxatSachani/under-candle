@@ -174,3 +174,19 @@ def test_spot_and_perp_cvd_run_per_session_and_spot_starts_where_it_was_recorded
     assert rows[0]["spot_delta"] is None and rows[1]["spot_volume"] == "5"
     # Without any spot recording, spot is null everywhere.
     assert all(row["spot_cvd"] is None for row in derivatives_api.spot_perp_rows(grid + flow, before, perp, spot_since=None))
+
+
+def test_the_pulled_walls_endpoint_returns_utc_times_and_the_evidence(monkeypatch) -> None:
+    when = datetime(2026, 11, 9, 11, 58, 30)  # as ClickHouse returns it: no timezone
+    monkeypatch.setattr(derivatives_api, "query_pulled_walls", lambda **_: [
+        (when, "bid", Decimal("74980"), Decimal("1"), Decimal("20"), Decimal("0.5"), 12_500, 3.3299999237060547, 6.659999847412109, Decimal("0.1"), Decimal("75005.5"), "1"),
+    ])
+    app = FastAPI()
+    app.include_router(derivatives_api.router)
+    app.dependency_overrides[require_user] = lambda: User("1", "a@b.c", "A", "", "user")
+    body = TestClient(app).get("/api/v1/pulled-walls", params={"interval": "5m", "candles": 10}).json()
+    assert body["pulled_walls"] == [{
+        "event_time": "2026-11-09T11:58:30+00:00", "side": "bid", "row_price": "74980", "row_size": "1", "size_before": "20", "size_after": "0.5",
+        "rested_ms": 12_500, "distance_bps": 3.33, "formed_distance_bps": 6.66, "traded": "0.1", "mid_price": "75005.5", "rules": "1",
+    }]
+    assert "not a verdict" in body["coverage"]

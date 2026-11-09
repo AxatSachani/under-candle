@@ -498,6 +498,15 @@ Measured and explained in `docs/server-load-report.md` parts 2 and 3.
 - **API:** `/api/v1/cvd/spot-perp` (`derivatives_api.py`): per candle perp and spot delta, volume and CVD since 00:00 UTC (`query_flow`: footprint_1m minutes plus raw edges, tested equal to raw trades); spot is null for candles starting before the first spot trade.
 - **Terminal:** pane `spot` ("Spot CVD" chip): blue perp and pink spot CVD on one scale, broken at sessions, values and gap on the right; read only while the pane is shown.
 
+### 6.16 Category 4: pulled walls (same branch, 2026-11-09)
+
+The "spoof detection" item, named for what the data can show: intent cannot be seen, so nothing is called spoofing.
+- **Detection (`providers/pulled_walls.py`, in the recorder):** `PulledWallDetector` per perpetual, fed every trade (`handle_trade`) and the full local book grouped in rows of 10 ticks at every book emit (`emit_book` -> `_detect_walls`). A wall = a row >= `wall_multiple` x the median row within `track_bps`, and >= `min_wall_usd`; pulled = after resting >= 10 s it loses >= 70% within 3 s while still a wall, price within 20 bps and no farther than when it formed; confirmed 2 s later (book time) only if trades at that row stayed < 25% of what left and it has not refilled; 30 s cooldown per row. Only rows the kept book (best 1000 levels; ~18 bps on BTCUSDT) fully covers are watched. Resets (no events) on a book resync, a trade-ID gap, a closed trade socket or 3 s without a trade message. Thresholds are the versioned `Rules` (stored per event as `rules`).
+- **Calibration:** `backend/scripts/pulled_walls_replay.py` replays the detector over stored `orderbook_depth` ($1 rows, 2 s) and trades (BTCUSDT only: its detection row is $1); it reproduced the live events of the same minutes. Rules v1 (5x, $100k) fired ~1000/h on BTC, mostly market makers re-quoting ladders (67% confirmed at the same instant); v2 (15x, $1M) ~9/h, median wall ~35 BTC, none simultaneous. ETH ($0.1 rows) cannot be replayed from the stored depth; its live rate is watched instead.
+- **Storage/live:** table `pulled_walls` (`backend/sql/010_pulled_walls.sql`, writer batched 5 s), channel `pull:<exchange>:<symbol>` (in the hub's patterns and full `/ws/market` sockets).
+- **API:** `/api/v1/pulled-walls` (`derivatives_api.py`, `@live_shared`): the window's events under the current rule version only (older versions stay stored), each with its evidence and a coverage note.
+- **Terminal:** "Pulled walls" layer chip (setting `showPulledWalls`, in layouts), crossed hollow squares at the row (blue bid, amber ask, sized by value), evidence tooltip, legend count. Below 1500 px wide four layer chips use short labels (aria-label keeps the full name) so the layers row stays one line at 1366 px.
+
 ## 7. Phase 2 implementation requirements
 
 Complete the calculations in the original Phase 2 roadmap, in addition to the initial visualization already in the repository:

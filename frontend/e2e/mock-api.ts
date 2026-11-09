@@ -35,6 +35,15 @@ const liquidationsFixture = () => ({
     { time: minutesBeforeEnd(15), long_usd: "238144", short_usd: "0", long_quantity: "3.2", short_quantity: "0", long_count: 1, short_count: 0 },
   ],
 });
+// Pulled walls, made up the same way: a bid pulled as price fell toward it, an ask as it rose.
+const pulledWallsFixture = () => ({
+  coverage: "Detected live by the recorder. A pulled wall is evidence, not a verdict.",
+  range: { start: minutesBeforeEnd(200), end: windowInfo().end },
+  pulled_walls: [
+    { event_time: minutesBeforeEnd(24), side: "bid", row_price: "74390", row_size: "1", size_before: "18.4", size_after: "0.4", rested_ms: 41_500, distance_bps: 2.1, formed_distance_bps: 9.8, traded: "0.2", mid_price: "74405.6", rules: "2" },
+    { event_time: minutesBeforeEnd(8), side: "ask", row_price: "74490", row_size: "1", size_before: "9.6", size_after: "0", rested_ms: 18_000, distance_bps: 1.4, formed_distance_bps: 6.2, traded: "0", mid_price: "74480.1", rules: "2" },
+  ],
+});
 const derivativesFixture = () => ({
   open_interest_before: "81000",
   bars: Array.from({ length: 40 }, (_, index) => ({
@@ -130,6 +139,8 @@ export async function mockBackend(page: Page, options: MockOptions = {}): Promis
         return json(route, liquidationsFixture());
       case "/api/v1/derivatives":
         return json(route, derivativesFixture());
+      case "/api/v1/pulled-walls":
+        return json(route, pulledWallsFixture());
       case "/api/v1/cvd/spot-perp":
         return json(route, spotPerpFixture());
       case "/api/v1/time":

@@ -30,6 +30,7 @@ class BinanceSpotTrades(BinanceFeed):
         super().__init__(storage, spot_market_for(perp))
         self.perp = perp
         self.publish_live = False
+        self.wall_detector = None  # no order book here
 
     @property
     def announce_as(self) -> tuple[str, str]:

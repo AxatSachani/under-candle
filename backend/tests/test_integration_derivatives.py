@@ -10,10 +10,11 @@ import clickhouse_connect
 import pytest
 
 from app.config import settings
-from app.derivatives_api import query_derivatives, query_liquidations
+from app.derivatives_api import query_derivatives, query_liquidations, query_pulled_walls
+from app.providers.pulled_walls import PULLED_WALL_COLUMNS, RULES, PulledWall
 
 pytestmark = pytest.mark.skipif(os.environ.get("ORDERFLOW_INTEGRATION") != "1", reason="set ORDERFLOW_INTEGRATION=1")
-SCHEMA = Path(__file__).resolve().parents[1] / "sql" / "009_derivatives.sql"
+SCHEMAS = [Path(__file__).resolve().parents[1] / "sql" / name for name in ("009_derivatives.sql", "010_pulled_walls.sql")]
 T0 = datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc)
 
 
@@ -23,9 +24,10 @@ def database():
     admin = clickhouse_connect.get_client(host=settings.clickhouse_host, port=settings.clickhouse_port, username=settings.clickhouse_user,
                                           password=settings.clickhouse_password, autogenerate_session_id=False)
     admin.command(f"CREATE DATABASE {name}")
-    text = "\n".join(line for line in SCHEMA.read_text().splitlines() if not line.strip().startswith("--")).replace("orderflow.", f"{name}.")
-    for statement in filter(None, (part.strip() for part in text.split(";"))):
-        admin.command(statement)
+    for schema in SCHEMAS:
+        text = "\n".join(line for line in schema.read_text().splitlines() if not line.strip().startswith("--")).replace("orderflow.", f"{name}.")
+        for statement in filter(None, (part.strip() for part in text.split(";"))):
+            admin.command(statement)
     client = clickhouse_connect.get_client(host=settings.clickhouse_host, port=settings.clickhouse_port, username=settings.clickhouse_user,
                                            password=settings.clickhouse_password, database=name, autogenerate_session_id=False)
     try:
@@ -95,3 +97,24 @@ def test_flow_per_candle_equals_raw_trades_exactly() -> None:
     ).result_rows
     assert raw, "no recorded trades in the window"
     assert [(bucket, sold, bought) for _, bucket, sold, bought in flow] == [(bucket.replace(tzinfo=timezone.utc), Decimal(sold), Decimal(bought)) for bucket, sold, bought in raw]
+
+
+def test_pulled_walls_round_trip_from_the_detector_row_to_the_window_query(database) -> None:
+    U = 100_000_000
+    events = [
+        PulledWall(time_ms=int((T0 + timedelta(seconds=offset)).timestamp() * 1000), side=side, row_units=row * U, row_size_units=U,
+                   size_before_units=20 * U, size_after_units=U // 2, rested_ms=12_500, distance_bps=3.33, formed_distance_bps=6.66,
+                   traded_units=U // 10, mid_units=75_005 * U)
+        for offset, side, row in ((30, "bid", 74_980), (90, "ask", 75_030), (900, "bid", 74_900))  # the last is outside the window
+    ]
+    database.insert("pulled_walls", [event.row("BINANCE_USDM", "BTCUSDT") for event in events], column_names=PULLED_WALL_COLUMNS)
+    rows = query_pulled_walls(exchange="BINANCE_USDM", symbol="BTCUSDT", start=T0, end=T0 + timedelta(minutes=10), limit=100, ch=database)
+    assert [(row[0].replace(tzinfo=timezone.utc), row[1], row[2]) for row in rows] == [
+        (T0 + timedelta(seconds=30), "bid", Decimal("74980")), (T0 + timedelta(seconds=90), "ask", Decimal("75030")),
+    ]
+    first = rows[0]
+    assert first[4:7] == (Decimal("20"), Decimal("0.5"), 12_500) and abs(first[7] - 3.33) < 1e-4 and first[9] == Decimal("0.1") and first[11] == RULES.version
+    # Events found under other rules are not mixed in.
+    assert query_pulled_walls(exchange="BINANCE_USDM", symbol="BTCUSDT", start=T0, end=T0 + timedelta(minutes=10), limit=100, rules="0", ch=database) == []
+    # The limit keeps the newest, still oldest first.
+    assert [row[1] for row in query_pulled_walls(exchange="BINANCE_USDM", symbol="BTCUSDT", start=T0, end=T0 + timedelta(minutes=10), limit=1, ch=database)] == ["ask"]
