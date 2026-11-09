@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { LEVEL_KINDS, SIGNAL_LABELS, bookDepthSeries, cumulativeHeatmap, liquidityLevels, rowIndexOfRawPrice, swingLevels, bookRows, signalKey, formatQuantity, indexBars, indexProfile, mergeGapsForDisplay, percentile, wallThreshold, type IndexedHeatmap, type LiquidityLevel, type SwingLevel } from "./footprint-data";
 import { HELP, type Help } from "./help-text";
 import { typingInto } from "./command-search";
+import type { Channel, CrosshairEvent } from "./chart-link";
 import { DRAWING_COLOR, DRAWING_NAMES, MAX_DRAWINGS, drawingHandles, hitDrawing, measureText, moveDrawing, newDrawingId, type ChartMap, type Drawing, type DrawingKind, type DrawingPart, type DrawingPoint, type DrawTool } from "./drawings";
 import type { BookSnapshot, FeedGap, FootprintBar, FootprintView, LargeOrder, OrderFlowSignal, SessionProfile } from "./footprint-types";
 
@@ -259,6 +260,9 @@ export function FootprintCanvas({
   asset = "BTC",
   drawings = null,
   onDrawingsChange,
+  crosshair,
+  chartId = "main",
+  market = "",
 }: {
   bars: FootprintBar[];
   view: FootprintView;
@@ -311,6 +315,11 @@ export function FootprintCanvas({
   /** The user's drawings on this market; null while they load (drawing is off until then). */
   drawings?: Drawing[] | null;
   onDrawingsChange?: (drawings: Drawing[]) => void;
+  /** Shared with the terminal's other charts: this chart publishes its pointer and draws theirs. */
+  crosshair?: Channel<CrosshairEvent>;
+  chartId?: string;
+  /** "EXCHANGE:SYMBOL": another chart's pointer price is drawn only for the same market. */
+  market?: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<Viewport>({
@@ -342,6 +351,8 @@ export function FootprintCanvas({
   const mapRef = useRef<ChartMap | null>(null);
   // A drawing being placed: the second point follows the pointer until a click (or the end of a drag).
   const pendingRef = useRef<{ drawing: Drawing; downX: number; downY: number; second: boolean } | null>(null);
+  // The pointer on another chart (time, and price for the same market), drawn dashed.
+  const linkedRef = useRef<CrosshairEvent["point"]>(null);
   const editRef = useRef<{ original: Drawing; current: Drawing; part: DrawingPart; from: DrawingPoint; moved: boolean } | null>(null);
   // These only touch refs and state setters, so the long-lived handlers below can call them.
   const setTool = (next: DrawTool) => {
@@ -379,8 +390,21 @@ export function FootprintCanvas({
     return null;
   }, [indexed, livePrice]);
 
-  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange });
-  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange };
+  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market });
+  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market };
+
+  useEffect(() => {
+    if (!crosshair) return undefined;
+    const unsubscribe = crosshair.subscribe((event) => {
+      if (event.source === chartId) return;
+      linkedRef.current = event.point;
+      scheduleRef.current();
+    });
+    return () => {
+      unsubscribe();
+      linkedRef.current = null;
+    };
+  }, [crosshair, chartId]);
 
   // A different aggregation means a different row index space; re-centre on price.
   useEffect(() => {
@@ -2149,6 +2173,45 @@ export function FootprintCanvas({
       }
       context.restore();
 
+      // ---- Linked crosshair: the pointer on the terminal's other chart ----------
+      const linked = linkedRef.current;
+      if (!pointerRef.current && linked) {
+        context.save();
+        context.setLineDash([3, 3]);
+        context.strokeStyle = "rgba(226, 232, 240, 0.5)";
+        context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        context.textBaseline = "middle";
+        const x = Math.round(xOfTime(linked.time)) + 0.5;
+        if (x >= 0 && x <= plotWidth) {
+          context.beginPath();
+          context.moveTo(x, 0);
+          context.lineTo(x, height);
+          context.stroke();
+          const moment = new Date(linked.time);
+          const label = `${dateFormat.format(moment)} ${moment.toLocaleTimeString([], { hour12: false })}`;
+          const labelWidth = context.measureText(label).width + 12;
+          const labelX = clamp(x - labelWidth / 2, 0, plotWidth - labelWidth);
+          context.fillStyle = "#1e293b";
+          context.fillRect(labelX, timeY + 2, labelWidth, TIME_AXIS_HEIGHT - 4);
+          context.fillStyle = "#cbd5e1";
+          context.textAlign = "center";
+          context.fillText(label, labelX + labelWidth / 2, timeY + TIME_AXIS_HEIGHT / 2);
+        }
+        const y = Math.round(yOfPrice(linked.price)) + 0.5;
+        if (linked.market === dataRef.current.market && Number.isFinite(linked.price) && y >= 0 && y <= plotHeight) {
+          context.beginPath();
+          context.moveTo(0, y);
+          context.lineTo(plotWidth, y);
+          context.stroke();
+          context.fillStyle = "#1e293b";
+          context.fillRect(axisX + 2, y - 8, PRICE_AXIS_WIDTH - 4, 16);
+          context.fillStyle = "#cbd5e1";
+          context.textAlign = "right";
+          context.fillText(priceFormat.format(linked.price), width - 6, y);
+        }
+        context.restore();
+      }
+
       // ---- Crosshair and tooltip ------------------------------------------
       const pointer = pointerRef.current;
       const overChip = pointer !== null && edgeChipsRef.current.some((box) => pointer.x >= box.left && pointer.x <= box.right && pointer.y >= box.top && pointer.y <= box.bottom);
@@ -2451,6 +2514,19 @@ export function FootprintCanvas({
       selectDrawing(pending.drawing.id);
     };
 
+    // The other charts draw this pointer: its time over the plot, panes and time axis, and its
+    // price over the plot.
+    let published = false;
+    const publishPointer = (x: number | null, y: number | null) => {
+      const { crosshair: link, chartId: source, market: name } = dataRef.current;
+      if (!link) return;
+      const zone = x === null || y === null ? null : zoneAt(x, y);
+      const point = zone === "plot" || zone === "pane" || zone === "time-axis" ? chartPoint(x as number, y as number) : null;
+      if (!point && !published) return;
+      published = point !== null;
+      link.publish({ source, point: point && { time: point.time, price: zone === "plot" ? point.price : Number.NaN, market: name } });
+    };
+
     let drag: { x: number; y: number; zone: Zone } | null = null;
     let pressedAt: { x: number; y: number } | null = null;
     const onPointerDown = (event: PointerEvent) => {
@@ -2528,6 +2604,7 @@ export function FootprintCanvas({
     const onPointerMove = (event: PointerEvent) => {
       const rect = canvas.getBoundingClientRect();
       pointerRef.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      publishPointer(pointerRef.current.x, pointerRef.current.y);
       const pending = pendingRef.current;
       const edit = editRef.current;
       if (pending || edit) {
@@ -2608,6 +2685,7 @@ export function FootprintCanvas({
     };
     const onPointerLeave = () => {
       pointerRef.current = null;
+      publishPointer(null, null);
       setRegionTip(null);
       schedule();
     };
@@ -2667,7 +2745,8 @@ export function FootprintCanvas({
     // Drawing keys: ⌥/Alt+H, T, B pick a tool; Esc cancels the tool or the selection before it
     // resets the view; Delete or Backspace removes the selected drawing.
     const onDrawingKey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || typingInto(event.target) || document.querySelector("[aria-modal='true']")) return;
+      // Only the chart that edits drawings (a second chart shows them read-only).
+      if (!dataRef.current.onDrawingsChange || event.metaKey || event.ctrlKey || typingInto(event.target) || document.querySelector("[aria-modal='true']")) return;
       const ready = dataRef.current.drawings !== null;
       const tools: Record<string, DrawingKind> = { KeyH: "hline", KeyT: "trend", KeyB: "box" };
       let handled = true;
@@ -2727,7 +2806,7 @@ export function FootprintCanvas({
   return (
     <div className="chart-wrap">
       <canvas ref={canvasRef} className={`chart${tool !== "cursor" ? " drawing" : ""}`} tabIndex={0} aria-label={chartView === "liquidity" ? "Liquidity map chart" : `${view} footprint chart`} data-tip-follow="" />
-      <div className="draw-tools" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
+      {onDrawingsChange && <div className="draw-tools" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
         {DRAW_TOOLS.map(([value, title, help, icon]) => (
           <button
             key={value}
@@ -2773,7 +2852,7 @@ export function FootprintCanvas({
         >
           {confirmClear ? `Clear ${drawingCount}?` : ICONS.clear}
         </button>
-      </div>
+      </div>}
       {!following && (
         <button type="button" className="chart-live" onClick={() => controlsRef.current?.follow()} data-tip-title="Back to latest" data-tip="Return to the latest bar at the default zoom (double-click the chart or press Esc).">
           ⤓ Latest

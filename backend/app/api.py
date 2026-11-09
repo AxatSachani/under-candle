@@ -1778,8 +1778,26 @@ async def feed_gaps(
     }
 
 
+def market_channels(exchange: str, symbol: str, user_id: str, book_rows: str | None = None, trades_only: bool = False) -> list[str]:
+    """Redis channels a /ws/market socket forwards. `trades_only` is for a second chart: just the
+    market's trades, without the book (the heaviest stream) or the user's alerts (which the
+    terminal's main socket already delivers once)."""
+    if trades_only:
+        return [f"trades:{exchange}:{symbol}"]
+    channels = [f"trades:{exchange}:{symbol}", f"book:{exchange}:{symbol}", f"alerts:{user_id}"]
+    # The live book grouped at the client's row size (published by the ingesting feed).
+    if book_rows is not None:
+        try:
+            channels.append(f"book:{exchange}:{symbol}:{decimal_string(parse_aggregation(book_rows, exchange, symbol))}")
+        except HTTPException:
+            pass
+    return channels
+
+
 @ws_router.websocket("/ws/market")
-async def market_socket(ws: WebSocket, symbol: str = DEFAULT_SYMBOL, exchange: str = DEFAULT_EXCHANGE, book_rows: str | None = None) -> None:
+async def market_socket(
+    ws: WebSocket, symbol: str = DEFAULT_SYMBOL, exchange: str = DEFAULT_EXCHANGE, book_rows: str | None = None, trades_only: bool = False,
+) -> None:
     # Browsers send cookies and Origin on the WebSocket handshake: require both, so another
     # site cannot open a socket with the user's session (cross-site WebSocket hijacking).
     from .auth import COOKIE, user_for_token
@@ -1791,13 +1809,7 @@ async def market_socket(ws: WebSocket, symbol: str = DEFAULT_SYMBOL, exchange: s
     await ws.accept()
     market = market_for(exchange, symbol) or MARKETS[(DEFAULT_EXCHANGE, DEFAULT_SYMBOL)]
     exchange, symbol = market.exchange, market.symbol
-    channels = [f"trades:{exchange}:{symbol}", f"book:{exchange}:{symbol}", f"alerts:{user.id}"]
-    # The live book grouped at the client's row size (published by the ingesting feed).
-    if book_rows is not None:
-        try:
-            channels.append(f"book:{exchange}:{symbol}:{decimal_string(parse_aggregation(book_rows, exchange, symbol))}")
-        except HTTPException:
-            pass
+    channels = market_channels(exchange, symbol, user.id, book_rows, trades_only)
     hub = ws.app.state.hub
     subscriber = Subscriber(channels)
 
