@@ -15,12 +15,18 @@ class Settings(BaseSettings):
     # request origin are all derived from it.
     public_url: str = "http://localhost:3000"
     symbol: str = "BTCUSDT"
+    # Exactly one process records the market (and evaluates alerts); API copies set it false.
     ingest_enabled: bool = True
+    # Keep closed days of research bars warm in the cache. Unset: the ingesting process does it.
+    research_prewarm_enabled: bool | None = None
     default_interval: str = "5m"
     # Binance USD-M futures (public market data, no API key). Trades are served on the
     # /market endpoint and partial books on /public.
     binance_exchange: str = "BINANCE_USDM"
     binance_price_tick: str = "0.1"
+    # Several symbols: "BTCUSDT:0.1,ETHUSDT:0.01" (symbol:price tick). The first is the default.
+    # Unset: one market from SYMBOL and BINANCE_PRICE_TICK.
+    binance_symbols: str = ""
     binance_trades_ws_url: str = "wss://fstream.binance.com/market/stream"
     binance_book_ws_url: str = "wss://fstream.binance.com/public/stream"
     binance_rest_url: str = "https://fapi.binance.com"
@@ -60,9 +66,13 @@ class Settings(BaseSettings):
     research_prewarm: str = "5m:1"
     research_prewarm_days: int = 30
     max_alert_rules_per_user: int = 100
-    # Order book history retention in days (0 = keep everything). Trades are always kept;
-    # they can also be re-imported from Binance's archives.
+    # Order book history retention in days (0 = keep everything), in two tiers: the raw
+    # snapshots (top 20 every 500 ms, full depth in $1 rows every 2 s; ~150 MB/day) and their
+    # 10 s rollups, which the heatmap reads for any range longer than a few minutes (~25 MB/day).
+    # Trades are always kept; they can also be re-imported from Binance's archives. Order books
+    # cannot be re-fetched, so anything dropped is gone.
     orderbook_retention_days: int = 0
+    orderbook_rollup_retention_days: int = 0
 
     @property
     def production(self) -> bool:

@@ -67,6 +67,8 @@ export type BookSnapshot = {
 
 export type TapeTrade = {
   type?: "trade";
+  /** The exchange's sequential trade ID (live stream); used to extend the forming bar exactly. */
+  id?: number | null;
   event_time: string;
   price: string;
   quantity: string;
@@ -149,6 +151,8 @@ export type AlertRule = {
   name: string;
   enabled: boolean;
   exchange: string;
+  /** Absent on rules saved before several markets were recorded (they are BTCUSDT's). */
+  symbol?: string;
   repeat: "once" | "every";
   cooldown_seconds: number;
   price?: string;
@@ -171,6 +175,7 @@ export type AlertEvent = {
   rule_name: string;
   kind: AlertRuleType;
   exchange: string;
+  symbol?: string;
   fired_at: string;
   event_time: string;
   message: string;

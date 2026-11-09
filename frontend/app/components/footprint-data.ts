@@ -88,10 +88,22 @@ const optionalIndex = (price: string | null, step: number): number | null => {
   return value === null ? null : priceIndexOf(value, step);
 };
 
+// Parsed rows per bar object. Live updates replace only the forming bar, so re-indexing the
+// window re-parses one bar instead of all of them.
+const parsedRowsCache = new WeakMap<FootprintBar, { step: number; value: ReturnType<typeof parseRows> }>();
+
+function cachedRows(bar: FootprintBar, step: number) {
+  const hit = parsedRowsCache.get(bar);
+  if (hit && hit.step === step) return hit.value;
+  const value = parseRows(bar.rows, step);
+  parsedRowsCache.set(bar, { step, value });
+  return value;
+}
+
 export function indexBars(bars: FootprintBar[], step: number): IndexedBar[] {
   let cvd = 0;
   return bars.map((bar) => {
-    const { parsed, maxSide, maxVolume } = parseRows(bar.rows, step);
+    const { parsed, maxSide, maxVolume } = cachedRows(bar, step);
     const delta = toNumber(bar.delta) ?? 0;
     cvd += delta;
     const sessionCvd = toNumber(bar.session_cvd ?? null);
@@ -639,6 +651,22 @@ export function groupTape(trades: TapeTrade[]): GroupedPrint[] {
     }
   }
   return grouped;
+}
+
+const printKey = (print: TapeTrade) => `${Date.parse(print.event_time)}|${print.aggressor_side}`;
+
+/** Streamed orders at or above `min`, merged with stored ones (same time and side = same order). */
+export function filteredPrints(recent: GroupedPrint[], stored: GroupedPrint[], min: number, limit = 300): GroupedPrint[] {
+  const byKey = new Map<string, GroupedPrint>();
+  for (const print of stored) byKey.set(printKey(print), print);
+  for (const print of recent) {
+    if (Number(print.quantity) < min) continue;
+    // A streamed order can still be short of fills that arrive in the next batch; the larger one is the more complete.
+    const key = printKey(print);
+    const known = byKey.get(key);
+    if (!known || Number(print.quantity) > Number(known.quantity)) byKey.set(key, print);
+  }
+  return [...byKey.values()].sort((left, right) => Date.parse(right.event_time) - Date.parse(left.event_time)).slice(0, limit);
 }
 
 /** Merge large orders by (time, side), newest first. */

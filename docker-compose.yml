@@ -9,7 +9,7 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
     ports: ["3000:80"]
-    depends_on: [backend, frontend]
+    depends_on: [api, research, frontend]
     restart: unless-stopped
   postgres:
     image: postgres:16-alpine
@@ -52,14 +52,25 @@ services:
       timeout: 3s
       retries: 30
     restart: unless-stopped
-  backend:
+  # The backend runs as three roles from one image (all state is shared in Postgres, Redis and
+  # ClickHouse):
+  #   ingester  records the market and evaluates alerts. Exactly one may run: two would store
+  #             every trade twice.
+  #   api       serves the terminal (HTTP and the live WebSocket). Stateless: scale it with
+  #             `docker compose up -d --scale api=3`; the gateway balances across copies.
+  #   research  serves /api/v1/research/* and keeps research bars warm, so month-long
+  #             backtests never slow the live terminal.
+  ingester:
+    &backend
     build: ./backend
     env_file: .env
-    environment:
+    environment: &backend-env
       REDIS_URL: redis://redis:6379/0
       CLICKHOUSE_HOST: clickhouse
       POSTGRES_HOST: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orderflow_dev}
+      INGEST_ENABLED: "true"
+      RESEARCH_PREWARM_ENABLED: "false"
     depends_on:
       redis: {condition: service_healthy}
       clickhouse: {condition: service_healthy}
@@ -67,9 +78,23 @@ services:
     # Direct API access for local debugging (bypasses the gateway); not published in production.
     ports: ["127.0.0.1:8000:8000"]
     restart: unless-stopped
+  api:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      INGEST_ENABLED: "false"
+      RESEARCH_PREWARM_ENABLED: "false"
+    ports: []
+  research:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      INGEST_ENABLED: "false"
+      RESEARCH_PREWARM_ENABLED: "true"
+    ports: []
   frontend:
     build: ./frontend
-    depends_on: [backend]
+    depends_on: [api]
     restart: unless-stopped
 volumes:
   caddy_data:

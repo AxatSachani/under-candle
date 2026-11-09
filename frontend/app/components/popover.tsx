@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 /** A toolbar button that opens a small panel; closes on outside click or Escape. */
-export function Popover({ label, help, active = false, children, align = "left" }: { label: ReactNode; help?: readonly [string, string]; active?: boolean; children: ReactNode; align?: "left" | "right" }) {
+export function Popover({ label, help, active = false, children, align = "left", buttonClassName = "tool-button", caret = true }: { label: ReactNode; help?: readonly [string, string]; active?: boolean; children: ReactNode; align?: "left" | "right"; buttonClassName?: string; caret?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -21,8 +21,8 @@ export function Popover({ label, help, active = false, children, align = "left" 
   }, [open]);
   return (
     <div className="popover" ref={ref}>
-      <button type="button" className={`tool-button${active ? " active" : ""}${open ? " open" : ""}`} aria-haspopup="dialog" aria-expanded={open} data-tip-title={help?.[0]} data-tip={open ? undefined : help?.[1]} onClick={() => setOpen((value) => !value)}>
-        {label} <span aria-hidden="true">▾</span>
+      <button type="button" className={`${buttonClassName}${active ? " active" : ""}${open ? " open" : ""}`} aria-haspopup="dialog" aria-expanded={open} data-tip-title={help?.[0]} data-tip={open ? undefined : help?.[1]} onClick={() => setOpen((value) => !value)}>
+        {label}{caret && <> <span aria-hidden="true">▾</span></>}
       </button>
       {open && <div className={`popover-panel ${align}`} role="dialog">{children}</div>}
     </div>

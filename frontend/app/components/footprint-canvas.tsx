@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LEVEL_KINDS, SIGNAL_LABELS, bookDepthSeries, cumulativeHeatmap, liquidityLevels, rowIndexOfRawPrice, swingLevels, bookRows, signalKey, formatQuantity, indexBars, indexProfile, mergeGapsForDisplay, percentile, wallThreshold, type IndexedHeatmap, type LiquidityLevel, type SwingLevel } from "./footprint-data";
 import { HELP, type Help } from "./help-text";
+import { typingInto } from "./command-search";
+import { DRAWING_COLOR, DRAWING_NAMES, MAX_DRAWINGS, drawingHandles, hitDrawing, measureText, moveDrawing, newDrawingId, type ChartMap, type Drawing, type DrawingKind, type DrawingPart, type DrawingPoint, type DrawTool } from "./drawings";
 import type { BookSnapshot, FeedGap, FootprintBar, FootprintView, LargeOrder, OrderFlowSignal, SessionProfile } from "./footprint-types";
 
 // Layout, in CSS pixels. The canvas backing store is always viewport-sized
@@ -103,7 +105,7 @@ export const LIQUIDITY_STYLES: Record<LiquidityStyle, { name: string; descriptio
   },
   walllines: {
     name: "Wall lines",
-    description: "Lasting order-book walls as lines, labelled in BTC and USD. ● price traded into the wall, × pulled before price arrived: separates real liquidity from spoofed size.",
+    description: "Lasting order-book walls as lines, labelled in coins and USD. ● price traded into the wall, × pulled before price arrived: separates real liquidity from spoofed size.",
   },
   cumulative: {
     name: "Depth bands",
@@ -206,6 +208,26 @@ export function liquidityColor(style: LiquidityStyle, side: "bid" | "ask", share
   return scaleColor(style === "thermal" ? THERMAL_STOPS : HEAT_STOPS, share);
 }
 
+const svgIcon = (path: string) => (
+  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={path} />
+  </svg>
+);
+const ICONS = {
+  cursor: svgIcon("M4 2.5l8 5.2-3.6.8 2 4-1.6.8-2-4L4 11.8z"),
+  hline: svgIcon("M1.5 8h13M4 8v0M12 8v0"),
+  trend: svgIcon("M2.5 13l11-10M2.5 13v0M13.5 3v0"),
+  box: svgIcon("M2.5 4h11v8h-11z"),
+  trash: svgIcon("M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"),
+  clear: svgIcon("M3 3l10 10M13 3L3 13"),
+};
+const DRAW_TOOLS: [DrawTool, string, string, JSX.Element][] = [
+  ["cursor", "Cursor", "Pan the chart, and select or move drawings (Esc).", ICONS.cursor],
+  ["hline", DRAWING_NAMES.hline, "Click a price to draw a horizontal line (⌥/Alt+H).", ICONS.hline],
+  ["trend", DRAWING_NAMES.trend, "Drag, or click two points, to draw a trend line. Selected, it shows the price change, bars and time (⌥/Alt+T).", ICONS.trend],
+  ["box", DRAWING_NAMES.box, "Drag, or click two corners, to draw a box. Selected, it shows its price range, bars and time (⌥/Alt+B).", ICONS.box],
+];
+
 export function FootprintCanvas({
   bars,
   view,
@@ -234,6 +256,9 @@ export function FootprintCanvas({
   liquidityStyle = "heat",
   liquidityFilter = 0,
   levelSwing = 3,
+  asset = "BTC",
+  drawings = null,
+  onDrawingsChange,
 }: {
   bars: FootprintBar[];
   view: FootprintView;
@@ -281,6 +306,11 @@ export function FootprintCanvas({
   /** Liquidity map lower cut-off: cells under this share of full intensity are not drawn. */
   liquidityFilter?: number;
   levelSwing?: LevelSwing;
+  /** The unit quantities are counted in (the market's base asset). */
+  asset?: string;
+  /** The user's drawings on this market; null while they load (drawing is off until then). */
+  drawings?: Drawing[] | null;
+  onDrawingsChange?: (drawings: Drawing[]) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<Viewport>({
@@ -302,6 +332,35 @@ export function FootprintCanvas({
   // fit comes back when another style is chosen.
   const fitRef = useRef(false);
   const beforeFitRef = useRef<{ rowHeight: number; follow: boolean; offsetX: number } | null>(null);
+  // Drawing: the active tool, the selected drawing, the one being drawn and the one being dragged.
+  const [tool, setToolState] = useState<DrawTool>("cursor");
+  const [selectedDrawing, setSelectedDrawingState] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const toolRef = useRef<DrawTool>("cursor");
+  const selectedDrawingRef = useRef<string | null>(null);
+  // Screen ↔ chart coordinates of the last frame, for the pointer handlers.
+  const mapRef = useRef<ChartMap | null>(null);
+  // A drawing being placed: the second point follows the pointer until a click (or the end of a drag).
+  const pendingRef = useRef<{ drawing: Drawing; downX: number; downY: number; second: boolean } | null>(null);
+  const editRef = useRef<{ original: Drawing; current: Drawing; part: DrawingPart; from: DrawingPoint; moved: boolean } | null>(null);
+  // These only touch refs and state setters, so the long-lived handlers below can call them.
+  const setTool = (next: DrawTool) => {
+    toolRef.current = next;
+    pendingRef.current = null;
+    setToolState(next);
+    scheduleRef.current();
+  };
+  const selectDrawing = (id: string | null) => {
+    selectedDrawingRef.current = id;
+    setSelectedDrawingState(id);
+    scheduleRef.current();
+  };
+  const removeDrawing = (id: string) => {
+    const { drawings: list, onDrawingsChange: change } = dataRef.current;
+    if (!list || !change) return;
+    change(list.filter((drawing) => drawing.id !== id));
+    if (selectedDrawingRef.current === id) selectDrawing(null);
+  };
 
   const indexed = useMemo(() => indexBars(bars, step), [bars, step]);
   const indexedProfile = useMemo(() => indexProfile(profile, step), [profile, step]);
@@ -320,8 +379,8 @@ export function FootprintCanvas({
     return null;
   }, [indexed, livePrice]);
 
-  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings });
-  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings };
+  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange });
+  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange };
 
   // A different aggregation means a different row index space; re-centre on price.
   useEffect(() => {
@@ -365,7 +424,26 @@ export function FootprintCanvas({
 
   useEffect(() => {
     scheduleRef.current();
-  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings]);
+  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings]);
+
+  // Another market's drawings (or none while they load): nothing half-drawn or selected carries over.
+  const drawingsReady = drawings !== null;
+  useEffect(() => {
+    pendingRef.current = null;
+    editRef.current = null;
+    selectedDrawingRef.current = null;
+    setSelectedDrawingState(null);
+    setConfirmClear(false);
+    if (!drawingsReady) {
+      toolRef.current = "cursor";
+      setToolState("cursor");
+    }
+  }, [drawingsReady]);
+  useEffect(() => {
+    if (!confirmClear) return undefined;
+    const timer = window.setTimeout(() => setConfirmClear(false), 3_000);
+    return () => window.clearTimeout(timer);
+  }, [confirmClear]);
 
   // Centre on a signal picked from the list (or linked from research); stop following the
   // live price. Re-applied once bars arrive, since a linked focus is set before they load.
@@ -391,9 +469,16 @@ export function FootprintCanvas({
     const context = canvas.getContext("2d");
     if (!context) return undefined;
     let frame = 0;
+    // The canvas box, kept by the ResizeObserver below. Reading it with getBoundingClientRect in
+    // every frame forced a style and layout pass whenever the page had just changed.
+    let box: { width: number; height: number } | null = null;
 
     const layout = () => {
-      const rect = canvas.getBoundingClientRect();
+      if (!box) {
+        const measured = canvas.getBoundingClientRect();
+        box = { width: measured.width, height: measured.height };
+      }
+      const rect = box;
       const { panes: paneKinds, statsTable: stats, showBook: bookOn, showProfile: profileOn } = dataRef.current;
       const bookWidth = bookOn ? LIVE_BOOK_WIDTH : 0;
       const profileWidth = profileOn ? PROFILE_WIDTH : 0;
@@ -418,7 +503,7 @@ export function FootprintCanvas({
       context.fillStyle = COLORS.background;
       context.fillRect(0, 0, width, height);
 
-      const { indexed: candles, indexedProfile: sessionProfile, lastPrice: last, view: mode, step: priceStep, heatmap: heatmapData, heatmapContrast: contrast, book: liveBook, largeOrders: orders, gaps: outages, intervalSeconds: barSeconds, signals: marks, selectedKey: selected, alertLevels: alerts, panes: paneKinds, statsTable: stats, showVwap: vwapOn, nakedPocs: naked, chartView: chartMode, depthSeries: depth, liquidityStyle: style, liquidityFilter: filter, cumulative: cumulativeBook, swings: swingList } = dataRef.current;
+      const { indexed: candles, indexedProfile: sessionProfile, lastPrice: last, view: mode, step: priceStep, heatmap: heatmapData, heatmapContrast: contrast, book: liveBook, largeOrders: orders, gaps: outages, intervalSeconds: barSeconds, signals: marks, selectedKey: selected, alertLevels: alerts, panes: paneKinds, statsTable: stats, showVwap: vwapOn, nakedPocs: naked, chartView: chartMode, depthSeries: depth, liquidityStyle: style, liquidityFilter: filter, cumulative: cumulativeBook, swings: swingList, asset: unit } = dataRef.current;
       // The footprint keeps its cells clean; resting liquidity and trade bubbles have their own view.
       const liquidityView = chartMode === "liquidity";
       const liquidity = liquidityView ? heatmapData : null;
@@ -449,7 +534,7 @@ export function FootprintCanvas({
         context.font = "13px Inter, system-ui, sans-serif";
         context.textAlign = "left";
         context.textBaseline = "top";
-        context.fillText("No executed trades in this time window yet.", 18, 18);
+        context.fillText("No executed trades in this time window yet.", 52, 18);
         return;
       }
 
@@ -490,6 +575,20 @@ export function FootprintCanvas({
       const xOfCandle = (index: number) => plotWidth - (count - index) * columnWidth + viewport.offsetX;
       const firstTime = candles[0]?.time.getTime() ?? 0;
       const xOfTime = (time: number) => xOfCandle(0) + ((time - firstTime) / (barSeconds * 1000)) * columnWidth;
+      mapRef.current = {
+        xOfTime,
+        timeOfX: (x: number) => firstTime + ((x - xOfCandle(0)) / columnWidth) * barSeconds * 1000,
+        yOfPrice,
+        priceOfY: (y: number) => (center + (midY - y) / rowHeight) * priceStep,
+      };
+      // The drawings as shown: one being dragged in its new place, one being placed at the end.
+      const pending = pendingRef.current;
+      const edit = editRef.current;
+      const shownDrawings = [
+        ...(dataRef.current.drawings ?? []).map((drawing) => (edit && drawing.id === edit.original.id ? edit.current : drawing)),
+        ...(pending ? [pending.drawing] : []),
+      ];
+      const activeDrawing = pending?.drawing.id ?? selectedDrawingRef.current;
       // Area proportional to size; kept small so the liquidity behind stays readable, and no
       // wider than about one bar so narrow bars do not disappear under their bubbles.
       const bubbleMax = clamp(columnWidth * 0.75, 4, 22);
@@ -898,7 +997,7 @@ export function FootprintCanvas({
         context.textBaseline = "middle";
         const standing = levels.filter((level) => level.active).sort((left, right) => levelY(left) - levelY(right));
         for (const level of standing) {
-          const text = `${formatQuantity(level.latest)} BTC · ${formatUsd(level.latest * (level.row + 0.5) * priceStep)}`;
+          const text = `${formatQuantity(level.latest)} ${unit} · ${formatUsd(level.latest * (level.row + 0.5) * priceStep)}`;
           const width = context.measureText(text).width + 10;
           const box = { left: plotWidth - width - 4, right: plotWidth - 4, top: levelY(level) - 8, bottom: levelY(level) + 8 };
           const previous = placed[placed.length - 1];
@@ -945,7 +1044,7 @@ export function FootprintCanvas({
         const holding = swings.filter((level) => level.sweptAt === null).sort((left, right) => yOfPrice(left.price) - yOfPrice(right.price));
         for (const level of holding) {
           const y = yOfPrice(level.price);
-          const text = `${formatUsd(level.volume * level.price)} · ${formatQuantity(level.volume)} BTC`;
+          const text = `${formatUsd(level.volume * level.price)} · ${formatQuantity(level.volume)} ${unit}`;
           const width = context.measureText(text).width + 10;
           const box = { top: y - 8, bottom: y + 8 };
           const previous = placed[placed.length - 1];
@@ -1283,6 +1382,65 @@ export function FootprintCanvas({
       }
       context.setLineDash([]);
 
+      // User drawings, with handles and a measure label on the selected one (or the one being drawn).
+      let measureLabel: { text: string; x: number; y: number } | null = null;
+      for (const drawing of shownDrawings) {
+        const active = drawing.id === activeDrawing;
+        const [a, b] = drawing.points;
+        context.strokeStyle = DRAWING_COLOR;
+        context.lineWidth = active ? 2 : 1.5;
+        context.beginPath();
+        if (drawing.kind === "hline") {
+          const y = Math.round(yOfPrice(a.price)) + 0.5;
+          context.moveTo(0, y);
+          context.lineTo(plotWidth, y);
+          context.stroke();
+          continue;
+        }
+        const ax = xOfTime(a.time);
+        const ay = yOfPrice(a.price);
+        const bx = xOfTime(b.time);
+        const by = yOfPrice(b.price);
+        if (drawing.kind === "trend") {
+          context.moveTo(ax, ay);
+          context.lineTo(bx, by);
+          context.stroke();
+          if (active) measureLabel = { text: measureText(a, b, barSeconds * 1000), x: bx, y: by };
+        } else {
+          context.fillStyle = "rgba(34, 211, 238, 0.08)";
+          context.fillRect(Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay));
+          context.strokeRect(Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay));
+          if (active) {
+            const low = Math.min(a.price, b.price);
+            const high = Math.max(a.price, b.price);
+            measureLabel = { text: measureText({ time: Math.min(a.time, b.time), price: low }, { time: Math.max(a.time, b.time), price: high }, barSeconds * 1000, false), x: Math.max(ax, bx), y: Math.max(ay, by) };
+          }
+        }
+        if (active) {
+          for (const handle of drawingHandles(drawing, mapRef.current)) {
+            context.fillStyle = COLORS.background;
+            context.fillRect(handle.x - 3.5, handle.y - 3.5, 7, 7);
+            context.lineWidth = 1.5;
+            context.strokeRect(handle.x - 3.5, handle.y - 3.5, 7, 7);
+          }
+        }
+      }
+      if (measureLabel) {
+        context.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+        const labelWidth = context.measureText(measureLabel.text).width + 14;
+        const labelX = clamp(measureLabel.x + 10, 4, plotWidth - labelWidth - 4);
+        const labelY = clamp(measureLabel.y + 10, 4, plotHeight - 24);
+        context.fillStyle = "rgba(8, 40, 48, 0.94)";
+        context.fillRect(labelX, labelY, labelWidth, 20);
+        context.strokeStyle = DRAWING_COLOR;
+        context.lineWidth = 1;
+        context.strokeRect(labelX + 0.5, labelY + 0.5, labelWidth - 1, 19);
+        context.fillStyle = "#e6fbff";
+        context.textAlign = "left";
+        context.textBaseline = "middle";
+        context.fillText(measureLabel.text, labelX + 7, labelY + 10.5);
+      }
+
       if (last !== null) {
         const y = Math.round(yOfPrice(last)) + 0.5;
         context.setLineDash([4, 4]);
@@ -1482,6 +1640,19 @@ export function FootprintCanvas({
         context.fillStyle = "#1a1405";
         context.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
         context.fillText(`⏰ ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(level)}`, width - 6, y);
+      }
+      for (const drawing of shownDrawings) {
+        if (drawing.kind !== "hline") continue;
+        const level = drawing.points[0].price;
+        const y = yOfPrice(level);
+        if (y < 0 || y > plotHeight) continue;
+        context.fillStyle = DRAWING_COLOR;
+        context.fillRect(axisX + 2, y - 7, PRICE_AXIS_WIDTH - 4, 14);
+        context.fillStyle = "#04232a";
+        context.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        context.textAlign = "right";
+        context.textBaseline = "middle";
+        context.fillText(new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 2 }).format(level), width - 6, y);
       }
 
       // ---- Time axis (directly under the price plot) --------------------------
@@ -1866,7 +2037,7 @@ export function FootprintCanvas({
         context.textAlign = "left";
         context.textBaseline = "middle";
         context.fillStyle = COLORS.axisText;
-        context.fillText("BTC TO TRADE THROUGH, FROM PRICE", boxX + 6, 13, boxWidth - 12);
+        context.fillText(`${unit} TO TRADE THROUGH, FROM PRICE`, boxX + 6, 13, boxWidth - 12);
         labels.forEach((label, band) => {
           const x = boxX + 6 + band * cellWidth;
           context.fillStyle = depthBandColor("ask", band);
@@ -1918,7 +2089,7 @@ export function FootprintCanvas({
         context.textBaseline = "middle";
         context.fillStyle = COLORS.axisText;
         const rowLabel = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(priceStep);
-        context.fillText(`LEVELS ≥ ${formatQuantity(heatScale)} BTC PER ${rowLabel} ROW`, boxX + 6, 13, boxWidth - 12);
+        context.fillText(`LEVELS ≥ ${formatQuantity(heatScale)} ${unit} PER ${rowLabel} ROW`, boxX + 6, 13, boxWidth - 12);
         for (const [y, side, label] of [[22, "bid", "Bids"], [31, "ask", "Asks"]] as const) {
           context.fillStyle = COLORS.axisText;
           context.fillText(label, boxX + 6, y + 3);
@@ -1950,7 +2121,7 @@ export function FootprintCanvas({
         context.textBaseline = "middle";
         context.fillStyle = COLORS.axisText;
         const rowLabel = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(priceStep);
-        context.fillText(style === "cumulative" ? `BTC BETWEEN PRICE AND ROW (${rowLabel} ROWS)` : `RESTING BTC PER ${rowLabel} ROW (AVG)`, boxX + 6, 13, boxWidth - 12);
+        context.fillText(style === "cumulative" ? `${unit} BETWEEN PRICE AND ROW (${rowLabel} ROWS)` : `RESTING ${unit} PER ${rowLabel} ROW (AVG)`, boxX + 6, 13, boxWidth - 12);
         const bars = twoSided ? ([[22, 6, "bid", "Bids"], [31, 6, "ask", "Asks"]] as const) : ([[22, 15, "bid", ""]] as const);
         for (const [y, barHeight, side, label] of bars) {
           if (label) {
@@ -2029,7 +2200,7 @@ export function FootprintCanvas({
           const sliceIndex = clamp(Math.floor((offsetInColumn / columnWidth) * liquidity.slicesPerCandle), 0, liquidity.slicesPerCandle - 1);
           const slice = slices[sliceIndex];
           const cell = slice?.get(index);
-          const lines = [cell ? `Resting (slice avg)  bid ${formatQuantity(cell.bid)}  ask ${formatQuantity(cell.ask)} BTC` : "Resting (slice avg)  none in book"];
+          const lines = [cell ? `Resting (slice avg)  bid ${formatQuantity(cell.bid)}  ask ${formatQuantity(cell.ask)} ${unit}` : "Resting (slice avg)  none in book"];
           const sliceTime = candleTime + sliceIndex * liquidity.sliceSeconds * 1000;
           const traded = liquidity.prices.find((point) => point.time === sliceTime);
           if (slice && traded) {
@@ -2039,7 +2210,7 @@ export function FootprintCanvas({
               if (index < priceIndex && row >= index && row <= priceIndex) total += resting.bid;
               if (index > priceIndex && row <= index && row >= priceIndex) total += resting.ask;
             }
-            if (index !== priceIndex) lines.push(`${index < priceIndex ? "Bids from here up to" : "Asks from"} ${priceFormat.format(traded.close)}${index < priceIndex ? "" : " up to here"}  ${formatQuantity(total)} BTC`);
+            if (index !== priceIndex) lines.push(`${index < priceIndex ? "Bids from here up to" : "Asks from"} ${priceFormat.format(traded.close)}${index < priceIndex ? "" : " up to here"}  ${formatQuantity(total)} ${unit}`);
             if (!liquidity.full.has(sliceTime)) lines.push("Top order book levels only at this time");
           }
           return lines;
@@ -2057,7 +2228,7 @@ export function FootprintCanvas({
             lines.push(`Trap formed in the ${origin.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })} bar`);
           }
           if (signal.book?.available) {
-            lines.push(`Resting ${signal.book.side} at level ${signal.book.resting_at_level} BTC (row avg ${signal.book.mean_resting_row})${signal.book.wall ? " · wall" : ""}`);
+            lines.push(`Resting ${signal.book.side} at level ${signal.book.resting_at_level} ${unit} (row avg ${signal.book.mean_resting_row})${signal.book.wall ? " · wall" : ""}`);
           } else if (signal.book && !signal.book.available) {
             lines.push("No order book recorded for this bar");
           }
@@ -2075,7 +2246,7 @@ export function FootprintCanvas({
             const time = new Date(order.event_time);
             // One order often sweeps several rows; it is marked on its average-price row.
             const swept = order.low !== order.high ? ` (swept ${order.low}–${order.high})` : "";
-            return `Big ${order.aggressor_side.toLowerCase()} ${formatQuantity(Number(order.quantity))} BTC @ ${order.vwap} avg${swept} · ${time.toLocaleTimeString([], { hour12: false })} · ${order.fills} fills`;
+            return `Big ${order.aggressor_side.toLowerCase()} ${formatQuantity(Number(order.quantity))} ${unit} @ ${order.vwap} avg${swept} · ${time.toLocaleTimeString([], { hour12: false })} · ${order.fills} fills`;
           });
         };
         const bubbleLines = () => {
@@ -2091,7 +2262,7 @@ export function FootprintCanvas({
           if (!nearest) return [];
           const time = new Date(nearest.event_time);
           return [
-            `Large ${nearest.aggressor_side} ${formatQuantity(Number(nearest.quantity))} BTC @ ${nearest.vwap}`,
+            `Large ${nearest.aggressor_side} ${formatQuantity(Number(nearest.quantity))} ${unit} @ ${nearest.vwap}`,
             `  ${time.toLocaleTimeString([], { hour12: false })}.${String(time.getMilliseconds()).padStart(3, "0")} · ${nearest.fills} fills · ${nearest.low}–${nearest.high}`,
           ];
         };
@@ -2111,18 +2282,18 @@ export function FootprintCanvas({
           const swingInfo = swing
             ? [
               `Swing ${swing.side} ${priceFormat.format(swing.price)} · ${clock(candles[swing.index].time.getTime())} candle`,
-              `Candle volume ${formatQuantity(swing.volume)} BTC (${formatUsd(swing.volume * swing.price)})`,
+              `Candle volume ${formatQuantity(swing.volume)} ${unit} (${formatUsd(swing.volume * swing.price)})`,
               swing.sweptAt === null
                 ? "Not swept yet"
                 : `Swept by the ${clock(candles[swing.sweptAt].time.getTime())} candle (${swing.sweptAt - swing.index} bars later)`,
-              ...(bookRow ? [`Book now at this row: bid ${formatQuantity(bookRow.bid)}  ask ${formatQuantity(bookRow.ask)} BTC`] : []),
+              ...(bookRow ? [`Book now at this row: bid ${formatQuantity(bookRow.bid)}  ask ${formatQuantity(bookRow.ask)} ${unit}`] : []),
             ]
             : [];
           const levelInfo = level
             ? [
-              `${level.side === "bid" ? "Bid" : "Ask"} level since ${clock(level.start)} · peak ${formatQuantity(level.max)} BTC (${formatUsd(level.max * (level.row + 0.5) * priceStep)})`,
+              `${level.side === "bid" ? "Bid" : "Ask"} level since ${clock(level.start)} · peak ${formatQuantity(level.max)} ${unit} (${formatUsd(level.max * (level.row + 0.5) * priceStep)})`,
               level.active
-                ? `Still standing, latest slice ${formatQuantity(level.latest)} BTC`
+                ? `Still standing, latest slice ${formatQuantity(level.latest)} ${unit}`
                 : level.outcome === "traded"
                   ? `Ended ${clock(level.last)}: price traded into it`
                   : level.outcome === "pulled"
@@ -2261,12 +2432,65 @@ export function FootprintCanvas({
       }
     };
 
+    const chartPoint = (x: number, y: number): DrawingPoint | null => {
+      const map = mapRef.current;
+      return map ? { time: Math.round(map.timeOfX(x)), price: map.priceOfY(y) } : null;
+    };
+    /** Adds the drawing being placed, unless it has no size (two clicks on one spot). */
+    const commitPending = () => {
+      const pending = pendingRef.current;
+      pendingRef.current = null;
+      const map = mapRef.current;
+      const { drawings: list, onDrawingsChange: change } = dataRef.current;
+      schedule();
+      if (!pending || !map || !list || !change) return;
+      const [a, b] = pending.drawing.points;
+      if (b && Math.hypot(map.xOfTime(a.time) - map.xOfTime(b.time), map.yOfPrice(a.price) - map.yOfPrice(b.price)) < 4) return;
+      change([...list, pending.drawing]);
+      setTool("cursor");
+      selectDrawing(pending.drawing.id);
+    };
+
     let drag: { x: number; y: number; zone: Zone } | null = null;
     let pressedAt: { x: number; y: number } | null = null;
     const onPointerDown = (event: PointerEvent) => {
       if (event.button !== 0) return;
       const rect = canvas.getBoundingClientRect();
-      drag = { x: event.clientX, y: event.clientY, zone: zoneAt(event.clientX - rect.left, event.clientY - rect.top) };
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const { drawings: list, onDrawingsChange: change } = dataRef.current;
+      const point = chartPoint(x, y);
+      if (zoneAt(x, y) === "plot" && list && change && point && mapRef.current) {
+        const activeTool = toolRef.current;
+        const pending = pendingRef.current;
+        let grabbed = false;
+        if (pending) {
+          pending.drawing.points[pending.drawing.points.length - 1] = point;
+          pending.second = true;
+          grabbed = true;
+        } else if (activeTool !== "cursor") {
+          const kind: DrawingKind = activeTool;
+          pendingRef.current = { drawing: { id: newDrawingId(), kind, points: kind === "hline" ? [point] : [point, { ...point }] }, downX: event.clientX, downY: event.clientY, second: false };
+          grabbed = true;
+        } else {
+          const hit = hitDrawing(list, mapRef.current, x, y, selectedDrawingRef.current);
+          if (hit) {
+            selectDrawing(hit.drawing.id);
+            editRef.current = { original: hit.drawing, current: hit.drawing, part: hit.part, from: point, moved: false };
+            canvas.style.cursor = "grabbing";
+            grabbed = true;
+          } else if (selectedDrawingRef.current) {
+            selectDrawing(null);
+          }
+        }
+        if (grabbed) {
+          canvas.setPointerCapture(event.pointerId);
+          canvas.focus({ preventScroll: true });
+          schedule();
+          return;
+        }
+      }
+      drag = { x: event.clientX, y: event.clientY, zone: zoneAt(x, y) };
       pressedAt = { x: event.clientX, y: event.clientY };
       canvas.setPointerCapture(event.pointerId);
       canvas.style.cursor = drag.zone === "price-axis" ? "ns-resize" : drag.zone === "time-axis" ? "ew-resize" : "grabbing";
@@ -2304,6 +2528,18 @@ export function FootprintCanvas({
     const onPointerMove = (event: PointerEvent) => {
       const rect = canvas.getBoundingClientRect();
       pointerRef.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      const pending = pendingRef.current;
+      const edit = editRef.current;
+      if (pending || edit) {
+        const point = chartPoint(pointerRef.current.x, pointerRef.current.y);
+        if (point && pending) pending.drawing.points[pending.drawing.points.length - 1] = point;
+        if (point && edit) {
+          edit.current = moveDrawing(edit.original, edit.part, edit.from, point);
+          edit.moved = true;
+        }
+        schedule();
+        return;
+      }
       if (drag) {
         const dx = event.clientX - drag.x;
         const dy = event.clientY - drag.y;
@@ -2316,12 +2552,32 @@ export function FootprintCanvas({
         const { x, y } = pointerRef.current;
         const zone = zoneAt(x, y);
         const over = [...markerBoxesRef.current, ...edgeChipsRef.current].some((box) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
-        canvas.style.cursor = over ? "pointer" : zone === "price-axis" ? "ns-resize" : zone === "time-axis" ? "ew-resize" : zone === "side" ? "default" : "crosshair";
+        const list = dataRef.current.drawings;
+        const onDrawing = zone === "plot" && toolRef.current === "cursor" && list?.length && mapRef.current ? hitDrawing(list, mapRef.current, x, y, selectedDrawingRef.current) : null;
+        canvas.style.cursor = onDrawing ? (onDrawing.part === "body" ? "move" : "grab") : over ? "pointer" : zone === "price-axis" ? "ns-resize" : zone === "time-axis" ? "ew-resize" : zone === "side" ? "default" : "crosshair";
         setRegionTip(regionHelp(x, y));
         schedule();
       }
     };
     const endDrag = (event: PointerEvent) => {
+      const pending = pendingRef.current;
+      const edit = editRef.current;
+      if (pending || edit) {
+        if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+        canvas.style.cursor = "crosshair";
+        if (pending) {
+          // A horizontal line is one click; a trend line or box is a drag, or a second click.
+          const dragged = Math.hypot(event.clientX - pending.downX, event.clientY - pending.downY) >= 4;
+          if (event.type === "pointercancel") pendingRef.current = null;
+          else if (pending.drawing.kind === "hline" || dragged || pending.second) commitPending();
+        } else if (edit) {
+          editRef.current = null;
+          const { drawings: list, onDrawingsChange: change } = dataRef.current;
+          if (edit.moved && event.type === "pointerup" && list && change) change(list.map((drawing) => (drawing.id === edit.original.id ? edit.current : drawing)));
+        }
+        schedule();
+        return;
+      }
       drag = null;
       // A press that did not move is a click: select the marker under it (or clear).
       if (event.type === "pointerup" && pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) < 4) {
@@ -2377,6 +2633,8 @@ export function FootprintCanvas({
     const onDoubleClick = (event: MouseEvent) => {
       const rect = canvas.getBoundingClientRect();
       const zone = zoneAt(event.clientX - rect.left, event.clientY - rect.top);
+      const list = dataRef.current.drawings;
+      if (toolRef.current !== "cursor" || (zone === "plot" && list?.length && mapRef.current && hitDrawing(list, mapRef.current, event.clientX - rect.left, event.clientY - rect.top))) return;
       if (zone === "price-axis") {
         viewportRef.current.rowHeight = ROW_HEIGHT.initial;
         setFollow(true);
@@ -2406,6 +2664,24 @@ export function FootprintCanvas({
       if (handled) event.preventDefault();
     };
 
+    // Drawing keys: ⌥/Alt+H, T, B pick a tool; Esc cancels the tool or the selection before it
+    // resets the view; Delete or Backspace removes the selected drawing.
+    const onDrawingKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || typingInto(event.target) || document.querySelector("[aria-modal='true']")) return;
+      const ready = dataRef.current.drawings !== null;
+      const tools: Record<string, DrawingKind> = { KeyH: "hline", KeyT: "trend", KeyB: "box" };
+      let handled = true;
+      if (event.altKey && tools[event.code] && ready) setTool(toolRef.current === tools[event.code] ? "cursor" : tools[event.code]);
+      else if (event.key === "Escape" && (pendingRef.current || toolRef.current !== "cursor")) setTool("cursor");
+      else if (event.key === "Escape" && selectedDrawingRef.current) selectDrawing(null);
+      else if ((event.key === "Delete" || event.key === "Backspace") && selectedDrawingRef.current && !event.altKey) removeDrawing(selectedDrawingRef.current);
+      else handled = false;
+      if (handled) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+
     const controls = { zoomRows, zoomColumns, follow: reset };
     controlsRef.current = controls;
 
@@ -2418,7 +2694,12 @@ export function FootprintCanvas({
     canvas.addEventListener("dblclick", onDoubleClick);
     canvas.addEventListener("contextmenu", onContextMenu);
     canvas.addEventListener("keydown", onKeyDown);
-    const observer = new ResizeObserver(schedule);
+    window.addEventListener("keydown", onDrawingKey, true);
+    const observer = new ResizeObserver((entries) => {
+      const size = entries[entries.length - 1]?.borderBoxSize?.[0];
+      box = size ? { width: size.inlineSize, height: size.blockSize } : null;
+      schedule();
+    });
     observer.observe(canvas);
     schedule();
 
@@ -2433,6 +2714,7 @@ export function FootprintCanvas({
       canvas.removeEventListener("dblclick", onDoubleClick);
       canvas.removeEventListener("contextmenu", onContextMenu);
       canvas.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onDrawingKey, true);
       if (frame) window.cancelAnimationFrame(frame);
       scheduleRef.current = () => undefined;
       controlsRef.current = null;
@@ -2440,16 +2722,65 @@ export function FootprintCanvas({
   }, []);
 
 
+  const drawingCount = drawings?.length ?? 0;
+  const full = drawingCount >= MAX_DRAWINGS;
   return (
     <div className="chart-wrap">
-      <canvas ref={canvasRef} className="chart" tabIndex={0} aria-label={chartView === "liquidity" ? "Liquidity map chart" : `${view} footprint chart`} data-tip-follow="" />
+      <canvas ref={canvasRef} className={`chart${tool !== "cursor" ? " drawing" : ""}`} tabIndex={0} aria-label={chartView === "liquidity" ? "Liquidity map chart" : `${view} footprint chart`} data-tip-follow="" />
+      <div className="draw-tools" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
+        {DRAW_TOOLS.map(([value, title, help, icon]) => (
+          <button
+            key={value}
+            type="button"
+            aria-label={title}
+            aria-pressed={tool === value}
+            className={tool === value ? "active" : ""}
+            disabled={value !== "cursor" && (!drawingsReady || full)}
+            onClick={() => setTool(tool === value ? "cursor" : value)}
+            data-tip-title={title}
+            data-tip={value !== "cursor" && full ? `${help} This market has the maximum of ${MAX_DRAWINGS} drawings; remove some first.` : help}
+          >
+            {icon}
+          </button>
+        ))}
+        <i className="draw-sep" aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Delete the selected drawing"
+          disabled={!selectedDrawing}
+          onClick={() => selectedDrawing && removeDrawing(selectedDrawing)}
+          data-tip-title="Delete drawing"
+          data-tip="Remove the selected drawing (Delete or Backspace). Click a line or a box edge to select it."
+        >
+          {ICONS.trash}
+        </button>
+        <button
+          type="button"
+          aria-label={confirmClear ? `Confirm: remove all ${drawingCount} drawings` : "Remove all drawings on this market"}
+          className={confirmClear ? "confirm" : ""}
+          disabled={!drawingCount}
+          onClick={() => {
+            if (!confirmClear) {
+              setConfirmClear(true);
+              return;
+            }
+            setConfirmClear(false);
+            selectDrawing(null);
+            onDrawingsChange?.([]);
+          }}
+          data-tip-title="Remove all drawings"
+          data-tip={`Remove all ${drawingCount} drawing${drawingCount === 1 ? "" : "s"} on this market. Click twice to confirm.`}
+        >
+          {confirmClear ? `Clear ${drawingCount}?` : ICONS.clear}
+        </button>
+      </div>
       {!following && (
         <button type="button" className="chart-live" onClick={() => controlsRef.current?.follow()} data-tip-title="Back to latest" data-tip="Return to the latest bar at the default zoom (double-click the chart or press Esc).">
           ⤓ Latest
         </button>
       )}
       <p className="chart-help">
-        Drag: pan · Wheel: zoom time · ⌘/Ctrl+wheel or pinch: zoom price · Drag axes to scale · Double-click: reset · ←→↑↓ +/− keys · Right-click: price alert
+        Drag: pan · Wheel: zoom time · ⌘/Ctrl+wheel or pinch: zoom price · Drag axes to scale · Double-click: reset · ←→↑↓ +/− keys · Right-click: price alert · ⌥/Alt+H, T, B: draw
       </p>
     </div>
   );

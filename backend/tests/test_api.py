@@ -26,7 +26,7 @@ def test_unsupported_aggregation_returns_validation_error(value: str) -> None:
 
 
 def test_market_status_publishes_the_same_row_sizes_the_api_accepts() -> None:
-    status = asyncio.run(api.market_status(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())), exchange="BINANCE_USDM"))
+    status = asyncio.run(api.market_status(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())), exchange="BINANCE_USDM", symbol="BTCUSDT"))
     assert status["display_aggregations"] == ["0.1", "0.2", "0.5", "1", "2", "5", "10", "25"]
     assert status["display_aggregation_default"] == "1"
     for value in status["display_aggregations"]:
@@ -275,3 +275,12 @@ def test_session_vwap_and_deviation_accumulate_per_session() -> None:
     assert result == [("100.00", "0.00"), ("105.00", "5.00"), ("50.00", "0.00"), ("50.00", "0.00")]
     # Volume traded in the session before the first loaded bar anchors the VWAP.
     assert api.session_vwaps(bars[:1], [s1], moments, {s1: (1.0, 120.0, 14_400.0)}) == [("110.00", "10.00")]
+
+
+def test_server_time_is_the_wall_clock_in_milliseconds() -> None:
+    import time
+
+    before = time.time_ns() // 1_000_000
+    served = asyncio.run(api.server_time())["server_ms"]
+    after = time.time_ns() // 1_000_000
+    assert isinstance(served, int) and before <= served <= after

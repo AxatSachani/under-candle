@@ -18,12 +18,15 @@ const timeFormat = new Intl.DateTimeFormat([], { month: "short", day: "2-digit",
 
 export type AlertDraft = { type: AlertRuleType; price?: string };
 
+/** BTCUSDT -> BTC: the unit a rule's quantities are counted in. */
+const unitOf = (rule: AlertRule) => (rule.symbol ?? "BTCUSDT").replace(/(USDT|USDC|BUSD|USD)$/, "") || "BTC";
+
 export function describeRule(rule: AlertRule): string {
   switch (rule.type) {
     case "price":
       return `Price ${rule.direction === "cross" ? "crosses" : `crosses ${rule.direction}`} ${rule.price}`;
     case "large_order":
-      return `${rule.side === "BUY" ? "Buy" : rule.side === "SELL" ? "Sell" : "Buy or sell"} order ≥ ${rule.min_quantity} BTC`;
+      return `${rule.side === "BUY" ? "Buy" : rule.side === "SELL" ? "Sell" : "Buy or sell"} order ≥ ${rule.min_quantity} ${unitOf(rule)}`;
     case "signal": {
       const kinds = rule.kinds?.length === KINDS.length ? "Any signal" : (rule.kinds ?? []).map((kind) => SIGNAL_LABELS[kind].name).join(", ");
       const directions = rule.directions?.length === 2 ? "" : ` (${rule.directions?.[0]})`;
@@ -31,7 +34,7 @@ export function describeRule(rule: AlertRule): string {
       return `${kinds}${directions} on ${rule.interval} ${rule.aggregation ? `($${Number(rule.aggregation).toFixed(2)} rows)` : ""}${mtf}`;
     }
     case "bar_delta":
-      return `${rule.interval} bar closes with ${rule.side === "positive" ? "delta ≥ +" : rule.side === "negative" ? "delta ≤ −" : "|delta| ≥ "}${rule.threshold} BTC`;
+      return `${rule.interval} bar closes with ${rule.side === "positive" ? "delta ≥ +" : rule.side === "negative" ? "delta ≤ −" : "|delta| ≥ "}${rule.threshold} ${unitOf(rule)}`;
     case "feed":
       return `No data for ${rule.stale_seconds}s`;
   }
@@ -40,6 +43,7 @@ export function describeRule(rule: AlertRule): string {
 /** Alert rules for the selected market, a form to add one, and the recent alert history. */
 export const AlertsPanel = memo(function AlertsPanel({
   exchange,
+  symbol,
   marketLabel,
   marketLabels,
   interval,
@@ -53,6 +57,7 @@ export const AlertsPanel = memo(function AlertsPanel({
   onNotifyChange,
 }: {
   exchange: string;
+  symbol: string;
   marketLabel: string;
   marketLabels: Record<string, string>;
   interval: string;
@@ -95,7 +100,8 @@ export const AlertsPanel = memo(function AlertsPanel({
   }, [draft]);
   useEffect(() => setRuleInterval(interval), [interval]);
 
-  const marketRules = rules.filter((rule) => rule.exchange === exchange);
+  const marketRules = rules.filter((rule) => rule.exchange === exchange && (rule.symbol ?? "BTCUSDT") === symbol);
+  const unit = symbol.replace(/(USDT|USDC|BUSD|USD)$/, "") || symbol;
   const otherRules = rules.length - marketRules.length;
 
   const request = async (path: string, init: RequestInit) => {
@@ -114,7 +120,7 @@ export const AlertsPanel = memo(function AlertsPanel({
   };
 
   const submit = async () => {
-    const common = { name: name.trim(), exchange, repeat, cooldown_seconds: Number(cooldown) || 0, enabled: true };
+    const common = { name: name.trim(), exchange, symbol, repeat, cooldown_seconds: Number(cooldown) || 0, enabled: true };
     const body =
       type === "price" ? { ...common, type, price, direction }
       : type === "large_order" ? { ...common, type, min_quantity: minQuantity, side }
@@ -167,9 +173,9 @@ export const AlertsPanel = memo(function AlertsPanel({
           {(type === "large_order" || type === "bar_delta") && (
             <div className="row">
               {type === "large_order" ? (
-                <label>Size ≥ (BTC)<input inputMode="decimal" value={minQuantity} onChange={(event) => setMinQuantity(event.target.value)} required /></label>
+                <label>Size ≥ ({unit})<input inputMode="decimal" value={minQuantity} onChange={(event) => setMinQuantity(event.target.value)} required /></label>
               ) : (
-                <label>|Delta| ≥ (BTC)<input inputMode="decimal" value={threshold} onChange={(event) => setThreshold(event.target.value)} required /></label>
+                <label>|Delta| ≥ ({unit})<input inputMode="decimal" value={threshold} onChange={(event) => setThreshold(event.target.value)} required /></label>
               )}
               <label>Side
                 <select value={side} onChange={(event) => setSide(event.target.value)}>
@@ -274,7 +280,7 @@ export const AlertsPanel = memo(function AlertsPanel({
           <li key={event.id}>
             <time>{timeFormat.format(new Date(event.fired_at))}</time>
             <span>{event.message}</span>
-            <small>{[marketLabels[event.exchange] ?? event.exchange, event.rule_name].filter(Boolean).join(" · ")}</small>
+            <small>{[event.symbol, marketLabels[event.exchange] ?? event.exchange, event.rule_name].filter(Boolean).join(" · ")}</small>
           </li>
         ))}
         {!events.length && <li className="empty">Nothing yet. Alerts appear here and as pop-ups while this page is open.</li>}

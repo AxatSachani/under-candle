@@ -117,6 +117,8 @@ const KIND_LABEL = (kind: string) => (kind === "all" ? "All signals" : SIGNAL_LA
 
 type BacktestRequestBody = {
   exchange: string;
+  /** Absent in runs saved before several markets were recorded (BTCUSDT). */
+  symbol?: string;
   interval: string;
   aggregation: string;
   start: string;
@@ -138,6 +140,8 @@ type SavedRun = { id: string; name: string; created_at: string; request: Backtes
 export default function Research() {
   const [markets, setMarkets] = useState<Market[]>([]);
   const [exchange, setExchange] = useState("BINANCE_USDM");
+  const [symbol, setSymbol] = useState("BTCUSDT");
+  const asset = symbol.replace(/(USDT|USDC|BUSD|USD)$/, "") || symbol;
   const [interval, setIntervalValue] = useState<(typeof INTERVALS)[number]>("5m");
   const [aggregation, setAggregation] = useState("1");
   const [start, setStart] = useState("");
@@ -177,6 +181,7 @@ export default function Research() {
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
     if (query.get("exchange")) setExchange(query.get("exchange") as string);
+    if (query.get("symbol")) setSymbol((query.get("symbol") as string).toUpperCase());
     const linked = query.get("interval") as (typeof INTERVALS)[number] | null;
     if (linked && INTERVALS.includes(linked)) setIntervalValue(linked);
     if (query.get("aggregation")) setAggregation(query.get("aggregation") as string);
@@ -202,10 +207,13 @@ export default function Research() {
     };
   }, []);
 
-  const market = markets.find((item) => item.exchange === exchange);
+  const market = markets.find((item) => item.exchange === exchange && item.symbol === symbol);
   // A link to a market that is no longer recorded falls back to the first one.
   useEffect(() => {
-    if (markets.length && !market) setExchange(markets[0].exchange);
+    if (markets.length && !market) {
+      setExchange(markets[0].exchange);
+      setSymbol(markets[0].symbol);
+    }
   }, [markets, market]);
   useEffect(() => {
     if (market && !market.display_aggregations.includes(aggregation)) setAggregation(market.display_aggregation_default);
@@ -215,7 +223,7 @@ export default function Research() {
   const iso = (local: string) => new Date(local).toISOString();
 
   const backtestRequest = (): BacktestRequestBody => ({
-    exchange, interval, aggregation, start: iso(start), end: iso(end), kinds, sides, mtf_filter: mtf,
+    exchange, symbol, interval, aggregation, start: iso(start), end: iso(end), kinds, sides, mtf_filter: mtf,
     stop_mode: stopMode, stop_distance: stopDistance, target_r: targetR, target_fill: targetFill,
     max_hold_bars: Number(maxHold), fee_bps: feeBps, slippage_ticks: Number(slippage),
   });
@@ -242,6 +250,7 @@ export default function Research() {
   const applyRun = (request: BacktestRequestBody) => {
     setTab("backtest");
     setExchange(request.exchange);
+    setSymbol(request.symbol ?? "BTCUSDT");
     if (INTERVALS.includes(request.interval as (typeof INTERVALS)[number])) setIntervalValue(request.interval as (typeof INTERVALS)[number]);
     setAggregation(request.aggregation);
     setStart(toLocalInput(Date.parse(request.start)));
@@ -269,7 +278,7 @@ export default function Research() {
     setError(null);
     try {
       if (tab === "stats") {
-        const parameters = new URLSearchParams({ exchange, interval, aggregation, start: iso(start), end: iso(end), horizons });
+        const parameters = new URLSearchParams({ exchange, symbol, interval, aggregation, start: iso(start), end: iso(end), horizons });
         setStats(await apiJson<SignalStats>(`/api/v1/research/signal-stats?${parameters.toString()}`, { cache: "no-store" }));
       } else {
         setBacktest(await apiJson<Backtest>(`/api/v1/research/backtest`, {
@@ -298,7 +307,7 @@ export default function Research() {
     [backtest, equityUnit],
   );
   const replayLink = (trade: TradeRow) =>
-    `/terminal?exchange=${exchange}&interval=${interval}&aggregation=${aggregation}&replay=${encodeURIComponent(trade.entry_time)}&price=${trade.signal_price}`;
+    `/terminal?exchange=${exchange}&symbol=${symbol}&interval=${interval}&aggregation=${aggregation}&replay=${encodeURIComponent(trade.entry_time)}&price=${trade.signal_price}`;
 
   return (
     <main className="research">
@@ -314,8 +323,17 @@ export default function Research() {
       <section className="research-panel">
         <div className="research-row">
           <label>Market
-            <select value={exchange} onChange={(event) => setExchange(event.target.value)}>
-              {(markets.length ? markets : [{ exchange, label: exchange } as Market]).map((item) => <option key={item.exchange} value={item.exchange}>{item.label}</option>)}
+            <select
+              value={`${exchange}:${symbol}`}
+              onChange={(event) => {
+                const [nextExchange, nextSymbol] = event.target.value.split(":");
+                setExchange(nextExchange);
+                setSymbol(nextSymbol);
+              }}
+            >
+              {(markets.length ? markets : [{ exchange, symbol, label: exchange } as Market]).map((item) => (
+                <option key={`${item.exchange}:${item.symbol}`} value={`${item.exchange}:${item.symbol}`}>{item.symbol} · {item.label}</option>
+              ))}
             </select>
           </label>
           <label>Bars
@@ -406,7 +424,7 @@ export default function Research() {
         <section className="research-panel saved-runs">
           <h2>Saved runs</h2>
           <table>
-            <thead><tr><th>Name</th><th>Period</th><th>Trades</th><th>Win rate</th><th>Expectancy</th><th>Net $/BTC</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Period</th><th>Trades</th><th>Win rate</th><th>Expectancy</th><th>Net $/coin</th><th /></tr></thead>
             <tbody>
               {saved.map((item) => (
                 <tr key={item.id}>
@@ -427,7 +445,7 @@ export default function Research() {
         </section>
       )}
 
-      {tab === "backtest" && backtest && <BacktestResults result={backtest} equity={equity} unit={equityUnit} setUnit={setEquityUnit} replayLink={replayLink} />}
+      {tab === "backtest" && backtest && <BacktestResults result={backtest} equity={equity} unit={equityUnit} setUnit={setEquityUnit} replayLink={replayLink} asset={asset} />}
       {tab === "stats" && stats && <StatsResults stats={stats} />}
     </main>
   );
@@ -443,7 +461,8 @@ function CoverageNote({ coverage }: { coverage: Coverage }) {
   );
 }
 
-function BacktestResults({ result, equity, unit, setUnit, replayLink }: {
+function BacktestResults({ result, equity, unit, setUnit, replayLink, asset }: {
+  asset: string;
   result: Backtest;
   equity: { time: string; value: number; label: string }[];
   unit: "$" | "R";
@@ -462,7 +481,7 @@ function BacktestResults({ result, equity, unit, setUnit, replayLink }: {
         <div><label>Trades</label><b>{summary.trades}</b><small>{summary.wins} won · {summary.losses} lost</small></div>
         <div><label>Win rate</label><b>{percent(summary.win_rate)}</b><small>95%: {range95(summary.win_rate_95, (item) => percent(item))}</small></div>
         <div><label>Expectancy</label><b className={(summary.expectancy_r ?? 0) >= 0 ? "green" : "red"}>{summary.expectancy_r === null ? "—" : `${summary.expectancy_r > 0 ? "+" : ""}${summary.expectancy_r.toFixed(2)}R`}</b><small>95%: {range95(summary.expectancy_r_95, (item) => `${item.toFixed(2)}R`)}</small></div>
-        <div><label>Net / 1 BTC</label><b className={Number(summary.net) >= 0 ? "green" : "red"}>{money(summary.net)}</b><small>gross {money(summary.gross)} · fees −${Math.round(Number(summary.fees)).toLocaleString("en-US")}</small></div>
+        <div><label>Net / 1 {asset}</label><b className={Number(summary.net) >= 0 ? "green" : "red"}>{money(summary.net)}</b><small>gross {money(summary.gross)} · fees −${Math.round(Number(summary.fees)).toLocaleString("en-US")}</small></div>
         <div><label>Profit factor</label><b>{summary.profit_factor ? Number(summary.profit_factor).toFixed(2) : "—"}</b><small>avg win {money(summary.average_win)} · loss {money(summary.average_loss)}</small></div>
         <div><label>Max drawdown</label><b>{money(-Number(summary.max_drawdown))}</b><small>{summary.max_drawdown_r.toFixed(1)}R · {summary.longest_losing_streak} losses in a row</small></div>
         <div><label>Average risk</label><b>{summary.average_risk ? `$${Number(summary.average_risk).toFixed(1)}` : "—"}</b><small>held {plain(summary.average_bars_held, 1)} bars on average</small></div>
@@ -474,7 +493,7 @@ function BacktestResults({ result, equity, unit, setUnit, replayLink }: {
           <h2>Cumulative result</h2>
           <div className="segmented" role="radiogroup" aria-label="Unit">
             {(["R", "$"] as const).map((value) => (
-              <button key={value} type="button" role="radio" aria-checked={unit === value} className={unit === value ? "active" : ""} onClick={() => setUnit(value)}>{value === "R" ? "R multiples" : "$ per BTC"}</button>
+              <button key={value} type="button" role="radio" aria-checked={unit === value} className={unit === value ? "active" : ""} onClick={() => setUnit(value)}>{value === "R" ? "R multiples" : `$ per ${asset}`}</button>
             ))}
           </div>
         </header>

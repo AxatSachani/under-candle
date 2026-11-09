@@ -1,14 +1,24 @@
 # Deploying Undercandle
 
-One server runs the whole stack with Docker Compose: a Caddy gateway (HTTPS), the
-FastAPI backend (ingestion, API, alerts), the Next.js frontend, Postgres (accounts and
-per-user data), ClickHouse (market data) and Redis (live fan-out, caches, rate limits).
+One server runs the whole stack with Docker Compose: a Caddy gateway (HTTPS), the FastAPI
+backend in three roles, the Next.js frontend, Postgres (accounts and per-user data),
+ClickHouse (market data) and Redis (live fan-out, caches, rate limits).
 
 ```
-Internet ──443──► Caddy ──/api, /ws──► backend ──► ClickHouse · Postgres · Redis
-                        └────other────► frontend           ▲
-                                     Binance public market data (no API key)
+                        ┌─/api/v1/research/*─► research  (backtests, signal statistics)
+Internet ──443──► Caddy ┼─/api, /ws──────────► api × N   (terminal HTTP + live WebSocket)
+                        └─other──────────────► frontend
+                                ingester (records Binance, evaluates alerts; exactly one)
+                                    all share ClickHouse · Postgres · Redis
 ```
+
+The backend image runs as:
+
+| Service | Does | Copies |
+|---|---|---|
+| `ingester` | records trades and order books, evaluates alert rules | exactly 1 (two would store every trade twice) |
+| `api` | serves the terminal: HTTP and the live WebSocket | 1 or more (`--scale api=N`) |
+| `research` | backtests and signal statistics, keeps research bars warm | 1 (more if research load grows) |
 
 ## 1. Server
 
@@ -16,6 +26,8 @@ Internet ──443──► Caddy ──/api, /ws──► backend ──► Cli
 - 4 vCPU, 8 GB RAM, and SSD storage: trades take ~67 MB/day; the full-depth order book
   ~80–150 MB/day plus the top-20 history. Size the disk for the history you keep
   (`ORDERBOOK_RETENTION_DAYS`).
+- An always-on host. The order book can only be recorded live (Binance offers no history),
+  so a laptop that sleeps leaves gaps in the heatmap; trades are re-fetched by ID either way.
 - A DNS `A`/`AAAA` record for your domain (e.g. `app.example.com`) pointing at the server;
   ports 80 and 443 open. Caddy obtains and renews the certificate automatically.
 - Keep the clock synced (NTP); sessions and research use UTC.
@@ -47,8 +59,13 @@ POSTGRES_PASSWORD=<long random>
 CLICKHOUSE_PASSWORD=<long random>
 CACHE_SIGNING_KEY=<long random>
 AUTH_ALLOWED_EMAILS=          # optional beta allowlist: emails and/or @domains
-ORDERBOOK_RETENTION_DAYS=0    # 0 keeps everything
+ORDERBOOK_RETENTION_DAYS=0           # raw order book snapshots; 0 keeps everything
+ORDERBOOK_ROLLUP_RETENTION_DAYS=0    # 10 s order book rollups (heatmap history); 0 keeps everything
+BINANCE_SYMBOLS=BTCUSDT:0.1          # markets to record: SYMBOL:TICK, comma separated
 ```
+
+Order books cannot be re-fetched: a retention period deletes that history for good. A common
+choice is 7–30 days of raw snapshots and the rollups forever (~25 MB/day).
 
 Generate secrets with `openssl rand -base64 48`. The backend refuses to start in production
 with an http URL, missing Google keys or default/empty database passwords.
@@ -66,14 +83,14 @@ it while the backend is starting):
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.production \
-  exec backend python -m app.archive_import --days 30
+  exec ingester python -m app.archive_import --days 30          # --symbol ETHUSDT for another market
 ```
 
 ## 5. Operations
 
 - **Health:** `/healthz` (process up) and `/readyz` (Postgres, Redis, ClickHouse). Point an
   uptime monitor at `/readyz`.
-- **Logs:** `docker compose logs -f backend` (rotated: 5 × 20 MB per service). Research
+- **Logs:** `docker compose logs -f ingester api research` (rotated: 5 × 20 MB per service). Research
   requests log their stage timings; the feed logs reconnects, backfills and book resyncs.
 - **Backups:** `deploy/backup.sh` dumps Postgres (accounts, settings, alerts, saved runs)
   to `backups/` and keeps 14 days; run it daily from cron and copy `backups/` off the
@@ -98,8 +115,22 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
 
 ## 7. Scaling
 
-One backend ingests (`INGEST_ENABLED=true`); there must be exactly one ingester per
-ClickHouse. More API capacity: run extra backend containers with `INGEST_ENABLED=false`
-behind the gateway (add them to `reverse_proxy`), sharing Postgres, Redis and ClickHouse,
-with the same `CACHE_SIGNING_KEY`. Research jobs run in worker threads, two at a time per
-process. ClickHouse comfortably holds years of this data on one node.
+- **More users:** `up -d --scale api=3` (with the prod files and env). The gateway finds every
+  copy by DNS and sends new connections to the one with the fewest open. Each copy holds one
+  Redis subscription for all its sockets and batches live messages (one frame per 100 ms);
+  identical live requests from different users share one database query for a second.
+- **Ingestion:** always exactly one `ingester` per ClickHouse.
+- **Research:** runs in worker threads, two at a time per process; scale the `research`
+  service if backtests queue up.
+- **Storage:** ClickHouse comfortably holds years of this data on one node.
+
+## 8. Adding a market
+
+1. Add it to `BINANCE_SYMBOLS` with its price tick, e.g. `BTCUSDT:0.1,ETHUSDT:0.01` (Binance's
+   `PRICE_FILTER.tickSize`; the feed checks it at start and logs a mismatch).
+2. Restart the services: the ingester opens trade and depth streams per market; the terminal
+   and research pages show a market picker.
+3. Optional history for research: `exec ingester python -m app.archive_import --days 30 --symbol ETHUSDT`.
+
+Each market adds its own storage (in proportion to how actively it trades)
+and two exchange WebSocket connections. Row sizes come from the tick (ten ticks by default).
