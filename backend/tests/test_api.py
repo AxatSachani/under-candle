@@ -284,3 +284,12 @@ def test_server_time_is_the_wall_clock_in_milliseconds() -> None:
     served = asyncio.run(api.server_time())["server_ms"]
     after = time.time_ns() // 1_000_000
     assert isinstance(served, int) and before <= served <= after
+
+
+def test_market_socket_channels_and_the_trades_only_stream_for_a_second_chart() -> None:
+    full = api.market_channels("BINANCE_USDM", "BTCUSDT", "user-1", book_rows="10")
+    assert full == ["trades:BINANCE_USDM:BTCUSDT", "book:BINANCE_USDM:BTCUSDT", "alerts:user-1", "book:BINANCE_USDM:BTCUSDT:10"]
+    # A row size the market does not offer just leaves the grouped book out.
+    assert api.market_channels("BINANCE_USDM", "BTCUSDT", "user-1", book_rows="0.0001") == full[:3]
+    # A second chart gets the trades alone: no book stream, and no second copy of the user's alerts.
+    assert api.market_channels("BINANCE_USDM", "BTCUSDT", "user-1", book_rows="10", trades_only=True) == ["trades:BINANCE_USDM:BTCUSDT"]

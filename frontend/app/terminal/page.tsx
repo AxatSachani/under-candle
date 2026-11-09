@@ -13,6 +13,8 @@ import { typingInto, type Command } from "../components/command-search";
 import { parseDrawings, type Drawing } from "../components/drawings";
 import { Tour, tourSeen, type TourStep } from "../components/tour";
 import { WorkspaceMenu } from "../components/workspace-menu";
+import { Channel, type CrosshairEvent, type TradeBatch } from "../components/chart-link";
+import { SecondChart, type SplitChart } from "../components/second-chart";
 import { currentWorkspace, parseWorkspaces, saveWorkspace, type Workspace } from "../components/workspaces";
 import { addTrade, decimalUnits, isLiveSnapshot, isoSeconds, liveBarFromSnapshot, liveBarToFootprint, liveTrade, nextLiveBar, sameCandle, type LiveBar, type LiveTrade } from "../components/live-bar";
 import { HELP, tip } from "../components/help-text";
@@ -142,6 +144,8 @@ type Settings = {
   showProfile: boolean;
   showVwap: boolean;
   showNakedPocs: boolean;
+  /** The second chart beside the main one (null: one chart). */
+  split: SplitChart | null;
   /** Saved layouts, and the one applied last (null: none). */
   workspaces: Workspace<Layout>[];
   workspace: string | null;
@@ -151,7 +155,7 @@ type Settings = {
 // per-market big-trade thresholds are preferences, kept outside layouts.
 const LAYOUT_KEYS = [
   "exchange", "symbol", "interval", "aggregation", "history", "view", "chartView", "brightness", "liquidityStyle", "liquidityFilter", "levelSwing",
-  "showSignals", "showAbsorption", "signalKinds", "panes", "statsTable", "showBook", "showProfile", "showVwap", "showNakedPocs",
+  "showSignals", "showAbsorption", "signalKinds", "panes", "statsTable", "showBook", "showProfile", "showVwap", "showNakedPocs", "split",
 ] as const;
 type Layout = Pick<Settings, (typeof LAYOUT_KEYS)[number]>;
 const pickLayout = (settings: Settings): Layout => Object.fromEntries(LAYOUT_KEYS.map((key) => [key, settings[key]])) as Layout;
@@ -166,8 +170,18 @@ const DEFAULT_SETTINGS: Settings = {
   exchange: DEFAULT_EXCHANGE, symbol: DEFAULT_SYMBOL, interval: "5m", aggregation: "10", history: "100", view: "cluster", chartView: "footprint", brightness: 25, liquidityStyle: "heat", liquidityFilter: 0, levelSwing: 3,
   bigTrades: {}, showSignals: true, showAbsorption: false, signalKinds: SIGNAL_KINDS, notify: { sound: true, desktop: false },
   panes: ["delta", "cvd"], statsTable: false, showBook: true, showProfile: true, showVwap: true, showNakedPocs: true,
-  workspaces: [], workspace: null,
+  split: null, workspaces: [], workspace: null,
 };
+
+/** A stored second chart, or null when it is missing or malformed. */
+function parseSplit(stored: unknown): SplitChart | null {
+  const value = stored as Partial<SplitChart> | null;
+  if (!value || typeof value !== "object") return null;
+  const { exchange, symbol, interval, aggregation } = value;
+  if (typeof exchange !== "string" || typeof symbol !== "string" || !/^[A-Z0-9]+$/.test(symbol) || typeof aggregation !== "string") return null;
+  if (!INTERVALS.includes(interval as Settings["interval"])) return null;
+  return { exchange, symbol, interval: interval as string, aggregation };
+}
 
 /** Settings from a stored document (account or browser), each field validated. */
 function parseSettings(stored: Partial<Settings> | null): Settings {
@@ -206,6 +220,7 @@ function parseSettings(stored: Partial<Settings> | null): Settings {
       showProfile: typeof stored.showProfile === "boolean" ? stored.showProfile : DEFAULT_SETTINGS.showProfile,
       showVwap: typeof stored.showVwap === "boolean" ? stored.showVwap : DEFAULT_SETTINGS.showVwap,
       showNakedPocs: typeof stored.showNakedPocs === "boolean" ? stored.showNakedPocs : DEFAULT_SETTINGS.showNakedPocs,
+      split: parseSplit(stored.split),
       workspaces: parseWorkspaces(stored.workspaces, parseLayout),
       workspace: typeof stored.workspace === "string" ? stored.workspace : null,
     };
@@ -324,6 +339,10 @@ export default function Home() {
   const [levelSwing, setLevelSwing] = useState<LevelSwing>(DEFAULT_SETTINGS.levelSwing);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [workspaces, setWorkspaces] = useState<Workspace<Layout>[]>([]);
+  const [split, setSplit] = useState<SplitChart | null>(null);
+  // Links between the charts: the main socket's trades, and the pointer of each chart.
+  const [tradeBus] = useState(() => new Channel<TradeBatch>());
+  const [crosshair] = useState(() => new Channel<CrosshairEvent>());
   const [activeWorkspace, setActiveWorkspace] = useState<string | null>(null);
   const [bigTradesBy, setBigTradesBy] = useState<Record<string, BigTrades>>(DEFAULT_SETTINGS.bigTrades);
   const [largeOrders, setLargeOrders] = useState<LargeOrder[]>([]);
@@ -442,8 +461,8 @@ export default function Home() {
   // Restore the viewer's last layout once on mount, then keep it saved. A link such as
   // /?exchange=…&interval=…&replay=<ISO time> (from the research page) opens a paused replay.
   const layout: Layout = useMemo(
-    () => ({ exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs }),
-    [exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs],
+    () => ({ exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, split }),
+    [exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, split],
   );
 
   const applySettings = useCallback((saved: Settings) => {
@@ -469,6 +488,7 @@ export default function Home() {
     setShowProfile(saved.showProfile);
     setShowVwap(saved.showVwap);
     setShowNakedPocs(saved.showNakedPocs);
+    setSplit(saved.split);
     setWorkspaces(saved.workspaces);
     setActiveWorkspace(saved.workspace);
   }, []);
@@ -499,6 +519,7 @@ export default function Home() {
     setShowProfile(saved.showProfile);
     setShowVwap(saved.showVwap);
     setShowNakedPocs(saved.showNakedPocs);
+    setSplit(saved.split);
     setWorkspaces(saved.workspaces);
     setActiveWorkspace(saved.workspace);
     const linked = Boolean(query.get("interval") || query.get("replay"));
@@ -1104,7 +1125,12 @@ export default function Home() {
           // A malformed number is skipped; the next snapshot of the candle includes the trade.
         }
       }
-      if (live.length) liveApplyRef.current?.(live.sort((left, right) => left.id - right.id));
+      if (live.length) {
+        live.sort((left, right) => left.id - right.id);
+        liveApplyRef.current?.(live);
+        // A second chart of this market builds its candles from the same trades.
+        tradeBus.publish({ market: `${exchange}:${symbol}`, trades: live });
+      }
     };
 
     const take = (incoming: unknown) => {
@@ -1121,7 +1147,10 @@ export default function Home() {
         setStreamStatus("live");
         health.connected();
         // Trades sent while disconnected never arrive: take the forming candle from storage again.
-        if (wasOffline) liveSeedRef.current?.();
+        if (wasOffline) {
+          liveSeedRef.current?.();
+          tradeBus.publish({ market: `${exchange}:${symbol}`, trades: [], reconnected: true });
+        }
         wasOffline = false;
       };
       socket.onmessage = (event) => {
@@ -1158,7 +1187,7 @@ export default function Home() {
       window.clearTimeout(flushTimer);
       socket?.close();
     };
-  }, [exchange, symbol, aggregation, onAlert, health]);
+  }, [exchange, symbol, aggregation, onAlert, health, tradeBus]);
 
   // The browser's clock offset to the server, for latency; re-checked as clocks drift.
   useEffect(() => {
@@ -1302,6 +1331,8 @@ export default function Home() {
   };
 
   const replaying = mode === "replay";
+  // A second chart is live only; a replay shows the main chart alone.
+  const showSplit = split !== null && !replaying;
   // Three failed requests in a row (about 6 s of live polling) before saying anything.
   const reconnecting = dataFailures >= 3;
   const lastPrice = trade ? Number(trade.price) : stats.latest?.close ? Number(stats.latest.close) : null;
@@ -1341,6 +1372,10 @@ export default function Home() {
   };
   const direction = stats.change >= 0 ? "up" : "down";
   const researchHref = `/research?exchange=${exchange}&symbol=${symbol}&interval=${interval}&aggregation=${aggregation}`;
+  // The second chart starts on the same market at a contrasting interval: lower ones get 15m
+  // context, higher ones 5m detail.
+  const toggleSplit = () =>
+    setSplit((value) => (value ? null : { exchange, symbol, interval: INTERVAL_SECONDS[interval] >= 900 ? "5m" : "15m", aggregation }));
   const current = useMemo(() => currentWorkspace(workspaces, layout, activeWorkspace), [workspaces, layout, activeWorkspace]);
   const applyWorkspace = (workspace: Workspace<Layout>) => {
     // A layout saved for a market that is no longer recorded keeps the market (and its row size)
@@ -1372,6 +1407,7 @@ export default function Home() {
     })),
     ...INTERVALS.map((value, index) => ({ id: `interval-${value}`, group: "Interval", label: `${value} candles`, keywords: "timeframe", hint: String(index + 1), active: interval === value, run: () => setIntervalValue(value) })),
     { id: "view-footprint", group: "View", label: "Footprint", keywords: "cluster chart", hint: "F", active: !liquidityView, run: () => setChartView("footprint") },
+    { id: "view-split", group: "View", label: "Second chart", keywords: "split two charts multi chart compare linked crosshair", active: split !== null, run: toggleSplit },
     { id: "view-liquidity", group: "View", label: "Liquidity map", keywords: "heatmap order book", hint: "L", active: liquidityView, run: () => setChartView("liquidity") },
     { id: "cells-cluster", group: "Cells", label: "Bid × Ask cells", keywords: "footprint cluster", active: !liquidityView && view === "cluster", run: () => { setChartView("footprint"); setView("cluster"); } },
     { id: "cells-profile", group: "Cells", label: "Profile cells", keywords: "footprint hybrid", active: !liquidityView && view === "hybrid", run: () => { setChartView("footprint"); setView("hybrid"); } },
@@ -1577,11 +1613,22 @@ export default function Home() {
           <Chip on={showProfile} onToggle={() => setShowProfile((value) => !value)} help={HELP.profile}>Session profile</Chip>
         </div>
         <div className="chartbar-group chartbar-end">
+          <button
+            type="button"
+            className={`tool-button${split ? " active" : ""}`}
+            aria-pressed={split !== null}
+            onClick={toggleSplit}
+            data-tip-title="Second chart"
+            data-tip={replaying ? "A second chart is live only: it comes back when the replay ends." : "A second live footprint beside this one, with its own market, interval and row size. The crosshair is linked: time always, price on the same market."}
+          >
+            {split ? "2 charts" : "+ Chart"}
+          </button>
           <WorkspaceMenu workspaces={workspaces} current={current} describe={describeLayout} onApply={applyWorkspace} onSave={saveLayout} onDelete={deleteLayout} />
         </div>
       </section>
 
       <div className="workspace">
+        <div className={`charts${showSplit ? " split" : ""}`}>
         <section className="chart-panel">
           <div className="legend">
             {liquidityView ? (
@@ -1650,6 +1697,9 @@ export default function Home() {
             levelSwing={levelSwing}
             drawings={drawings}
             onDrawingsChange={changeDrawings}
+            crosshair={crosshair}
+            chartId="main"
+            market={marketKey}
           />
           {replaying && (
             <section className="replay-bar" aria-label="Replay controls">
@@ -1669,6 +1719,26 @@ export default function Home() {
             </section>
           )}
         </section>
+        {showSplit && split && (
+          <SecondChart
+            chart={split}
+            onChange={setSplit}
+            onClose={() => setSplit(null)}
+            markets={markets}
+            intervals={INTERVALS}
+            intervalSeconds={INTERVAL_SECONDS}
+            mainMarket={marketKey}
+            mainTrades={tradeBus}
+            crosshair={crosshair}
+            view={view}
+            showSignals={showSignals}
+            showAbsorption={showAbsorption}
+            signalKinds={signalKinds}
+            showVwap={showVwap}
+            drawings={drawings}
+          />
+        )}
+        </div>
         <aside className="sidebar">
           <DepthLadder book={ladderBook} touch={book} step={step} session={sessionRows} lastPrice={lastPrice} source={bookRows?.source} />
           <DepthChart book={ladderBook} asset={asset} caption={ladderBook !== book && bookRows ? `${rowSizeLabel(aggregation)} rows · ${bookRows.source ?? "full depth"}` : undefined} />
