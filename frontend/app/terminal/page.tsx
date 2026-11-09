@@ -12,6 +12,8 @@ import { CommandPalette, ShortcutsDialog, modifierKey } from "../components/comm
 import { typingInto, type Command } from "../components/command-search";
 import { parseDrawings, type Drawing } from "../components/drawings";
 import { Tour, tourSeen, type TourStep } from "../components/tour";
+import { WorkspaceMenu } from "../components/workspace-menu";
+import { currentWorkspace, parseWorkspaces, saveWorkspace, type Workspace } from "../components/workspaces";
 import { addTrade, decimalUnits, isLiveSnapshot, isoSeconds, liveBarFromSnapshot, liveBarToFootprint, liveTrade, nextLiveBar, sameCandle, type LiveBar, type LiveTrade } from "../components/live-bar";
 import { HELP, tip } from "../components/help-text";
 import {
@@ -140,12 +142,31 @@ type Settings = {
   showProfile: boolean;
   showVwap: boolean;
   showNakedPocs: boolean;
+  /** Saved layouts, and the one applied last (null: none). */
+  workspaces: Workspace<Layout>[];
+  workspace: string | null;
 };
+
+// What a saved layout ("workspace") holds: the market and how it is drawn. Alert sounds and the
+// per-market big-trade thresholds are preferences, kept outside layouts.
+const LAYOUT_KEYS = [
+  "exchange", "symbol", "interval", "aggregation", "history", "view", "chartView", "brightness", "liquidityStyle", "liquidityFilter", "levelSwing",
+  "showSignals", "showAbsorption", "signalKinds", "panes", "statsTable", "showBook", "showProfile", "showVwap", "showNakedPocs",
+] as const;
+type Layout = Pick<Settings, (typeof LAYOUT_KEYS)[number]>;
+const pickLayout = (settings: Settings): Layout => Object.fromEntries(LAYOUT_KEYS.map((key) => [key, settings[key]])) as Layout;
+/** A stored layout, each field validated like the settings themselves. */
+const parseLayout = (raw: unknown): Layout => pickLayout(parseSettings(raw as Partial<Settings>));
+
+/** "ETH · 1h · Footprint · $1 rows": a saved layout at a glance. */
+const describeLayout = (layout: Layout) =>
+  `${baseAsset(layout.symbol)} · ${layout.interval} · ${layout.chartView === "liquidity" ? `Liquidity map (${LIQUIDITY_STYLES[layout.liquidityStyle].name})` : "Footprint"} · ${rowSizeLabel(layout.aggregation)} rows`;
 
 const DEFAULT_SETTINGS: Settings = {
   exchange: DEFAULT_EXCHANGE, symbol: DEFAULT_SYMBOL, interval: "5m", aggregation: "10", history: "100", view: "cluster", chartView: "footprint", brightness: 25, liquidityStyle: "heat", liquidityFilter: 0, levelSwing: 3,
   bigTrades: {}, showSignals: true, showAbsorption: false, signalKinds: SIGNAL_KINDS, notify: { sound: true, desktop: false },
   panes: ["delta", "cvd"], statsTable: false, showBook: true, showProfile: true, showVwap: true, showNakedPocs: true,
+  workspaces: [], workspace: null,
 };
 
 /** Settings from a stored document (account or browser), each field validated. */
@@ -185,6 +206,8 @@ function parseSettings(stored: Partial<Settings> | null): Settings {
       showProfile: typeof stored.showProfile === "boolean" ? stored.showProfile : DEFAULT_SETTINGS.showProfile,
       showVwap: typeof stored.showVwap === "boolean" ? stored.showVwap : DEFAULT_SETTINGS.showVwap,
       showNakedPocs: typeof stored.showNakedPocs === "boolean" ? stored.showNakedPocs : DEFAULT_SETTINGS.showNakedPocs,
+      workspaces: parseWorkspaces(stored.workspaces, parseLayout),
+      workspace: typeof stored.workspace === "string" ? stored.workspace : null,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -300,6 +323,8 @@ export default function Home() {
   const [liquidityFilter, setLiquidityFilter] = useState(DEFAULT_SETTINGS.liquidityFilter);
   const [levelSwing, setLevelSwing] = useState<LevelSwing>(DEFAULT_SETTINGS.levelSwing);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [workspaces, setWorkspaces] = useState<Workspace<Layout>[]>([]);
+  const [activeWorkspace, setActiveWorkspace] = useState<string | null>(null);
   const [bigTradesBy, setBigTradesBy] = useState<Record<string, BigTrades>>(DEFAULT_SETTINGS.bigTrades);
   const [largeOrders, setLargeOrders] = useState<LargeOrder[]>([]);
   const [gaps, setGaps] = useState<FeedGap[]>([]);
@@ -416,6 +441,11 @@ export default function Home() {
 
   // Restore the viewer's last layout once on mount, then keep it saved. A link such as
   // /?exchange=…&interval=…&replay=<ISO time> (from the research page) opens a paused replay.
+  const layout: Layout = useMemo(
+    () => ({ exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs }),
+    [exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs],
+  );
+
   const applySettings = useCallback((saved: Settings) => {
     setExchange(saved.exchange);
     setSymbol(saved.symbol);
@@ -439,6 +469,8 @@ export default function Home() {
     setShowProfile(saved.showProfile);
     setShowVwap(saved.showVwap);
     setShowNakedPocs(saved.showNakedPocs);
+    setWorkspaces(saved.workspaces);
+    setActiveWorkspace(saved.workspace);
   }, []);
 
   useEffect(() => {
@@ -467,12 +499,19 @@ export default function Home() {
     setShowProfile(saved.showProfile);
     setShowVwap(saved.showVwap);
     setShowNakedPocs(saved.showNakedPocs);
+    setWorkspaces(saved.workspaces);
+    setActiveWorkspace(saved.workspace);
     const linked = Boolean(query.get("interval") || query.get("replay"));
     // The account's settings follow the user across devices (a research link keeps its own view).
     void apiFetch("/api/v1/me/settings", { cache: "no-store" })
       .then((response) => (response.ok ? response.json() : null))
       .then((body: { settings?: Partial<Settings> } | null) => {
-        if (!linked && body?.settings && Object.keys(body.settings).length) applySettings(parseSettings(body.settings));
+        if (!body?.settings || !Object.keys(body.settings).length) return;
+        const account = parseSettings(body.settings);
+        if (!linked) applySettings(account);
+        // A linked view keeps its own layout, but the saved layouts are the account's: the save
+        // that follows must not replace ones made on another device with this browser's copy.
+        else setWorkspaces(account.workspaces);
       })
       .catch(() => undefined)
       .finally(() => setSettingsLoaded(true));
@@ -488,7 +527,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!settingsLoaded) return undefined;
-    const settings: Settings = { exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, bigTrades: bigTradesBy, showSignals, showAbsorption, signalKinds, notify, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs };
+    const settings: Settings = { ...layout, bigTrades: bigTradesBy, notify, workspaces, workspace: activeWorkspace };
     try {
       window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch {
@@ -499,7 +538,7 @@ export default function Home() {
       void apiFetch("/api/v1/me/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(settings) }).catch(() => undefined);
     }, 1_000);
     return () => window.clearTimeout(timer);
-  }, [settingsLoaded, exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, bigTradesBy, showSignals, showAbsorption, signalKinds, notify, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs]);
+  }, [settingsLoaded, layout, bigTradesBy, notify, workspaces, activeWorkspace]);
 
   // Nothing loads without the market list, so it is retried (2 s, 4 s, … up to 15 s apart)
   // until it arrives.
@@ -1302,6 +1341,30 @@ export default function Home() {
   };
   const direction = stats.change >= 0 ? "up" : "down";
   const researchHref = `/research?exchange=${exchange}&symbol=${symbol}&interval=${interval}&aggregation=${aggregation}`;
+  const current = useMemo(() => currentWorkspace(workspaces, layout, activeWorkspace), [workspaces, layout, activeWorkspace]);
+  const applyWorkspace = (workspace: Workspace<Layout>) => {
+    // A layout saved for a market that is no longer recorded keeps the market (and its row size)
+    // on screen; for a known market, a row size it no longer offers falls back to its default.
+    const target = markets.find((item) => item.exchange === workspace.layout.exchange && item.symbol === workspace.layout.symbol);
+    const placement = target
+      ? { aggregation: target.display_aggregations.includes(workspace.layout.aggregation) ? workspace.layout.aggregation : target.display_aggregation_default }
+      : { exchange, symbol, aggregation };
+    applySettings({ ...workspace.layout, ...placement, bigTrades: bigTradesBy, notify, workspaces, workspace: workspace.id });
+  };
+  const saveLayout = (name: string) => {
+    const result = saveWorkspace(workspaces, name, layout);
+    if (!result) {
+      setNotice(`Layout not saved: give it a name, or delete one of the ${workspaces.length} saved layouts first.`);
+      return false;
+    }
+    setWorkspaces(result.list);
+    setActiveWorkspace(result.saved.id);
+    return true;
+  };
+  const deleteLayout = (id: string) => {
+    setWorkspaces((list) => list.filter((workspace) => workspace.id !== id));
+    if (activeWorkspace === id) setActiveWorkspace(null);
+  };
   const commands: Command[] = !paletteOpen ? [] : [
     ...markets.map((item) => ({
       id: `market-${item.exchange}-${item.symbol}`, group: "Market", label: `${item.symbol} PERP`, keywords: `${baseAsset(item.symbol)} ${item.label}`,
@@ -1330,6 +1393,10 @@ export default function Home() {
     ...replayPresets.map(([label, at]) => ({ id: `replay-${label}`, group: "Replay", label: `Replay from ${label}`, run: () => jumpReplay(Math.min(at(), Date.now() - 2_000)) })),
     { id: "go-research", group: "Go to", label: "Research", keywords: "backtest statistics", run: () => { window.location.href = researchHref; } },
     { id: "help-shortcuts", group: "Help", label: "Keyboard shortcuts and colours", keywords: "keys legend", hint: "?", run: () => setShortcutsOpen(true) },
+    ...workspaces.map((workspace) => ({
+      id: `layout-${workspace.id}`, group: "Layouts", label: workspace.name, keywords: `workspace ${describeLayout(workspace.layout)}`,
+      active: current?.workspace.id === workspace.id, run: () => applyWorkspace(workspace),
+    })),
     { id: "help-tour", group: "Help", label: "Take the tour", keywords: "guide intro onboarding", run: () => setTourOpen(true) },
   ];
   const tourSteps: TourStep[] = [
@@ -1508,6 +1575,9 @@ export default function Home() {
           )}
           <Chip on={showBook} onToggle={() => setShowBook((value) => !value)} help={HELP.book}>Live book</Chip>
           <Chip on={showProfile} onToggle={() => setShowProfile((value) => !value)} help={HELP.profile}>Session profile</Chip>
+        </div>
+        <div className="chartbar-group chartbar-end">
+          <WorkspaceMenu workspaces={workspaces} current={current} describe={describeLayout} onApply={applyWorkspace} onSave={saveLayout} onDelete={deleteLayout} />
         </div>
       </section>
 

@@ -566,3 +566,25 @@ span.market-select { display: inline-block; border: 1px solid #1f2a38; border-ra
 @media (prefers-reduced-motion: reduce) { .tour-spot, .tour-card { transition: none; } }
 /* Clear of the drawing tools on the left. */
 .loading { left: 52px; top: 66px; }
+
+/* Saved layouts: at the right end of the chart toolbar. */
+.chartbar-end { margin-left: auto; }
+.chartbar-end .tool-button { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-name { font-weight: 700; color: #e2e9f2; }
+.workspace-dirty { margin-left: 4px; color: #f5b942; font-style: normal; }
+.workspace-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.workspace-list li { display: flex; align-items: center; gap: 4px; border-radius: 6px; }
+.workspace-list li:hover, .workspace-list li.active { background: #142030; }
+.workspace-apply { flex: 1; min-width: 0; display: grid; gap: 2px; padding: 7px 8px; border: 0; border-radius: 6px; background: none; text-align: left; cursor: pointer; }
+.workspace-apply b { color: #e2e9f2; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-apply small { color: #7d8ca1; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-apply:focus-visible, .workspace-action:focus-visible { outline: 1px solid #2b5d8f; }
+.workspace-action { flex: 0 0 auto; min-width: 26px; height: 26px; padding: 0 7px; border: 1px solid #263244; border-radius: 5px; background: #0b1119; color: #a3b1c4; font-size: 11px; font-weight: 600; cursor: pointer; }
+.workspace-action:hover { color: #e2e8f0; background: #172131; }
+.workspace-action.confirm { color: #fca5a5; border-color: #7f1d1d; background: rgba(239, 68, 68, .12); }
+.workspace-empty { margin: 0; padding: 4px 2px 6px; font-size: 11.5px; line-height: 1.45; }
+.workspace-save { gap: 6px; }
+.workspace-save-row { display: flex; gap: 6px; }
+.workspace-save-row input { flex: 1; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid #263244; border-radius: 6px; background: #0b1119; color: #e2e9f2; font-size: 12px; }
+.workspace-save-row .primary { padding: 0 14px; }
+.workspace-save small { font-size: 11px; line-height: 1.4; }
