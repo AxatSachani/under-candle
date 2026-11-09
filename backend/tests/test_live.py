@@ -79,49 +79,6 @@ def test_pump_sends_one_frame_per_batch_and_stops_a_socket_that_fell_behind(monk
     asyncio.run(run())
 
 
-def test_identical_live_requests_share_one_computation_and_failures_are_not_reused() -> None:
-    async def run() -> None:
-        calls = 0
-
-        async def compute() -> dict:
-            nonlocal calls
-            calls += 1
-            await asyncio.sleep(0.01)
-            return {"call": calls}
-
-        results = await asyncio.gather(*(live.shared_result(("k",), compute) for _ in range(5)))
-        assert calls == 1 and all(result == {"call": 1} for result in results)
-        assert await live.shared_result(("k",), compute) == {"call": 1}  # within the TTL
-
-        async def fail() -> dict:
-            raise RuntimeError("database down")
-
-        with pytest.raises(RuntimeError):
-            await live.shared_result(("bad",), fail)
-        assert ("bad",) not in live._shared
-        assert await live.shared_result(("bad",), compute) == {"call": 2}
-
-    asyncio.run(run())
-
-
-def test_requests_with_a_range_are_never_shared() -> None:
-    calls = []
-
-    @live.shared_when_live
-    async def endpoint(start=None, end=None, value=0):
-        calls.append(value)
-        return value
-
-    async def run() -> None:
-        await endpoint(start=None, end=None, value=1)
-        await endpoint(start=None, end=None, value=1)
-        await endpoint(start=1, end=2, value=1)
-        await endpoint(start=1, end=2, value=1)
-
-    asyncio.run(run())
-    assert calls == [1, 1, 1]
-
-
 def test_forming_bar_includes_the_trade_watermark_session_cvd_and_vwap(monkeypatch: pytest.MonkeyPatch) -> None:
     forming_calls = []
 
@@ -151,3 +108,24 @@ def test_forming_bar_includes_the_trade_watermark_session_cvd_and_vwap(monkeypat
     assert result["session"]["moments"] == [20.0, 2000.0, 200020.0]
     assert (bar["vwap"], bar["vwap_sd"]) == ("100.00", "1.00")
     assert bar["session_start"] == "2026-01-01T00:00:00+00:00"
+
+
+def test_the_hub_subscribes_to_redis_only_once_a_socket_connects(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def run() -> None:
+        runs = []
+
+        async def fake_run(self) -> None:
+            runs.append(1)
+
+        monkeypatch.setattr(live.LiveHub, "_run", fake_run)
+        hub = live.LiveHub("redis://unused")
+        await hub.start()
+        await asyncio.sleep(0)
+        assert runs == [] and hub.task is None  # a process with no sockets never subscribes
+        hub.add(live.Subscriber(["trades:BINANCE_USDM:BTCUSDT"]))
+        hub.add(live.Subscriber(["trades:BINANCE_USDM:ETHUSDT"]))
+        await asyncio.sleep(0)
+        assert runs == [1]
+        await hub.stop()
+
+    asyncio.run(run())

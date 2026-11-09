@@ -167,8 +167,11 @@ class BinanceFeed:
                 return await response.json(loads=orjson.loads)
 
     async def backfill(self, first_id: int, last_id: int) -> None:
-        """Store aggregate trades first_id..last_id (inclusive) from REST, in ID order."""
+        """Store aggregate trades first_id..last_id (inclusive) from REST, in ID order. Once they
+        are in ClickHouse, live clients are told which span of history changed."""
         cursor = first_id
+        first_time: datetime | None = None
+        last_time: datetime | None = None
         while cursor <= last_id:
             page = await self.fetch_agg_trades(fromId=cursor)
             received_at = datetime.now(timezone.utc)
@@ -189,6 +192,8 @@ class BinanceFeed:
                 else:
                     await self.storage.save_trade(trade, live=False)
                     self.backfilled += 1
+                    first_time = trade.event_time if first_time is None else min(first_time, trade.event_time)
+                    last_time = trade.event_time if last_time is None else max(last_time, trade.event_time)
                 cursor = trade_id + 1
             if int(page[-1]["a"]) >= last_id:
                 break
@@ -196,6 +201,15 @@ class BinanceFeed:
         if cursor <= last_id:
             self.backfill_missing_ids += last_id - cursor + 1
         logger.info("Binance backfill %d..%d done (%d stored so far)", first_id, last_id, self.backfilled)
+        if first_time is not None and last_time is not None:
+            await self._announce_changed(first_time, last_time)
+
+    async def _announce_changed(self, first_time: datetime, last_time: datetime) -> None:
+        # Announced only after the rows are stored, so a chart that reloads on it sees them.
+        if not await self.storage.wait_trades_stored(self.storage.trades_mark()):
+            logger.warning("Backfilled trades not stored within a minute; charts reload on their next resync")
+            return
+        await self.storage.publish_data_changed(self.market.exchange, self.market.symbol, first_time, last_time, "backfill")
 
     async def _backfill_worker(self) -> None:
         while True:

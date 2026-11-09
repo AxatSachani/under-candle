@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     symbol: str = "BTCUSDT"
     # Exactly one process records the market (and evaluates alerts); API copies set it false.
     ingest_enabled: bool = True
+    # The process's job, for metrics and logs (ingester, api, stream, research). Unset: derived
+    # from INGEST_ENABLED and RESEARCH_PREWARM_ENABLED.
+    role: str = ""
     # Keep closed days of research bars warm in the cache. Unset: the ingesting process does it.
     research_prewarm_enabled: bool | None = None
     default_interval: str = "5m"

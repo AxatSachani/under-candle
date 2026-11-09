@@ -287,6 +287,27 @@ class Storage:
                     logger.exception("Trade listener failed (%d failures so far)", self.listener_errors)
         await self._publish(f"trades:{trade.exchange}:{trade.symbol}", orjson.dumps(trade.wire()).decode())
 
+    def trades_mark(self) -> int:
+        """How many trades have been queued so far. Rows are stored in queue order (a failed
+        batch is retried, never skipped), so once `trades.inserted` reaches this mark every trade
+        queued before it is in ClickHouse."""
+        return self.queued
+
+    async def wait_trades_stored(self, mark: int, timeout: float = 60.0) -> bool:
+        """Waits until the trades queued up to `mark` are stored; False if it took longer than timeout."""
+        deadline = asyncio.get_running_loop().time() + timeout
+        while self.trades.inserted < mark:
+            if asyncio.get_running_loop().time() > deadline:
+                return False
+            await asyncio.sleep(0.2)
+        return True
+
+    async def publish_data_changed(self, exchange: str, symbol: str, start: datetime, end: datetime, reason: str) -> None:
+        """Tells live clients that stored history between start and end changed (for example a
+        backfill), so a chart showing that span reloads it instead of reloading everything on a timer."""
+        message = {"type": "data_changed", "exchange": exchange, "symbol": symbol, "start": start.isoformat(), "end": end.isoformat(), "reason": reason}
+        await self._publish(f"data:{exchange}:{symbol}", orjson.dumps(message).decode())
+
     async def save_book(self, book: OrderBookSnapshot):
         self.latest_book = book
         self.latest_books[(book.exchange, book.symbol)] = book

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
+from redis.asyncio import Redis
 from .account import router as account_router
 from .alerts import AlertEngine, router as alerts_router
 from .api import close_shared_client, router, ws_router
@@ -13,6 +14,7 @@ from .ratelimit import research_limit
 from .research_api import prewarm_loop as research_prewarm_loop, router as research_router
 from .config import settings
 from .live import LiveHub
+from .sharing import RESULTS
 from .metrics import METRICS, KEY_PREFIX, RequestMetrics, all_snapshots, publish_loop, watch_loop_lag
 from .markets import MARKETS
 from .storage import Storage
@@ -35,6 +37,9 @@ async def lifespan(app: FastAPI):
     logger.info("Storage started")
     app.state.hub = LiveHub(settings.redis_url)
     await app.state.hub.start()
+    # Shared live results are stored as encoded bytes: a client that does not decode them.
+    app.state.shared_redis = Redis.from_url(settings.redis_url)
+    RESULTS.attach(app.state.shared_redis)
     app.state.feeds = {market.key: BinanceFeed(app.state.storage, market) for market in MARKETS.values()}
     # Rules can be edited from any API process; only an ingesting one evaluates them.
     app.state.alerts = AlertEngine(app.state.storage, app.state.feeds, app.state.pg, evaluate=settings.ingest_enabled and settings.alerts_enabled)
@@ -58,6 +63,8 @@ async def lifespan(app: FastAPI):
         except Exception:
             pass  # it expires on its own
         await app.state.hub.stop()
+        RESULTS.attach(None)
+        await app.state.shared_redis.aclose()
         await app.state.alerts.stop()
         for task in tasks:
             task.cancel()

@@ -3,13 +3,18 @@
 import { useEffect, useState } from "react";
 import { apiJson, failureMessage, wsUrl } from "../lib/api";
 import { Channel, type TradeBatch } from "./chart-link";
-import { isFootprintResponse, isSignalList, isTapeTrade, mergeBars, mergeSignals } from "./footprint-data";
+import { changeTouchesWindow, isDataChanged, isFootprintResponse, isSignalList, isTapeTrade, mergeBars, mergeSignals } from "./footprint-data";
 import type { FeedGap, FootprintResponse, OrderFlowSignal } from "./footprint-types";
 import { addTrade, decimalUnits, isLiveSnapshot, isoSeconds, liveBarFromSnapshot, liveBarToFootprint, liveTrade, nextLiveBar, sameCandle, type LiveBar, type LiveTrade } from "./live-bar";
 
-// The same rhythm as the terminal's main chart: the whole window every minute, the forming
-// candle's snapshot every 30 s, each candle read back 2.5 s after it closes, signals every 10 s.
-const FULL_REFRESH_MS = 60_000;
+// The same rhythm as the terminal's main chart: the whole window on open, after a reconnect, when
+// the server announces changed history in it, and every 15 minutes; the newest bars and the
+// session profile every minute; the forming candle's snapshot every 30 s; each candle read back
+// 2.5 s after it closes; signals every 10 s.
+const RECENT_REFRESH_MS = 60_000;
+const RECENT_REFRESH_CANDLES = 3;
+const FULL_RESYNC_MS = 15 * 60_000;
+const CHANGED_RELOAD_DELAY_MS = 1_000;
 const LIVE_SEED_MS = 30_000;
 const LIVE_CANDLES = 2;
 const BAR_CLOSE_DELAY_MS = 2_500;
@@ -194,24 +199,42 @@ export function useLiveFootprint({
       if (buffered.length > MAX_BUFFERED_TRADES) buffered = buffered.slice(-MAX_BUFFERED_TRADES);
       if (changed) publish();
     };
-    const unsubscribe = trades.subscribe((batch) => {
-      if (batch.market !== market) return;
-      // Trades sent while the socket was away never arrive: take the forming candle from storage.
-      if (batch.reconnected) void loadSeed();
-      if (batch.trades.length) apply(batch.trades);
-    });
-
     const reload = async () => {
       await loadFull();
       await loadSeed();
     };
+    // The newest bars (late trades, the last close) and the session profile, merged in.
+    const refreshRecent = async () => {
+      if (!active || document.hidden || fullInFlight) return;
+      try {
+        const result = await fetchFootprint(RECENT_REFRESH_CANDLES, true);
+        if (!active) return;
+        setData((current) => (current ? { ...current, bars: mergeBars(current.bars, result.bars, candles), session_profiles: result.session_profiles } : current));
+        publish();
+      } catch (error) {
+        failureMessage(error, "second chart");
+      }
+    };
+    let changedTimer = 0;
+    const unsubscribe = trades.subscribe((batch) => {
+      if (batch.market !== market) return;
+      // Trades sent while the socket was away never arrive: read the window and candle again.
+      if (batch.reconnected) void reload();
+      // Stored history in the window changed (a backfill): reload it, once per burst of notices.
+      if (batch.changed && changeTouchesWindow(batch.changed, Date.now() - candles * intervalSeconds * 1000)) {
+        window.clearTimeout(changedTimer);
+        changedTimer = window.setTimeout(() => void reload(), CHANGED_RELOAD_DELAY_MS);
+      }
+      if (batch.trades.length) apply(batch.trades);
+    });
     const onVisibility = () => {
       if (!document.hidden) void reload();
     };
     document.addEventListener("visibilitychange", onVisibility);
     void reload();
     const timers = [
-      window.setInterval(() => void reload(), FULL_REFRESH_MS),
+      window.setInterval(() => void refreshRecent(), RECENT_REFRESH_MS),
+      window.setInterval(() => void reload(), FULL_RESYNC_MS),
       window.setInterval(() => void loadSeed(), LIVE_SEED_MS),
       window.setInterval(() => !document.hidden && void loadSignals(LIVE_CANDLES, false), SIGNAL_REFRESH_MS),
     ];
@@ -220,6 +243,7 @@ export function useLiveFootprint({
       unsubscribe();
       timers.forEach((timer) => window.clearInterval(timer));
       closeTimers.forEach((timer) => window.clearTimeout(timer));
+      window.clearTimeout(changedTimer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [exchange, symbol, interval, intervalSeconds, aggregation, candles, trades, enabled]);
@@ -265,8 +289,11 @@ export function useTradesSocket(exchange: string, symbol: string, enabled: boole
         }
         const parsed: LiveTrade[] = [];
         const batch = incoming as { type?: string; items?: unknown[] };
-        if (batch.type === "batch" && Array.isArray(batch.items)) batch.items.forEach((item) => take(item, parsed));
-        else take(incoming, parsed);
+        const items = batch.type === "batch" && Array.isArray(batch.items) ? batch.items : [incoming];
+        for (const item of items) {
+          if (isDataChanged(item)) channel.publish({ market, trades: [], changed: item });
+          else take(item, parsed);
+        }
         if (parsed.length) channel.publish({ market, trades: parsed.sort((left, right) => left.id - right.id) });
       };
       socket.onclose = () => {

@@ -44,6 +44,13 @@ ABORTED=$(mktemp)
 TARGETS=()
 for index in $(seq "$COPIES"); do TARGETS+=("loadtest-target-$index"); done
 URLS=$(printf 'http://%s:8000,' "${TARGETS[@]}"); URLS=${URLS%,}
+# STREAM_COPIES=n: live sockets go to n separate single-process servers (the stream role), capped
+# at STREAM_CPUS each; HTTP stays on the targets.
+STREAMS=()
+for index in $(seq "${STREAM_COPIES:-0}"); do STREAMS+=("loadtest-stream-$index"); done
+STREAM_URLS=""
+if (( ${#STREAMS[@]} )); then STREAM_URLS=$(printf 'http://%s:8000,' "${STREAMS[@]}"); STREAM_URLS=${STREAM_URLS%,}; fi
+ALL=("${TARGETS[@]}" ${STREAMS[@]+"${STREAMS[@]}"})
 
 # The same environment the compose file gives the api service.
 PG_PASSWORD=$(grep -E '^POSTGRES_PASSWORD=' .env | cut -d= -f2- || true)
@@ -55,16 +62,19 @@ ENV_ARGS=(--env-file .env -e REDIS_URL=redis://redis:6379/0 -e "CLICKHOUSE_HOST=
 
 cleanup() {
   for pid in ${SAMPLER:-} ${WATCHDOG:-}; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
-  docker rm -f "${TARGETS[@]}" loadtest-generator >/dev/null 2>&1 || true
+  docker rm -f "${ALL[@]}" loadtest-generator >/dev/null 2>&1 || true
   rm -f "$STATS" "$LAG" "$ABORTED"
 }
 trap cleanup EXIT
 
-docker rm -f "${TARGETS[@]}" loadtest-generator >/dev/null 2>&1 || true
+docker rm -f "${ALL[@]}" loadtest-generator >/dev/null 2>&1 || true
+for stream in ${STREAMS[@]+"${STREAMS[@]}"}; do
+  docker run -d --name "$stream" --network "$NETWORK" --memory "$TARGET_MEMORY" ${STREAM_CPUS:+--cpus "$STREAM_CPUS"} "${ENV_ARGS[@]}" -e ROLE=stream "$IMAGE" >/dev/null
+done
 for target in "${TARGETS[@]}"; do
   docker run -d --name "$target" --network "$NETWORK" --memory "$TARGET_MEMORY" ${TARGET_CPU_ARGS[@]+"${TARGET_CPU_ARGS[@]}"} "${ENV_ARGS[@]}" ${TARGET_ENV_ARGS[@]+"${TARGET_ENV_ARGS[@]}"} "$IMAGE" ${TARGET_COMMAND[@]+"${TARGET_COMMAND[@]}"} >/dev/null
 done
-for target in "${TARGETS[@]}"; do
+for target in "${ALL[@]}"; do
   for _ in $(seq 60); do
     if docker exec "$target" python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)" >/dev/null 2>&1; then break; fi
     sleep 1
@@ -73,25 +83,25 @@ done
 
 generate() {
   docker run --rm --name loadtest-generator --network "$NETWORK" --memory "$GENERATOR_MEMORY" ${GENERATOR_CPU_ARGS[@]+"${GENERATOR_CPU_ARGS[@]}"} "${ENV_ARGS[@]}" -e PYTHONPATH=/app \
-    -v "$PWD/backend/scripts:/app/scripts:ro" "$GENERATOR_IMAGE" python scripts/loadtest.py --target "$URLS" "$@"
+    -v "$PWD/backend/scripts:/app/scripts:ro" "$GENERATOR_IMAGE" python scripts/loadtest.py --target "$URLS" ${STREAM_URLS:+--stream-target "$STREAM_URLS"} "$@"
 }
 
 # Warm-up (caches filled, connections made), not measured.
 generate --users 2 --duration 15 --profile "$PROFILE" >/dev/null
 sleep 3
-IDLE=$(docker stats --no-stream --format '{{.CPUPerc}}' "${TARGETS[@]}" | tr -d '%' | awk '{ sum += $1 } END { printf "%.1f", sum }')
+IDLE=$(docker stats --no-stream --format '{{.CPUPerc}}' "${ALL[@]}" | tr -d '%' | awk '{ sum += $1 } END { printf "%.1f", sum }')
 
 # CPU and memory summed over the copies, one line per sample; event-loop lag p99 per copy where
 # the build publishes metrics (metrics:process:api:<container hostname>:1 in Redis).
 HOSTS=()
-for target in "${TARGETS[@]}"; do HOSTS+=("$(docker inspect -f '{{.Config.Hostname}}' "$target")"); done
+for target in "${ALL[@]}"; do HOSTS+=("$(docker inspect -f '{{.Config.Hostname}}' "$target")"); done
 (
   while true; do
-    docker stats --no-stream --format '{{.CPUPerc}};{{.MemUsage}}' "${TARGETS[@]}" | awk -F';' '
+    docker stats --no-stream --format '{{.CPUPerc}};{{.MemUsage}}' "${ALL[@]}" | awk -F';' '
       function mib(text,   value) { value = text + 0; if (text ~ /GiB/) value *= 1024; else if (text ~ /KiB/) value /= 1024; return value }
       { gsub("%", "", $1); cpu += $1; split($2, mem, " / "); m += mib(mem[1]) } END { printf "%.1f;%.1f\n", cpu, m }' >> "$STATS"
     for host in "${HOSTS[@]}"; do
-      for key in $(docker compose -p "$PROJECT" exec -T redis redis-cli --scan --pattern "metrics:process:api:$host:*" 2>/dev/null); do
+      for key in $(docker compose -p "$PROJECT" exec -T redis redis-cli --scan --pattern "metrics:process:*:$host:*" 2>/dev/null); do
         docker compose -p "$PROJECT" exec -T redis redis-cli GET "$key" 2>/dev/null | jq -r '.loop_lag_ms.p99 // empty' 2>/dev/null >> "$LAG" || true
       done
     done
@@ -107,7 +117,7 @@ SAMPLER=$!
       "SELECT dateDiff('second', max(received_at), now64(3)) FROM orderflow.trades WHERE symbol = 'BTCUSDT' AND received_at > now() - 600" 2>/dev/null || echo 0)
     if [[ "${stale:-0}" =~ ^[0-9]+$ ]] && (( stale > WATCHDOG_SECONDS )); then
       echo "recorder stored no BTC trade for ${stale} s" > "$ABORTED"
-      docker rm -f loadtest-generator "${TARGETS[@]}" >/dev/null 2>&1 || true
+      docker rm -f loadtest-generator "${ALL[@]}" >/dev/null 2>&1 || true
       exit 0
     fi
     sleep 5
@@ -127,5 +137,5 @@ fi
 CONTAINER=$(awk -F';' '{ n++; cpu += $1; if ($1 > peak) peak = $1; mem += $2; if ($2 > mpeak) mpeak = $2 }
   END { printf "{\"samples\": %d, \"cpu_avg_pct\": %.1f, \"cpu_peak_pct\": %.1f, \"mem_avg_mib\": %.0f, \"mem_peak_mib\": %.0f}", n, n ? cpu / n : 0, peak, n ? mem / n : 0, mpeak }' "$STATS")
 SERVER_LAG=$(sort -n "$LAG" | awk '{ v[n++] = $1 } END { if (n) printf "{\"samples\": %d, \"p99_median_ms\": %.1f, \"p99_max_ms\": %.1f}", n, v[int(n / 2)], v[n - 1]; else printf "null" }')
-echo "$RESULT" | jq -c --argjson container "$CONTAINER" --arg idle "$IDLE" --argjson lag "$SERVER_LAG" --argjson copies "$COPIES" --arg clickhouse "$TARGET_CLICKHOUSE" --arg workers "${TARGET_WORKERS:-1}" \
-  '. + {copies: $copies, workers_per_copy: ($workers | tonumber), clickhouse_host: $clickhouse, container: ($container + {cpu_idle_pct: ($idle | tonumber)}), server_loop_lag: $lag}'
+echo "$RESULT" | jq -c --argjson container "$CONTAINER" --arg idle "$IDLE" --argjson lag "$SERVER_LAG" --argjson copies "$COPIES" --arg clickhouse "$TARGET_CLICKHOUSE" --arg workers "${TARGET_WORKERS:-1}" --arg streams "${STREAM_COPIES:-0}" \
+  '. + {copies: $copies, workers_per_copy: ($workers | tonumber), stream_copies: ($streams | tonumber), clickhouse_host: $clickhouse, container: ($container + {cpu_idle_pct: ($idle | tonumber)}), server_loop_lag: $lag}'

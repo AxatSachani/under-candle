@@ -479,6 +479,13 @@ Measured and explained in `docs/server-load-report.md` parts 2 and 3.
 - **Workers:** `API_WORKERS` (uvicorn `--workers`) for the `api` service, default 1: sharing is per process, so more workers multiply ClickHouse load (measured).
 - **Load tests:** run against `backend/scripts/test_clickhouse.sh up` (a CPU-capped copy with the last N hours), `TARGET_CLICKHOUSE=ofi-ch-test`, with `TARGET_CPUS`/`GENERATOR_CPUS`. Never above ~50 users against the live ClickHouse: on 2026-11-09 that starved the recorder three times and lost about two minutes of order-book snapshots (trades complete).
 
+### 6.13 Shared live results, stream role, event-driven reloads (same branch, 2026-11-09)
+
+- **`backend/app/sharing.py`:** `@live_shared` marks endpoints (footprint, footprint/live, signals, heatmap, trades/large, trades/recent, feed/gaps); `EncodedJSONRoute` answers their live calls (no start/end) from `RESULTS`: per-process single-flight plus a Redis lock/value (`live:l:`/`live:v:` + key, 1 s TTL, 20 s lock) holding the encoded JSON. Direct function calls always compute. Redis down → per-process only.
+- **`stream` service:** `/ws/*` in the Caddyfile; `ROLE=stream`; `LiveHub` subscribes on the first socket. `api` serves HTTP only.
+- **Reloads:** `Storage.trades_mark()`/`wait_trades_stored()` (FIFO barrier) and `publish_data_changed()`; `BinanceFeed.backfill` announces the stored span on `data:<exchange>:<symbol>`; `market_channels` includes it. Terminal and second chart: full window on open/visibility/reconnect/`data_changed` in the window/15 min; newest 3 bars + session profile every minute.
+- **Load-test tooling:** `loadtest.sh` `STREAM_COPIES`/`STREAM_CPUS`, `TARGET_ENV`, `TARGET_WORKERS`; `test_clickhouse.sh` applies the schema itself after the image's init server has handed over.
+
 ## 7. Phase 2 implementation requirements
 
 Complete the calculations in the original Phase 2 roadmap, in addition to the initial visualization already in the repository:

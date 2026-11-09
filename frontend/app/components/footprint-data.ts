@@ -1,6 +1,7 @@
 import type {
   BookRows,
   AlertEvent,
+  DataChanged,
   BookSnapshot,
   FeedGap,
   FootprintBar,
@@ -751,6 +752,16 @@ export function isAlertEvent(value: unknown): value is AlertEvent {
   const candidate = value as Partial<AlertEvent>;
   return candidate.type === "alert" && typeof candidate.id === "string" && typeof candidate.message === "string";
 }
+
+export function isDataChanged(value: unknown): value is DataChanged {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<DataChanged>;
+  return candidate.type === "data_changed" && typeof candidate.exchange === "string" && typeof candidate.symbol === "string"
+    && Number.isFinite(Date.parse(candidate.start ?? "")) && Number.isFinite(Date.parse(candidate.end ?? ""));
+}
+
+/** Whether a change touches a chart window that starts at `windowStart` (ms) and runs to now. */
+export const changeTouchesWindow = (change: DataChanged, windowStart: number) => Date.parse(change.end) >= windowStart;
 
 /** Replay speeds: market seconds per real second. */
 export const REPLAY_SPEEDS = [1, 2, 5, 10, 30, 60, 120, 300] as const;

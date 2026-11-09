@@ -2,6 +2,8 @@ import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
 
+import orjson
+
 import app.storage as storage_module
 from app.models import Trade
 
@@ -300,5 +302,34 @@ def test_rows_arriving_within_the_flush_window_go_out_as_one_insert_through_one_
         # One context for the first attempt, a fresh one after the failure, then reused: no
         # per-insert DESCRIBE.
         assert clickhouse.contexts.count("trades") == 2
+
+    asyncio.run(run())
+
+
+def test_data_changed_waits_until_the_backfilled_trades_are_stored(monkeypatch) -> None:
+    async def run() -> None:
+        storage, clickhouse, redis = make_storage(monkeypatch)
+        storage.trades.flush_seconds = 0
+        await storage.start()
+        for _ in range(4):
+            await storage.save_trade(trade(), live=False)
+        mark = storage.trades_mark()
+        assert mark == 4
+        assert await storage.wait_trades_stored(mark, timeout=5)
+        assert sum(len(batch) for batch in clickhouse.batches) >= 4
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        await storage.publish_data_changed("BINANCE_USDM", "BTCUSDT", start, start, "backfill")
+        message = orjson.loads(redis.published[-1])
+        assert message == {"type": "data_changed", "exchange": "BINANCE_USDM", "symbol": "BTCUSDT", "start": start.isoformat(), "end": start.isoformat(), "reason": "backfill"}
+        await storage.close()
+
+    asyncio.run(run())
+
+
+def test_waiting_for_stored_trades_gives_up_after_the_timeout(monkeypatch) -> None:
+    async def run() -> None:
+        storage, _, _ = make_storage(monkeypatch)
+        # Nothing is ever inserted (the writer is not running): the wait ends at the timeout.
+        assert not await storage.wait_trades_stored(1, timeout=0.05)
 
     asyncio.run(run())

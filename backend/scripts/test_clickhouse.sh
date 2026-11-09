@@ -34,12 +34,16 @@ if ! docker inspect "$NAME" >/dev/null 2>&1; then
   docker run -d --name "$NAME" --network "$NETWORK" --cpus "$CPUS" --memory 3g \
     -e CLICKHOUSE_DB=orderflow -e CLICKHOUSE_USER=default -e "CLICKHOUSE_PASSWORD=$CH_PASSWORD" -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
     -e "CLICKHOUSE_READ_PASSWORD=$READ_PASSWORD" \
-    -v "$PWD/backend/sql:/docker-entrypoint-initdb.d:ro" \
     -v "$PWD/deploy/clickhouse/config.d/logging.xml:/etc/clickhouse-server/config.d/logging.xml:ro" \
     -v "$PWD/deploy/clickhouse/users.d/logging.xml:/etc/clickhouse-server/users.d/logging.xml:ro" \
     -v "$PWD/deploy/clickhouse/users.d/api-reader.xml:/etc/clickhouse-server/users.d/api-reader.xml:ro" \
     clickhouse/clickhouse-server:24.8 >/dev/null
-  for _ in $(seq 60); do query "SELECT count() FROM system.tables WHERE database = 'orderflow' AND name = 'trades'" 2>/dev/null | grep -q 1 && break; sleep 2; done
+  # The image first runs a temporary server to create the user and database, then replaces its
+  # entrypoint script (process 1) with the real server: wait for that, then for queries.
+  for _ in $(seq 120); do [[ "$(docker exec "$NAME" cat /proc/1/comm 2>/dev/null)" == clickhouse-serv* ]] && break; sleep 1; done
+  for _ in $(seq 60); do query "SELECT 1" >/dev/null 2>&1 && break; sleep 1; done
+  # The schema is applied here (not by the image's init scripts, which run in that temporary server).
+  for file in backend/sql/*.sql; do docker exec -i "$NAME" clickhouse-client --password "$CH_PASSWORD" --database orderflow --multiquery < "$file"; done
 fi
 
 SOURCE="remote('${PROJECT}-clickhouse-1:9000', orderflow.%s, 'default', '$CH_PASSWORD')"

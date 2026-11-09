@@ -18,7 +18,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSock
 from .config import settings
 from .encoding import EncodedJSONRoute
 from . import bar_cache
-from .live import Subscriber, shared_when_live
+from .live import Subscriber
+from .sharing import live_shared
 from .metrics import METRICS
 from .markets import DEFAULT_EXCHANGE, DEFAULT_SYMBOL, MARKETS, Market, market_for
 from .signals import HIGHER_TIMEFRAME, Signal, SignalBar, SignalParameters, detect_signals
@@ -1195,7 +1196,7 @@ def query_forming_bar(
 
 
 @router.get("/api/v1/footprint/live")
-@shared_when_live
+@live_shared
 async def footprint_live(
     symbol: str = Query(default=DEFAULT_SYMBOL, pattern="^[A-Z0-9]+$"),
     exchange: str = Query(default=DEFAULT_EXCHANGE),
@@ -1253,7 +1254,7 @@ async def footprint_live(
 
 
 @router.get("/api/v1/footprint")
-@shared_when_live
+@live_shared
 async def footprint(
     symbol: str = Query(default=DEFAULT_SYMBOL, pattern="^[A-Z0-9]+$"),
     exchange: str = Query(default=DEFAULT_EXCHANGE),
@@ -1474,7 +1475,7 @@ async def load_signal_bars(
 
 
 @router.get("/api/v1/signals")
-@shared_when_live
+@live_shared
 async def signals(
     symbol: str = Query(default=DEFAULT_SYMBOL, pattern="^[A-Z0-9]+$"),
     exchange: str = Query(default=DEFAULT_EXCHANGE),
@@ -1557,7 +1558,7 @@ async def signals(
 
 
 @router.get("/api/v1/trades/recent")
-@shared_when_live
+@live_shared
 async def recent_trades(
     symbol: str = Query(default=DEFAULT_SYMBOL, pattern="^[A-Z0-9]+$"),
     exchange: str = Query(default=DEFAULT_EXCHANGE),
@@ -1632,7 +1633,7 @@ async def latest_orderbook(
 
 
 @router.get("/api/v1/heatmap")
-@shared_when_live
+@live_shared
 async def heatmap(
     symbol: str = Query(default=DEFAULT_SYMBOL, pattern="^[A-Z0-9]+$"),
     exchange: str = Query(default=DEFAULT_EXCHANGE),
@@ -1714,7 +1715,7 @@ def resolve_window(interval: str, candles: int, start: datetime | None, end: dat
 
 
 @router.get("/api/v1/trades/large")
-@shared_when_live
+@live_shared
 async def large_orders(
     symbol: str = Query(default=DEFAULT_SYMBOL, pattern="^[A-Z0-9]+$"),
     exchange: str = Query(default=DEFAULT_EXCHANGE),
@@ -1748,7 +1749,7 @@ async def large_orders(
 
 
 @router.get("/api/v1/feed/gaps")
-@shared_when_live
+@live_shared
 async def feed_gaps(
     symbol: str = Query(default=DEFAULT_SYMBOL, pattern="^[A-Z0-9]+$"),
     exchange: str = Query(default=DEFAULT_EXCHANGE),
@@ -1805,9 +1806,10 @@ def market_channels(exchange: str, symbol: str, user_id: str, book_rows: str | N
     """Redis channels a /ws/market socket forwards. `trades_only` is for a second chart: just the
     market's trades, without the book (the heaviest stream) or the user's alerts (which the
     terminal's main socket already delivers once)."""
+    # data:… announces stored history that changed (a backfill), so the chart reloads that span.
     if trades_only:
-        return [f"trades:{exchange}:{symbol}"]
-    channels = [f"trades:{exchange}:{symbol}", f"book:{exchange}:{symbol}", f"alerts:{user_id}"]
+        return [f"trades:{exchange}:{symbol}", f"data:{exchange}:{symbol}"]
+    channels = [f"trades:{exchange}:{symbol}", f"data:{exchange}:{symbol}", f"book:{exchange}:{symbol}", f"alerts:{user_id}"]
     # The live book grouped at the client's row size (published by the ingesting feed).
     if book_rows is not None:
         try:

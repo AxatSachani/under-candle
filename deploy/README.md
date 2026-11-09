@@ -17,7 +17,8 @@ The backend image runs as:
 | Service | Does | Copies |
 |---|---|---|
 | `ingester` | records trades and order books, evaluates alert rules | exactly 1 (two would store every trade twice) |
-| `api` | serves the terminal: HTTP and the live WebSocket | 1 or more (`--scale api=N`) |
+| `api` | serves the terminal's HTTP API | 1 or more (`--scale api=N`) |
+| `stream` | serves the live WebSocket (`/ws/*`), so chart building never delays live data | 1 or more (`--scale stream=N`) |
 | `research` | backtests and signal statistics, keeps research bars warm | 1 (more if research load grows) |
 
 ## 1. Server
@@ -124,8 +125,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
 ## 7. Scaling
 
 - **More users:** each `api` container runs `API_WORKERS` processes (default 1). Live results are
-  shared within a process only, so every extra process (or container) computes each view
-  again: raise workers or containers only while ClickHouse has spare cores. Add containers
+  computed once for every process and container (`backend/app/sharing.py`: a Redis lock and
+  one-second shared result per view), so extra processes add capacity, not ClickHouse load. Add containers
   with `up -d --scale api=3` (with the prod files and env). The gateway finds every copy by DNS
   and sends new connections to the one with the fewest open. Each process holds one Redis
   subscription for all its sockets and batches live messages (one frame per 100 ms); identical
@@ -135,6 +136,11 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
   ClickHouse (`backend/scripts/test_clickhouse.sh up`), never the live one above ~50 users:
   test reads on the live database starved the recorder once and cost order-book history.
   Results and capacity: `docs/server-load-report.md`.
+- **Live sockets:** the `stream` service holds them (one Redis subscription per process); the
+  gateway sends `/ws/*` there, new sockets to the copy with the fewest open.
+- **Chart refresh:** terminals read the whole window when they open, after a reconnect, when the
+  server announces that stored history changed (`data:<exchange>:<symbol>` on Redis, sent after
+  a backfill is stored), and every 15 minutes as a safety net; in between only the newest bars.
 - **Ingestion:** always exactly one `ingester` per ClickHouse.
 - **Research:** runs in worker threads, two at a time per process; scale the `research`
   service if backtests queue up.

@@ -29,6 +29,8 @@ import {
   isAlertEvent,
   isBookRows,
   isBookSnapshot,
+  isDataChanged,
+  changeTouchesWindow,
   isFootprintResponse,
   isHeatmapResponse,
   isMarketList,
@@ -50,6 +52,7 @@ import type {
   AlertRule,
   BookRows,
   BookSnapshot,
+  DataChanged,
   FeedGap,
   FootprintResponse,
   FootprintView,
@@ -75,12 +78,21 @@ const DEFAULT_SYMBOL = "BTCUSDT";
 const INTERVALS = ["1m", "3m", "5m", "15m", "30m", "1h"] as const;
 const INTERVAL_SECONDS: Record<(typeof INTERVALS)[number], number> = { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600 };
 const HISTORY = ["50", "100", "200"] as const;
-// The full history (and session profile) is re-read periodically. In between, the forming
-// candle is kept current from the trade stream (components/live-bar.ts): its server snapshot is
-// re-read every LIVE_SEED_MS and after a reconnect, and each candle is read back once just after
-// it closes. A backend without /footprint/live gets the old polling of the newest candles.
-const FULL_REFRESH_MS = 60_000;
+// The whole window is read when the chart opens, when the tab comes back, after a reconnect,
+// when the server announces that stored history in it changed (a backfill: "data_changed" on
+// the stream), and every FULL_RESYNC_MS as a safety net. Closed bars do not change otherwise, so
+// in between only the newest RECENT_REFRESH_CANDLES bars and the session profile are re-read,
+// every RECENT_REFRESH_MS. The forming candle is kept current from the trade stream
+// (components/live-bar.ts): its server snapshot is re-read every LIVE_SEED_MS, and each candle is
+// read back once just after it closes. A backend without /footprint/live gets the old polling
+// of the newest candles.
+const RECENT_REFRESH_MS = 60_000;
+const RECENT_REFRESH_CANDLES = 3;
+const FULL_RESYNC_MS = 15 * 60_000;
 const LIVE_SEED_MS = 30_000;
+// A data_changed announcement reloads after this pause, so a backfill finishing range by range
+// (several announcements) costs one reload.
+const CHANGED_RELOAD_DELAY_MS = 1_000;
 const LEGACY_LIVE_REFRESH_MS = 2_000;
 const LIVE_CANDLES = 2;
 // Trades reach storage in batches (the recorder writes once a second): read a closed candle
@@ -367,6 +379,9 @@ export default function Home() {
   const liveTradesMarketRef = useRef("");
   const liveApplyRef = useRef<((trades: LiveTrade[]) => void) | null>(null);
   const liveSeedRef = useRef<(() => void) | null>(null);
+  // Stored history changed (from the stream), and "read everything again" (after a reconnect).
+  const liveChangedRef = useRef<((change: DataChanged) => void) | null>(null);
+  const liveResyncRef = useRef<(() => void) | null>(null);
   const heatmapWanted = chartView === "liquidity" || panes.includes("depth");
   const heatmapWantedRef = useRef(heatmapWanted);
   heatmapWantedRef.current = heatmapWanted;
@@ -901,6 +916,25 @@ export default function Home() {
         await loadFull();
         await loadSeed();
       };
+      // The newest bars (late trades, the last close) and the session profile, merged in.
+      const refreshRecent = async () => {
+        if (document.hidden || fullInFlight) return;
+        try {
+          await loadRecent(RECENT_REFRESH_CANDLES, null, true);
+          publishLive();
+        } catch (error) {
+          handleError(error);
+        }
+      };
+      // Stored history changed: reload the window if it shows that span (several announcements
+      // in a row, as a backfill completes range by range, cause one reload).
+      let changedTimer = 0;
+      liveChangedRef.current = (change) => {
+        if (!changeTouchesWindow(change, Date.now() - limit * seconds * 1000)) return;
+        window.clearTimeout(changedTimer);
+        changedTimer = window.setTimeout(() => void reload(), CHANGED_RELOAD_DELAY_MS);
+      };
+      liveResyncRef.current = () => void reload();
       // A hidden tab stops reading; coming back reads everything again.
       const onVisibility = () => {
         if (!document.hidden) void reload();
@@ -909,7 +943,8 @@ export default function Home() {
 
       void reload();
       timers.push(
-        window.setInterval(() => void reload(), FULL_REFRESH_MS),
+        window.setInterval(() => void refreshRecent(), RECENT_REFRESH_MS),
+        window.setInterval(() => void reload(), FULL_RESYNC_MS),
         window.setInterval(() => void loadSeed(), LIVE_SEED_MS),
         window.setInterval(() => !document.hidden && !legacy && void fetchOverlays(LIVE_CANDLES, false, null), OVERLAY_REFRESH_MS),
         window.setInterval(() => void refreshHeatmap(), HEATMAP_REFRESH_MS),
@@ -918,9 +953,12 @@ export default function Home() {
         active = false;
         timers.forEach((timer) => window.clearInterval(timer));
         closeTimers.forEach((timer) => window.clearTimeout(timer));
+        window.clearTimeout(changedTimer);
         document.removeEventListener("visibilitychange", onVisibility);
         liveApplyRef.current = null;
         liveSeedRef.current = null;
+        liveChangedRef.current = null;
+        liveResyncRef.current = null;
         liveBarRef.current = null;
         heatmapLoadRef.current = null;
       };
@@ -1136,7 +1174,11 @@ export default function Home() {
 
     const take = (incoming: unknown) => {
       if (isAlertEvent(incoming)) onAlert(incoming);
-      else if (isBookSnapshot(incoming)) latestBook = incoming;
+      else if (isDataChanged(incoming)) {
+        if (incoming.exchange !== exchange || incoming.symbol !== symbol) return;
+        liveChangedRef.current?.(incoming);
+        tradeBus.publish({ market: `${exchange}:${symbol}`, trades: [], changed: incoming });
+      } else if (isBookSnapshot(incoming)) latestBook = incoming;
       else if (isBookRows(incoming)) latestRows = incoming;
       else if (isTapeTrade(incoming)) arrived.push(incoming);
       // Other messages (subscription acknowledgements) are ignored.
@@ -1147,9 +1189,10 @@ export default function Home() {
       socket.onopen = () => {
         setStreamStatus("live");
         health.connected();
-        // Trades sent while disconnected never arrive: take the forming candle from storage again.
+        // Trades sent while disconnected never arrive, and candle read-backs may have failed:
+        // read the window and the forming candle from storage again.
         if (wasOffline) {
-          liveSeedRef.current?.();
+          liveResyncRef.current?.();
           tradeBus.publish({ market: `${exchange}:${symbol}`, trades: [], reconnected: true });
         }
         wasOffline = false;
