@@ -44,6 +44,13 @@ class Settings(BaseSettings):
     clickhouse_user: str = "default"
     clickhouse_password: str = ""
     clickhouse_database: str = "orderflow"
+    # API reads (charts, signals, research) go through this ClickHouse user when set: read-only,
+    # with per-query thread, time and memory limits (deploy/clickhouse/users.d/api-reader.xml),
+    # so heavy reads cannot starve the recorder's inserts. Unset: the main user.
+    clickhouse_read_user: str = ""
+    clickhouse_read_password: str = ""
+    # At most this many ClickHouse reads at once per process; more wait their turn.
+    clickhouse_read_concurrency: int = 8
     postgres_host: str = "localhost"
     postgres_port: int = 5432
     postgres_user: str = "orderflow"
@@ -107,6 +114,8 @@ class Settings(BaseSettings):
                 problems.append("POSTGRES_PASSWORD must be set to a strong secret")
             if not self.clickhouse_password:
                 problems.append("CLICKHOUSE_PASSWORD must be set")
+            if self.clickhouse_read_user and not self.clickhouse_read_password:
+                problems.append("CLICKHOUSE_READ_PASSWORD must be set when CLICKHOUSE_READ_USER is")
             if problems:
                 raise ValueError("unsafe production settings: " + "; ".join(problems))
         return self

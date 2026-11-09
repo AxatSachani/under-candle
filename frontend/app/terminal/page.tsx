@@ -83,8 +83,9 @@ const FULL_REFRESH_MS = 60_000;
 const LIVE_SEED_MS = 30_000;
 const LEGACY_LIVE_REFRESH_MS = 2_000;
 const LIVE_CANDLES = 2;
-// Trades reach storage in batches: read a closed candle back this long after it closes.
-const BAR_CLOSE_DELAY_MS = 1_500;
+// Trades reach storage in batches (the recorder writes once a second): read a closed candle
+// back this long after it closes.
+const BAR_CLOSE_DELAY_MS = 2_500;
 // Big trades and signals are re-read this often while live (and whenever a candle closes).
 const OVERLAY_REFRESH_MS = 10_000;
 // The heatmap is fetched only while it is drawn (liquidity view or book-depth pane).

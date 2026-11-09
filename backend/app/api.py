@@ -16,6 +16,7 @@ from clickhouse_connect.driver.binding import DT64Param
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 
 from .config import settings
+from .encoding import EncodedJSONRoute
 from . import bar_cache
 from .live import Subscriber, shared_when_live
 from .metrics import METRICS
@@ -40,7 +41,8 @@ from .footprint import (
 
 logger = logging.getLogger("orderflow.api")
 
-router = APIRouter()
+# Market data: dict results are encoded with orjson (see encoding.py), not FastAPI's encoder.
+router = APIRouter(route_class=EncodedJSONRoute)
 # The live WebSocket authenticates itself (see market_socket); HTTP routes use require_user.
 ws_router = APIRouter()
 # Fails at import (i.e. at startup) if a tick is invalid or the default row size is not a tick multiple.
@@ -134,16 +136,23 @@ class PreciseClient:
         self.inner.close()
 
 
+# Queries run in worker threads; a burst of requests waits here instead of piling onto ClickHouse.
+_read_slots = threading.BoundedSemaphore(max(1, settings.clickhouse_read_concurrency))
+
+
 def _timed(run: Callable[..., Any], sql: str, parameters: dict | None, kwargs: dict[str, Any]) -> Any:
-    """Every read query is counted and timed for the status page (see metrics.py)."""
-    started = time.perf_counter()
-    ok = False
-    try:
-        result = run(sql, parameters=parameters, **kwargs)
-        ok = True
-        return result
-    finally:
-        METRICS.observe_query(time.perf_counter() - started, ok)
+    """Every read query takes a slot, and is counted and timed for the status page (metrics.py)."""
+    waited = time.perf_counter()
+    with _read_slots:
+        started = time.perf_counter()
+        METRICS.observe_query_wait(started - waited)
+        ok = False
+        try:
+            result = run(sql, parameters=parameters, **kwargs)
+            ok = True
+            return result
+        finally:
+            METRICS.observe_query(time.perf_counter() - started, ok)
 
 
 class SharedClient(PreciseClient):
@@ -175,8 +184,8 @@ def client() -> PreciseClient:
                     clickhouse_connect.get_client(
                         host=settings.clickhouse_host,
                         port=settings.clickhouse_port,
-                        username=settings.clickhouse_user,
-                        password=settings.clickhouse_password,
+                        username=settings.clickhouse_read_user or settings.clickhouse_user,
+                        password=settings.clickhouse_read_password if settings.clickhouse_read_user else settings.clickhouse_password,
                         database=settings.clickhouse_database,
                         autogenerate_session_id=False,
                         pool_mgr=httputil.get_pool_manager(maxsize=CLICKHOUSE_POOL_SIZE),

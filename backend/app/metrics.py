@@ -70,6 +70,9 @@ class Metrics:
         self.queries = 0
         self.query_seconds = 0.0
         self.query_errors = 0
+        # Time queries waited for a read slot (api.clickhouse_read_concurrency).
+        self.query_wait_seconds = 0.0
+        self.query_waits = 0
         self.sockets_open = 0
         self.sockets_opened = 0
         self.socket_overflows = 0
@@ -91,6 +94,13 @@ class Metrics:
             self.query_seconds += seconds
             if not ok:
                 self.query_errors += 1
+
+    def observe_query_wait(self, seconds: float) -> None:
+        if seconds < 0.001:
+            return
+        with self.lock:
+            self.query_waits += 1
+            self.query_wait_seconds += seconds
 
     def snapshot(self, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         """Totals, recent percentiles and per-second rates since the previous snapshot."""
@@ -129,7 +139,8 @@ class Metrics:
             "rss_mib": _rss_mib(), "cpu_seconds": round(cpu, 1),
             "loop_lag_ms": {"p50": round(_percentile(lag, 0.5) or 0, 1), "p99": round(_percentile(lag, 0.99) or 0, 1), "max": round(max(lag, default=0), 1)},
             "http": {"in_flight": self.in_flight, "requests": int(totals["requests"]), "errors": int(totals["errors"]), "routes": routes},
-            "clickhouse": {"queries": self.queries, "errors": self.query_errors, "seconds": round(self.query_seconds, 1)},
+            "clickhouse": {"queries": self.queries, "errors": self.query_errors, "seconds": round(self.query_seconds, 1),
+                           "waited": self.query_waits, "wait_seconds": round(self.query_wait_seconds, 1)},
             "sockets": {"open": self.sockets_open, "opened": self.sockets_opened, "closed_behind": self.socket_overflows},
             "shared": {"hits": self.shared_hits, "misses": self.shared_misses},
             "rates": rates,

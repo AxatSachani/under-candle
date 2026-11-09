@@ -36,6 +36,11 @@ accept 1,000 users. The measured limits are per-user JSON encoding and compressi
 one core per process, and a ClickHouse shared with the recorder. A ranked list of fixes is in
 part 2. The heavy runs also cost about two minutes of order-book history (trades complete).
 
+**After the fixes (part 3):** ClickHouse idles at 73% CPU instead of 526%, and the recorder writes 2.2
+times a second instead of 8.5. API reads can no longer starve the recorder. At 500 users one process
+now loads charts 4× faster with live-delay p95 3.7× lower (688 ms vs 2,555 ms). 1,000 users still
+saturate one process. More workers do not help until live results are shared across processes.
+
 ## How it was measured
 
 - **Targets.** For each version, a read-only API container (`INGEST_ENABLED=false`: it records
@@ -273,6 +278,90 @@ recorder had gone 75, 70 and 31 s without storing a trade. Afterwards:
   share with test traffic, with change 1 in place first. After changes 2–4, one process per core
   should carry several times more. That is to be measured, not assumed.
 
+# Part 3: after the fixes (2026-11-09, 10:20–11:30 UTC)
+
+Fixes 1–4 and 7 from part 2 were implemented. Each was measured on the live system (idle cost) and in a
+before/after load series against a **test copy of ClickHouse** (`backend/scripts/test_clickhouse.sh`:
+the last 24 h of data, 2 CPUs), never the live one. The test servers were capped at 3 CPUs and the
+generator at 3, so the live services kept their cores, and the watchdog limit was 8 s. No run was
+stopped and no trades were lost (trade IDs verified for the whole period). Raw results:
+[`loadtest/2026-11-09-fixes.jsonl`](loadtest/2026-11-09-fixes.jsonl).
+
+## What was changed
+
+| # | Fix | Where |
+|---|---|---|
+| 1 | API reads go through a limited ClickHouse user `api_reader`: read-only; 4 threads, 60 s and 2 GB per query; at most 32 at once across all processes. Each process also runs at most 8 reads at once (`CLICKHOUSE_READ_CONCURRENCY`) and queues the rest. The recorder keeps the unrestricted default user | `deploy/clickhouse/users.d/api-reader.xml`, `api.client()`, `_timed` |
+| 2 | Market-data responses are encoded with orjson at the HTTP layer instead of FastAPI's encoder and response validation, with identical JSON (tested on a real footprint); gzip level 5 instead of 9 | `backend/app/encoding.py`, `main.py` |
+| 3 | The recorder collects rows for about 1 s and writes them in one insert (up to 5,000 rows), through a reusable insert context, so there is no DESCRIBE before each insert. The terminal reads a closed candle back after 2.5 s instead of 1.5 s to match | `storage.py`, terminal |
+| — | ClickHouse logging at warnings instead of "trace"; processor profiles and per-insert view logs off; system logs expire after 7–14 days | `deploy/clickhouse/` |
+| 4 | `API_WORKERS` processes per `api` container. **Default left at 1** (see below) | `docker-compose.yml` |
+| 7 | A test copy of ClickHouse for load tests; the runner takes `TARGET_CLICKHOUSE`, CPU caps, worker counts and extra settings | `backend/scripts/test_clickhouse.sh`, `loadtest.sh` |
+
+## Live system, idle (recorder running, a few users)
+
+| | Before | After |
+|---|---:|---:|
+| ClickHouse CPU | 526% | **73%** |
+| Recorder CPU | about 40% | 18% |
+| Recorder inserts | 8.5 per second | 2.2 per second |
+| DESCRIBE queries before inserts | 8.5 per second | 0 |
+| Background merges (market tables) | 12.4 per second, 2.0 cores | 4.8 per second, 0.76 cores |
+| ClickHouse log lines written | constant (trace) | none in 5 minutes |
+
+The logging change alone took ClickHouse from 526% to about 315%; batching the inserts did the rest.
+Freeing roughly four and a half cores at idle is the biggest single gain of the day.
+
+## Load series: pre-fix build vs fixed build (one process, test database)
+
+| Users | Build | Full chart p50 / p95 | Live snapshot p50 | Failed requests | Live delay p50 / p95 / p99 | Server CPU | Loop lag p99 |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 100 | pre-fix | 92 ms / 1.3 s | 19 ms | 0 | 99 / 161 / 262 ms | 25% | 126 ms |
+| 100 | fixed (8 read slots) | 412 ms / 2.2 s | 31 ms | 0 | 96 / 224 / 347 ms | 24% | 304 ms |
+| 100 | fixed, 16 read slots | **32 ms / 566 ms** | 12 ms | 0 | 98 / 117 / 159 ms | 22% | 85 ms |
+| 200 | pre-fix | 1.3 s / 8.4 s | 131 ms | 0 | 104 / 347 / 715 ms | 41% | 219 ms |
+| 200 | fixed | **241 ms / 2.1 s** | 27 ms | 0 | 98 / 295 / 405 ms | 33% | 357 ms |
+| 500 | pre-fix | 18.9 s / 31.5 s | 3.5 s | 186 (1.2%) | 187 / 2,555 / 2,844 ms | 105% (saturated) | 947 ms |
+| 500 | fixed | **4.7 s / 22.9 s** | 685 ms | 112 (0.7%) | 128 / 688 / 1,209 ms | 68% | 445 ms |
+| 500 | fixed, 16 read slots | 9.1 s / 31.9 s | 4.3 s | 522 | 147 / 1,352 / 2,162 ms | 78% | 738 ms |
+| 1,000 | pre-fix | 42 s / 121 s | 37 s | 2,033 (11%); 776 of 1,000 connected | 289 / 1,619 / 2,765 ms | 107% | 1.4 s |
+| 1,000 | fixed | 46 s / 120 s | 21 s | 981 (5%); **922 of 1,000 connected** | 267 / 2,388 / 2,903 ms | 90% | 1.4 s |
+| 500 | fixed, 4 workers | 11.8 s / 17.4 s | 3.8 s | 383 | 197 / 2,279 / 2,988 ms | 125% | 1.8 s |
+| 1,000 | fixed, 4 workers | 45 s / 121 s | 20 s | 1,957; 823 connected | 632 / 3,846 / 6,207 ms | 189% | 3.1 s |
+
+What it shows:
+
+1. **At 200–500 users the fixes clearly help.** At 500: chart loads 4× faster, the live snapshot 5×
+   faster, live-delay p95 3.7× lower, fewer failures, and CPU down from saturated to 68%. ClickHouse
+   also read 28% less (8.0 GB vs 11.1 GB), because queued reads share more.
+2. **The read limit is a trade-off.** At 100 users, 8 slots queue bursts the database could have
+   taken at once (412 ms vs 92 ms chart loads); 16 slots were the best result at 100 (32 ms) but the
+   worst at 500 (522 errors). The right number depends on ClickHouse's cores; this test database had
+   2. The default stays 8 and is a setting. The live ClickHouse has far more cores, so 8 limits it less.
+3. **At 1,000 users one process is still saturated.** The fixed build connects more users (922 vs
+   776) with half the failures, but charts take 45 s. One process plus a 2-CPU database is not
+   enough for 1,000 terminals.
+4. **More workers made things worse here.** Request sharing works within one process, so 4 workers
+   compute every view 4 times and send 4× the concurrent reads to a database that was already the
+   limit: at 500 users chart loads went from 4.7 s to 11.8 s and ClickHouse query time rose 10×.
+   **`API_WORKERS` therefore defaults to 1** (it was briefly 4 on the live system today). Extra
+   workers or containers only help while ClickHouse has spare cores, until results are shared
+   across processes (next step 1 below).
+5. **Variance:** each configuration was run once (the first 100-user pair was re-run because the
+   test database was still merging its freshly copied data). Differences under about 20% between
+   single runs should not be read as real.
+
+## Next steps (updated)
+
+1. **Share live results across processes** (Redis: one computation per view per second for all
+   processes and containers). This is what makes more workers and containers add capacity instead of
+   database load.
+2. **Incremental chart reloads:** fetch only bars that changed, not all 100 every minute. Full loads
+   are the biggest remaining per-user cost.
+3. **Chart building off the event loop:** live-delay p99 still follows loop stalls (0.3–1.4 s at 200+ users).
+4. **Read-slot count from ClickHouse's cores** (or adaptive), instead of a fixed 8.
+5. **Repeat at 1,000 users with a ClickHouse on its own cores** (a server, not this laptop).
+
 ## Appendix: all measurements
 
 Generated by `python backend/scripts/loadtest_report.py docs/loadtest/2026-11-09.jsonl`. CPU is
@@ -357,3 +446,58 @@ Generated by `python backend/scripts/loadtest_report.py docs/loadtest/2026-11-09
 | old-1copy-1000 | 120660 / 121301 | 120640 / 121228 | 120660 / 121309 | 120661 / 121313 | 120632 / 121265 | 120660 / 121298 | 120619 / 121274 | — | 120660 / 121314 | 120625 / 121267 |
 | new-1copy-1000 | 88651 / 120951 | — | 89990 / 120957 | — | — | 89714 / 120958 | 113693 / 120918 | 66100 / 120850 | 91287 / 120954 | 113630 / 120914 |
 | new-2copies-1000 | 78275 / 120722 | — | 81497 / 120568 | — | — | 81642 / 120546 | 47680 / 120861 | 85321 / 118333 | 80742 / 120660 | 23932 / 120867 |
+
+
+### Part 3 measurements
+
+
+### Users, copies and server health
+
+| Run | Users | API copies | CPU avg / peak (% core, all copies) | Memory peak (MiB) | Server loop lag p99, median / worst (ms) | Requests/user/min served | HTTP errors | Sockets open / failed | Server delay p50 / p95 / p99 (ms) | Generator lag p99 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| prefix-1proc-100 | 100 | 1 | 24.5 / 173.7 | 113 | 126.0 / 259.0 | 17.5 | 0 | 100 / 0 | 99 / 161 / 262 | 27.0 |
+| fixed-1proc-100 | 100 | 1 | 24.3 / 144.6 | 127 | 304.0 / 585.0 | 17.5 | 0 | 100 / 0 | 96 / 224 / 347 | 42.8 |
+| prefix-1proc-200 | 200 | 1 | 40.7 / 221.7 | 155 | 219.0 / 418.0 | 17.5 | 0 | 200 / 0 | 104 / 347 / 715 | 26.2 |
+| fixed-1proc-200 | 200 | 1 | 33.4 / 167.1 | 136 | 357.0 / 851.0 | 17.5 | 0 | 200 / 0 | 98 / 295 / 405 | 17.8 |
+| prefix-1proc-500 | 500 | 1 | 104.6 / 195.8 | 199 | 947.0 / 1323.0 | 15.6 | 186 | 500 / 0 | 187 / 2555 / 2844 | 75.2 |
+| fixed-1proc-500 | 500 | 1 | 67.9 / 128.6 | 214 | 445.0 / 1301.0 | 16.4 | 112 | 500 / 0 | 128 / 688 / 1209 | 57.5 |
+| prefix-1proc-1000 | 1000 | 1 | 107.4 / 202.2 | 214 | 1414.0 / 2018.0 | 9.0 | 2033 | 776 / 224 | 289 / 1619 / 2765 | 217.5 |
+| fixed-1proc-1000 | 1000 | 1 | 90.4 / 169.8 | 260 | 1379.0 / 2760.0 | 9.4 | 981 | 922 / 78 | 267 / 2388 / 2903 | 206.8 |
+| fixed-4workers-500 | 500 | 1 | 125.1 / 302.6 | 625 | 1827.0 / 4879.0 | 16.7 | 383 | 500 / 0 | 197 / 2279 / 2988 | 224.0 |
+| fixed-4workers-1000 | 1000 | 1 | 188.5 / 308.5 | 583 | 3114.0 / 4603.0 | 9.0 | 1957 | 823 / 177 | 632 / 3846 / 6207 | 1124.7 |
+| fixed16-1proc-100 | 100 | 1 | 21.9 / 86.5 | 116 | 85.0 / 205.0 | 17.5 | 0 | 100 / 0 | 98 / 117 / 159 | 21.9 |
+| fixed16-1proc-500 | 500 | 1 | 77.6 / 158.4 | 205 | 738.0 / 2302.0 | 16.1 | 522 | 500 / 0 | 147 / 1352 / 2162 | 110.7 |
+
+### Simulated terminals
+
+| Run | Users | CPU avg (% core) | CPU peak | Memory peak (MiB) | Requests/user/min | MB/user/min | HTTP errors | ClickHouse queries/s | ClickHouse query time (s) | Read (MB) | Server delay p50 / p95 / p99 (ms) | Wall (s) | Generator lag p99 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| prefix-1proc-100 | 100 | 24.5 | 173.7 | 113 | 17.5 | 0.45 | 0 | 5.7 | 35.2 | 4460.5 | 99 / 161 / 262 | 123.2 | 27.0 |
+| fixed-1proc-100 | 100 | 24.3 | 144.6 | 127 | 17.5 | 0.45 | 0 | 5.3 | 47.7 | 3984.3 | 96 / 224 / 347 | 122.0 | 42.8 |
+| prefix-1proc-200 | 200 | 40.7 | 221.7 | 155 | 17.5 | 0.48 | 0 | 6.0 | 46.4 | 4826.7 | 104 / 347 / 715 | 123.8 | 26.2 |
+| fixed-1proc-200 | 200 | 33.4 | 167.1 | 136 | 17.5 | 0.47 | 0 | 6.0 | 37.9 | 4756.4 | 98 / 295 / 405 | 123.2 | 17.8 |
+| prefix-1proc-500 | 500 | 104.6 | 195.8 | 199 | 15.6 | 0.47 | 186 | 10.4 | 97.7 | 11090.0 | 187 / 2555 / 2844 | 136.0 | 75.2 |
+| fixed-1proc-500 | 500 | 67.9 | 128.6 | 214 | 16.4 | 0.47 | 112 | 8.3 | 74.0 | 7959.5 | 128 / 688 / 1209 | 131.4 | 57.5 |
+| prefix-1proc-1000 | 1000 | 107.4 | 202.2 | 214 | 9.0 | 0.28 | 2033 | 9.3 | 164.5 | 15169.6 | 289 / 1619 / 2765 | 197.5 | 217.5 |
+| fixed-1proc-1000 | 1000 | 90.4 | 169.8 | 260 | 9.4 | 0.34 | 981 | 9.4 | 166.0 | 14188.3 | 267 / 2388 / 2903 | 186.6 | 206.8 |
+| fixed-4workers-500 | 500 | 125.1 | 302.6 | 625 | 16.7 | 0.45 | 383 | 14.1 | 759.3 | 12470.2 | 197 / 2279 / 2988 | 140.4 | 224.0 |
+| fixed-4workers-1000 | 1000 | 188.5 | 308.5 | 583 | 9.0 | 0.3 | 1957 | 9.6 | 2192.4 | 13074.5 | 632 / 3846 / 6207 | 185.9 | 1124.7 |
+| fixed16-1proc-100 | 100 | 21.9 | 86.5 | 116 | 17.5 | 0.45 | 0 | 6.1 | 31.4 | 4854.2 | 98 / 117 / 159 | 122.4 | 21.9 |
+| fixed16-1proc-500 | 500 | 77.6 | 158.4 | 205 | 16.1 | 0.45 | 522 | 8.4 | 98.2 | 8473.6 | 147 / 1352 / 2162 | 133.3 | 110.7 |
+
+### Request latency by endpoint (p50 / p95 ms)
+
+| Run | footprint_full | gaps | large_full | large_recent | live | signals_full | signals_recent |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| prefix-1proc-100 | 92 / 1320 | 36 / 671 | 53 / 833 | 6 / 157 | 19 / 490 | 99 / 1635 | 7 / 307 |
+| fixed-1proc-100 | 412 / 2223 | 147 / 1607 | 203 / 1629 | 6 / 273 | 31 / 1267 | 543 / 2680 | 7 / 642 |
+| prefix-1proc-200 | 1302 / 8402 | 939 / 7600 | 1057 / 8328 | 5 / 2836 | 131 / 6533 | 1216 / 8367 | 5 / 3265 |
+| fixed-1proc-200 | 241 / 2061 | 147 / 1717 | 165 / 1732 | 5 / 125 | 27 / 1059 | 449 / 2169 | 6 / 220 |
+| prefix-1proc-500 | 18933 / 31492 | 19712 / 31301 | 18945 / 31344 | 317 / 24479 | 3481 / 30238 | 18659 / 31444 | 319 / 23735 |
+| fixed-1proc-500 | 4738 / 22944 | 6806 / 22933 | 6263 / 23040 | 41 / 11392 | 685 / 22865 | 5992 / 23214 | 63 / 10619 |
+| prefix-1proc-1000 | 42161 / 120709 | 61137 / 120728 | 61155 / 120751 | 5077 / 83106 | 37403 / 120512 | 57812 / 120739 | 4863 / 81090 |
+| fixed-1proc-1000 | 45702 / 120419 | 53644 / 120577 | 52628 / 120606 | 9025 / 78896 | 20802 / 112151 | 49078 / 120568 | 8315 / 77251 |
+| fixed-4workers-500 | 11772 / 17403 | 9093 / 13869 | 9553 / 16455 | 55 / 9232 | 3787 / 11176 | 12720 / 19350 | 178 / 10633 |
+| fixed-4workers-1000 | 45464 / 120945 | 39784 / 120941 | 43985 / 120944 | 5163 / 109728 | 20028 / 111577 | 47824 / 120940 | 8446 / 99518 |
+| fixed16-1proc-100 | 32 / 566 | 17 / 271 | 22 / 349 | 6 / 71 | 12 / 181 | 34 / 744 | 7 / 318 |
+| fixed16-1proc-500 | 9146 / 31873 | 14860 / 31710 | 13451 / 31734 | 354 / 16686 | 4285 / 30941 | 10127 / 31769 | 381 / 16450 |

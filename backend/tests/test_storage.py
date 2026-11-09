@@ -254,3 +254,51 @@ def test_order_book_retention_has_separate_tiers_for_raw_snapshots_and_rollups(m
     assert "ALTER TABLE orderbook_depth MODIFY TTL toDateTime(event_time) + INTERVAL 7 DAY" in commands
     assert "ALTER TABLE orderbook_levels_10s REMOVE TTL" in commands
     assert not any("trades" in command for command in commands)
+
+
+class ContextClickHouse(FakeClickHouse):
+    """A client with clickhouse-connect's reusable insert context."""
+
+    def __init__(self, failures: int) -> None:
+        super().__init__(failures)
+        self.contexts: list[str] = []
+
+    def create_insert_context(self, table, column_names):
+        self.contexts.append(table)
+        return type("Context", (), {"data": None, "table": table})()
+
+    def data_insert(self, context) -> None:
+        if self.failures:
+            self.failures -= 1
+            raise ConnectionError("clickhouse down")
+        self.batches.append(list(context.data))
+        context.data = None
+
+
+def test_rows_arriving_within_the_flush_window_go_out_as_one_insert_through_one_context(monkeypatch) -> None:
+    async def run() -> None:
+        clickhouse = ContextClickHouse(failures=1)
+        monkeypatch.setattr(storage_module.clickhouse_connect, "get_client", lambda **_: clickhouse)
+        monkeypatch.setattr(storage_module.Redis, "from_url", lambda *_, **__: FakeRedis(False))
+        real_sleep = asyncio.sleep
+        # The flush wait is real (scaled down); retry backoffs are skipped.
+        monkeypatch.setattr(storage_module.asyncio, "sleep", lambda seconds: real_sleep(0.05 if seconds == 0.05 else 0))
+        store = storage_module.Storage()
+        store.trades.flush_seconds = 0.05
+        await store.start()
+        for _ in range(3):
+            await store.save_trade(trade())
+        await real_sleep(0.3)
+        for _ in range(2):
+            await store.save_trade(trade())
+        await real_sleep(0.3)
+        await store.close()
+        # The first insert failed once and was retried with a fresh context: the three rows that
+        # arrived together are one batch, the later two another.
+        assert [len(batch) for batch in clickhouse.batches] == [3, 2]
+        assert store.trades.insert_failures == 1
+        # One context for the first attempt, a fresh one after the failure, then reused: no
+        # per-insert DESCRIBE.
+        assert clickhouse.contexts.count("trades") == 2
+
+    asyncio.run(run())

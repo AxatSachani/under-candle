@@ -469,6 +469,16 @@ The marketing site, the Undercandle brand and the PWA landed on `main` first (`1
 - **Metrics (`backend/app/metrics.py`, `GET /api/v1/admin/metrics`, `/status` page):** every process counts HTTP requests by route template (pure ASGI middleware), ClickHouse queries and their time (in `PreciseClient`), live sockets, shared-result hits and event-loop lag (0.5 s probe), and publishes a snapshot with per-second rates to Redis every 5 s (`metrics:process:<role>:<host>:<pid>`, 20 s expiry); the ingester adds writer queues and feed state. The endpoint and page are for admins: role `admin` or an email in `ADMIN_EMAILS`.
 - **Screenshot tests (`frontend/e2e`, `npm run e2e`, Playwright 1.63 = the cached Chromium 1243):** recorded responses of one fixed window (BTCUSDT, 40 bars to 2026-11-09 06:00 UTC, `backend/scripts/capture_fixtures.py`), a frozen clock and a mocked WebSocket; no backend or sign-in. Covers the terminal at 1366/1512/1920 px (plus a no-horizontal-overflow and account-visible check), liquidity map, second chart, ⌘K, shortcuts, the tour, drawing a line (asserts the PUT), and the status page (admin and non-admin). Tolerance 0.2% of pixels (1% let a real layout change through). Refresh baselines with `npm run e2e -- --update-snapshots=all`.
 
+### 6.12 Server-load fixes (same branch, 2026-11-09)
+
+Measured and explained in `docs/server-load-report.md` parts 2 and 3.
+- **ClickHouse config (`deploy/clickhouse/`, mounted by compose):** logging at warnings (the image defaults to trace), `log_processors_profiles`/`log_query_views` off, system logs expire after 7–14 days, and the `api_reader` user (read-only `readonly=2`; 4 threads, 60 s, 2 GB per query; 32 concurrent). Its password is `CLICKHOUSE_READ_PASSWORD` (empty in development, required in production).
+- **Reads:** `api.client()` connects as `CLICKHOUSE_READ_USER` when set (compose sets `api_reader` for every backend role); `_timed` holds one of `CLICKHOUSE_READ_CONCURRENCY` (8) slots per process, so bursts queue instead of piling onto ClickHouse; the wait is in `/status`. The recorder's writers keep the default user.
+- **Encoding:** `backend/app/encoding.py` `EncodedJSONRoute` (the market-data router): dict and list results are encoded with orjson, skipping FastAPI's `jsonable_encoder` and response validation; output is identical (tested); endpoint functions still return dicts. Gzip level 5.
+- **Recorder writes:** `TableWriter` waits `FLUSH_SECONDS` (1 s) after a batch's first row, then inserts up to 5,000 rows through a reusable insert context (no DESCRIBE per insert). Closed candles are read back 2.5 s after they close.
+- **Workers:** `API_WORKERS` (uvicorn `--workers`) for the `api` service, default 1: sharing is per process, so more workers multiply ClickHouse load (measured).
+- **Load tests:** run against `backend/scripts/test_clickhouse.sh up` (a CPU-capped copy with the last N hours), `TARGET_CLICKHOUSE=ofi-ch-test`, with `TARGET_CPUS`/`GENERATOR_CPUS`. Never above ~50 users against the live ClickHouse: on 2026-11-09 that starved the recorder three times and lost about two minutes of order-book snapshots (trades complete).
+
 ## 7. Phase 2 implementation requirements
 
 Complete the calculations in the original Phase 2 roadmap, in addition to the initial visualization already in the repository:

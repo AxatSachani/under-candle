@@ -1,0 +1,31 @@
+<!-- The user API processes read with (CLICKHOUSE_READ_USER=api_reader). Read-only, and each query
+     is capped at 4 threads, 60 s and 2 GB, so charts, signals and backtests can never take every
+     core from the recorder, which inserts as the default user. Its password comes from the
+     server's CLICKHOUSE_READ_PASSWORD (empty in development; required in production). -->
+<clickhouse>
+    <profiles>
+        <api_reads>
+            <!-- 2: no writes or DDL, but the client may still set per-query settings. -->
+            <readonly>2</readonly>
+            <max_threads>4</max_threads>
+            <max_execution_time>60</max_execution_time>
+            <max_memory_usage>2000000000</max_memory_usage>
+            <!-- A backstop across every API process; each process also queues its own reads. -->
+            <max_concurrent_queries_for_user>32</max_concurrent_queries_for_user>
+        </api_reads>
+    </profiles>
+    <users>
+        <api_reader>
+            <password from_env="CLICKHOUSE_READ_PASSWORD"/>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>api_reads</profile>
+            <quota>default</quota>
+            <allow_databases>
+                <database>orderflow</database>
+                <database>system</database>
+            </allow_databases>
+        </api_reader>
+    </users>
+</clickhouse>

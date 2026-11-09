@@ -8,11 +8,11 @@ import type { FeedGap, FootprintResponse, OrderFlowSignal } from "./footprint-ty
 import { addTrade, decimalUnits, isLiveSnapshot, isoSeconds, liveBarFromSnapshot, liveBarToFootprint, liveTrade, nextLiveBar, sameCandle, type LiveBar, type LiveTrade } from "./live-bar";
 
 // The same rhythm as the terminal's main chart: the whole window every minute, the forming
-// candle's snapshot every 30 s, each candle read back 1.5 s after it closes, signals every 10 s.
+// candle's snapshot every 30 s, each candle read back 2.5 s after it closes, signals every 10 s.
 const FULL_REFRESH_MS = 60_000;
 const LIVE_SEED_MS = 30_000;
 const LIVE_CANDLES = 2;
-const BAR_CLOSE_DELAY_MS = 1_500;
+const BAR_CLOSE_DELAY_MS = 2_500;
 const SIGNAL_REFRESH_MS = 10_000;
 const MAX_BUFFERED_TRADES = 50_000;
 const RECONNECT_MS = 3_000;

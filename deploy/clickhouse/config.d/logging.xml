@@ -1,0 +1,20 @@
+<!-- ClickHouse's stock configuration logs at "trace" to its log files and to system.text_log,
+     which on a recorder inserting several times a second costs whole CPU cores and gigabytes of
+     disk. Warnings and errors are enough to operate it. System logs expire (7 days for the
+     verbose ones, 14 for query, part and metric history). The level reloads without a restart. -->
+<clickhouse>
+    <logger>
+        <level>warning</level>
+    </logger>
+    <text_log>
+        <level>warning</level>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </text_log>
+    <trace_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></trace_log>
+    <processors_profile_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></processors_profile_log>
+    <query_views_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></query_views_log>
+    <query_log><ttl>event_date + INTERVAL 14 DAY DELETE</ttl></query_log>
+    <part_log><ttl>event_date + INTERVAL 14 DAY DELETE</ttl></part_log>
+    <metric_log><ttl>event_date + INTERVAL 14 DAY DELETE</ttl></metric_log>
+    <asynchronous_metric_log><ttl>event_date + INTERVAL 14 DAY DELETE</ttl></asynchronous_metric_log>
+</clickhouse>
