@@ -57,7 +57,10 @@ GOOGLE_CLIENT_ID=…
 GOOGLE_CLIENT_SECRET=…
 POSTGRES_PASSWORD=<long random>
 CLICKHOUSE_PASSWORD=<long random>
+CLICKHOUSE_READ_PASSWORD=<long random>   # the limited user API reads go through
 CACHE_SIGNING_KEY=<long random>
+ADMIN_EMAILS=                 # accounts that may open /status (system load)
+API_WORKERS=1                 # server processes per api container (see Scaling)
 AUTH_ALLOWED_EMAILS=          # optional beta allowlist: emails and/or @domains
 ORDERBOOK_RETENTION_DAYS=0           # raw order book snapshots; 0 keeps everything
 ORDERBOOK_ROLLUP_RETENTION_DAYS=0    # 10 s order book rollups (heatmap history); 0 keeps everything
@@ -89,7 +92,12 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
 ## 5. Operations
 
 - **Health:** `/healthz` (process up) and `/readyz` (Postgres, Redis, ClickHouse). Point an
-  uptime monitor at `/readyz`.
+  uptime monitor at `/readyz`. `/status` (admins: `ADMIN_EMAILS`) shows every process's CPU,
+  event-loop lag, requests, ClickHouse queries, live sockets and the recorder's queues.
+- **ClickHouse config** (`deploy/clickhouse/`, mounted by the compose file): logging at warnings
+  instead of the image's "trace" default, system logs expiring after 7–14 days, and the
+  `api_reader` user. Its profile is read-only and caps each query at 4 threads, 60 s and 2 GB,
+  so API reads cannot starve the recorder's inserts (which use the default user).
 - **Logs:** `docker compose logs -f ingester api research` (rotated: 5 × 20 MB per service). Research
   requests log their stage timings; the feed logs reconnects, backfills and book resyncs.
 - **Backups:** `deploy/backup.sh` dumps Postgres (accounts, settings, alerts, saved runs)
@@ -115,10 +123,18 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
 
 ## 7. Scaling
 
-- **More users:** `up -d --scale api=3` (with the prod files and env). The gateway finds every
-  copy by DNS and sends new connections to the one with the fewest open. Each copy holds one
-  Redis subscription for all its sockets and batches live messages (one frame per 100 ms);
-  identical live requests from different users share one database query for a second.
+- **More users:** each `api` container runs `API_WORKERS` processes (default 1). Live results are
+  shared within a process only, so every extra process (or container) computes each view
+  again: raise workers or containers only while ClickHouse has spare cores. Add containers
+  with `up -d --scale api=3` (with the prod files and env). The gateway finds every copy by DNS
+  and sends new connections to the one with the fewest open. Each process holds one Redis
+  subscription for all its sockets and batches live messages (one frame per 100 ms); identical
+  live requests share one database query for a second; each process runs at most
+  `CLICKHOUSE_READ_CONCURRENCY` (default 8) ClickHouse reads at once and queues the rest.
+- **Load testing:** `backend/scripts/loadtest.sh` (see its header) against a test copy of
+  ClickHouse (`backend/scripts/test_clickhouse.sh up`), never the live one above ~50 users:
+  test reads on the live database starved the recorder once and cost order-book history.
+  Results and capacity: `docs/server-load-report.md`.
 - **Ingestion:** always exactly one `ingester` per ClickHouse.
 - **Research:** runs in worker threads, two at a time per process; scale the `research`
   service if backtests queue up.

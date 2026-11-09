@@ -293,3 +293,29 @@ def test_market_socket_channels_and_the_trades_only_stream_for_a_second_chart() 
     assert api.market_channels("BINANCE_USDM", "BTCUSDT", "user-1", book_rows="0.0001") == full[:3]
     # A second chart gets the trades alone: no book stream, and no second copy of the user's alerts.
     assert api.market_channels("BINANCE_USDM", "BTCUSDT", "user-1", book_rows="10", trades_only=True) == ["trades:BINANCE_USDM:BTCUSDT"]
+
+
+def test_reads_go_through_the_limited_clickhouse_user_when_configured(monkeypatch) -> None:
+    created = []
+    monkeypatch.setattr(api.clickhouse_connect, "get_client", lambda **kwargs: created.append(kwargs) or SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(api, "_shared_client", None)
+    monkeypatch.setattr(api.settings, "clickhouse_read_user", "api_reader")
+    monkeypatch.setattr(api.settings, "clickhouse_read_password", "read-secret")
+    api.client()
+    assert created[-1]["username"] == "api_reader" and created[-1]["password"] == "read-secret"
+    monkeypatch.setattr(api, "_shared_client", None)
+    monkeypatch.setattr(api.settings, "clickhouse_read_user", "")
+    api.client()
+    assert created[-1]["username"] == api.settings.clickhouse_user
+    monkeypatch.setattr(api, "_shared_client", None)
+
+
+def test_production_needs_a_password_for_the_read_user() -> None:
+    from app.config import Settings
+
+    base = dict(environment="production", public_url="https://example.com", google_client_id="id", google_client_secret="secret",
+                postgres_password="a-strong-password", clickhouse_password="ch-secret", _env_file=None)
+    Settings(**base)  # no read user: fine
+    with pytest.raises(ValueError, match="CLICKHOUSE_READ_PASSWORD"):
+        Settings(**base, clickhouse_read_user="api_reader")
+    Settings(**base, clickhouse_read_user="api_reader", clickhouse_read_password="read-secret")

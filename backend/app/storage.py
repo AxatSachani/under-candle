@@ -29,7 +29,12 @@ DEPTH_COLUMNS = [
 DEPTH_QUEUE_SIZE = 600
 # Kept for callers that predate order book storage.
 COLUMNS = TRADE_COLUMNS
-BATCH_SIZE = 500
+BATCH_SIZE = 5_000
+# After the first row of a batch arrives, wait this long for more before inserting. Inserting on
+# every arrival made ~7 tiny inserts a second (about 20 trades each); every insert is a new part
+# in the table and in each rollup it feeds, and ClickHouse spent cores merging them. Live data is
+# published to Redis before storage, so this delays only what queries read back.
+FLUSH_SECONDS = 1.0
 QUEUE_SIZE = 50_000
 # ~7 snapshots/s across both markets: this is several minutes of buffer.
 BOOK_QUEUE_SIZE = 4_000
@@ -55,7 +60,25 @@ class TableWriter:
     unpersisted_on_shutdown: int = 0
     last_insert_at: datetime | None = None
     last_insert_error: str | None = None
+    flush_seconds: float = FLUSH_SECONDS
     task: asyncio.Task | None = field(default=None, repr=False)
+    # Reused for every insert: without it the client asks ClickHouse to DESCRIBE the table first,
+    # one extra query per insert.
+    context: object | None = field(default=None, repr=False)
+
+    def insert_rows(self, batch: list[list]) -> None:
+        if self.context is None and hasattr(self.client, "create_insert_context"):
+            self.context = self.client.create_insert_context(table=self.table, column_names=self.columns)
+        if self.context is None:
+            self.client.insert(self.table, batch, column_names=self.columns)
+            return
+        try:
+            self.context.data = batch
+            self.client.data_insert(self.context)
+        except Exception:
+            # Start from a fresh context after any failure (it may still hold the failed batch).
+            self.context = None
+            raise
 
     def status(self) -> dict[str, object]:
         return {
@@ -300,7 +323,7 @@ class Storage:
         attempt = 0
         while True:
             try:
-                await asyncio.to_thread(writer.client.insert, writer.table, batch, column_names=writer.columns)
+                await asyncio.to_thread(writer.insert_rows, batch)
                 writer.inserted += len(batch)
                 writer.last_insert_at = datetime.now(timezone.utc)
                 if writer.last_insert_error:
@@ -325,6 +348,9 @@ class Storage:
                 batch.append(first)
             except asyncio.TimeoutError:
                 continue
+            # Let the batch fill (not while shutting down: then everything goes out at once).
+            if self.running and writer.flush_seconds > 0:
+                await asyncio.sleep(writer.flush_seconds)
 
             while len(batch) < BATCH_SIZE:
                 try:

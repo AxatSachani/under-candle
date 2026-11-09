@@ -1,0 +1,11 @@
+<!-- Per-query processor profiles and per-insert materialized-view logs are diagnostics for
+     investigating one slow query; written for every insert they cost CPU all the time. Turn
+     them on for a session when needed: SET log_processors_profiles = 1, log_query_views = 1. -->
+<clickhouse>
+    <profiles>
+        <default>
+            <log_processors_profiles>0</log_processors_profiles>
+            <log_query_views>0</log_query_views>
+        </default>
+    </profiles>
+</clickhouse>

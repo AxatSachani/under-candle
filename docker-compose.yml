@@ -41,11 +41,17 @@ services:
       CLICKHOUSE_USER: default
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      # Password of the limited read user API processes use (users.d/api-reader.xml).
+      CLICKHOUSE_READ_PASSWORD: ${CLICKHOUSE_READ_PASSWORD:-}
     # Published for local SQL tools only; production does not publish it.
     ports: ["127.0.0.1:8123:8123", "127.0.0.1:9000:9000"]
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - ./backend/sql:/docker-entrypoint-initdb.d:ro
+      # Quieter logging than the image's "trace" default (see the files).
+      - ./deploy/clickhouse/config.d/logging.xml:/etc/clickhouse-server/config.d/logging.xml:ro
+      - ./deploy/clickhouse/users.d/logging.xml:/etc/clickhouse-server/users.d/logging.xml:ro
+      - ./deploy/clickhouse/users.d/api-reader.xml:/etc/clickhouse-server/users.d/api-reader.xml:ro
     healthcheck:
       test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1'"]
       interval: 5s
@@ -69,6 +75,9 @@ services:
       CLICKHOUSE_HOST: clickhouse
       POSTGRES_HOST: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orderflow_dev}
+      # Reads go through the limited user, so they cannot starve the recorder's inserts.
+      CLICKHOUSE_READ_USER: api_reader
+      CLICKHOUSE_READ_PASSWORD: ${CLICKHOUSE_READ_PASSWORD:-}
       INGEST_ENABLED: "true"
       RESEARCH_PREWARM_ENABLED: "false"
     depends_on:
@@ -80,6 +89,11 @@ services:
     restart: unless-stopped
   api:
     <<: *backend
+    # API_WORKERS processes per container. Default 1: identical live requests are shared within a
+    # process only, so each extra process computes every view again and multiplies ClickHouse load
+    # (measured: 4 workers were slower than 1 when ClickHouse was the limit; docs/server-load-report.md).
+    # Raise it when ClickHouse has spare cores.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*", "--workers", "${API_WORKERS:-1}"]
     environment:
       <<: *backend-env
       INGEST_ENABLED: "false"

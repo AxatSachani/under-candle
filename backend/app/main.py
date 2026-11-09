@@ -97,7 +97,9 @@ app = FastAPI(
     docs_url=None if settings.production else "/docs", redoc_url=None, openapi_url=None if settings.production else "/openapi.json",
 )
 # Footprint responses are large, highly repetitive JSON.
-app.add_middleware(GZipMiddleware, minimum_size=1024)
+# Level 5: a 330 kB chart compresses in ~3 ms to 40 kB; the default level 9 takes ~21 ms for 36 kB,
+# paid per response on the event loop.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 # Outermost, so it times everything, compression included.
 app.add_middleware(RequestMetrics)
 
