@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LEVEL_KINDS, SIGNAL_LABELS, bookDepthSeries, cumulativeHeatmap, liquidityLevels, rowIndexOfRawPrice, swingLevels, bookRows, signalKey, formatQuantity, indexBars, indexProfile, mergeGapsForDisplay, percentile, wallThreshold, type IndexedHeatmap, type LiquidityLevel, type SwingLevel } from "./footprint-data";
 import { HELP, type Help } from "./help-text";
+import type { Liquidations } from "./derivatives-data";
 import { typingInto } from "./command-search";
 import type { Channel, CrosshairEvent } from "./chart-link";
 import { DRAWING_COLOR, DRAWING_NAMES, MAX_DRAWINGS, drawingHandles, hitDrawing, measureText, moveDrawing, newDrawingId, type ChartMap, type Drawing, type DrawingKind, type DrawingPart, type DrawingPoint, type DrawTool } from "./drawings";
@@ -18,10 +19,14 @@ const TIME_AXIS_HEIGHT = 22;
 const SUMMARY_ROW_HEIGHT = 16;
 const SUMMARY_LABELS = ["Volume", "Delta", "Delta %", "Trades", "Signals"] as const;
 const PANE_HEIGHT = 64;
-export type PaneKind = "delta" | "volume" | "cvd" | "depth";
+export type PaneKind = "delta" | "volume" | "cvd" | "depth" | "liq" | "oi";
 // Book depth pane: resting size within this fraction of the traded price, per side.
 export const DEPTH_BAND = 0.001;
-export const PANE_LABELS: Record<PaneKind, string> = { delta: "Bar delta", volume: "Volume", cvd: "Session CVD", depth: `Book depth ±${DEPTH_BAND * 100}%` };
+export const PANE_LABELS: Record<PaneKind, string> = { delta: "Bar delta", volume: "Volume", cvd: "Session CVD", depth: `Book depth ±${DEPTH_BAND * 100}%`, liq: "Liquidations", oi: "Open interest Δ" };
+// Longs liquidated (the exchange sold) and shorts liquidated (it bought): the sell and buy colours,
+// drawn as outlined diamonds so they never read as traded cells or trade bubbles.
+const LIQUIDATION_COLORS = { long: "#ef4458", short: "#16c784" } as const;
+const liquidationRadius = (usd: number) => clamp(3 + Math.sqrt(usd / 2_000), 3, 11);
 // Resting-liquidity walls labelled with their size on the liquidity map.
 const MAX_WALL_LABELS = 10;
 const SIGNAL_COLORS = { bullish: "#14a86e", bearish: "#e0435a" } as const;
@@ -263,6 +268,9 @@ export function FootprintCanvas({
   crosshair,
   chartId = "main",
   market = "",
+  liquidations = null,
+  showLiquidations = true,
+  openInterest = null,
 }: {
   bars: FootprintBar[];
   view: FootprintView;
@@ -320,6 +328,11 @@ export function FootprintCanvas({
   chartId?: string;
   /** "EXCHANGE:SYMBOL": another chart's pointer price is drawn only for the same market. */
   market?: string;
+  /** Liquidations in the window: markers on the plot (when shown) and the liquidations pane. */
+  liquidations?: Liquidations | null;
+  showLiquidations?: boolean;
+  /** Open interest per candle (same order as `bars`), for the open interest pane. */
+  openInterest?: { value: number | null; change: number | null }[] | null;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<Viewport>({
@@ -331,6 +344,8 @@ export function FootprintCanvas({
   });
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   // Hit boxes of the markers drawn in the last frame, for hover and click.
+  // Liquidation markers drawn in the last frame, for their tooltips.
+  const liquidationMarksRef = useRef<{ x: number; y: number; radius: number; order: Liquidations["orders"][number] }[]>([]);
   const markerBoxesRef = useRef<{ left: number; top: number; right: number; bottom: number; signal: OrderFlowSignal }[]>([]);
   // "◀ n signals" chips for signals outside the visible candles; a click jumps to the nearest.
   const edgeChipsRef = useRef<{ left: number; top: number; right: number; bottom: number; signal: OrderFlowSignal }[]>([]);
@@ -390,8 +405,8 @@ export function FootprintCanvas({
     return null;
   }, [indexed, livePrice]);
 
-  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market });
-  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market };
+  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market, liquidations, showLiquidations, openInterest });
+  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market, liquidations, showLiquidations, openInterest };
 
   useEffect(() => {
     if (!crosshair) return undefined;
@@ -448,7 +463,7 @@ export function FootprintCanvas({
 
   useEffect(() => {
     scheduleRef.current();
-  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings]);
+  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, liquidations, showLiquidations, openInterest]);
 
   // Another market's drawings (or none while they load): nothing half-drawn or selected carries over.
   const drawingsReady = drawings !== null;
@@ -1406,6 +1421,35 @@ export function FootprintCanvas({
       }
       context.setLineDash([]);
 
+      // Liquidations: outlined diamonds at their fill price, area proportional to value.
+      const liquidationMarks: typeof liquidationMarksRef.current = [];
+      const { liquidations: liquidationData, showLiquidations: liquidationsOn } = dataRef.current;
+      if (liquidationsOn && liquidationData) {
+        const from = firstTime + firstCandle * barSeconds * 1000;
+        const to = firstTime + lastCandle * barSeconds * 1000;
+        context.lineWidth = 1.2;
+        context.strokeStyle = "rgba(255, 255, 255, 0.85)";
+        for (const order of liquidationData.orders) {
+          if (order.time < from || order.time >= to) continue;
+          const x = xOfTime(order.time);
+          const y = yOfPrice(order.price);
+          if (y < -12 || y > plotHeight + 12) continue;
+          const radius = liquidationRadius(order.price * order.quantity);
+          context.fillStyle = order.side === "SELL" ? LIQUIDATION_COLORS.long : LIQUIDATION_COLORS.short;
+          context.beginPath();
+          context.moveTo(x, y - radius);
+          context.lineTo(x + radius, y);
+          context.lineTo(x, y + radius);
+          context.lineTo(x - radius, y);
+          context.closePath();
+          context.fill();
+          context.stroke();
+          liquidationMarks.push({ x, y, radius, order });
+        }
+        context.lineWidth = 1;
+      }
+      liquidationMarksRef.current = liquidationMarks;
+
       // User drawings, with handles and a measure label on the selected one (or the one being drawn).
       let measureLabel: { text: string; x: number; y: number } | null = null;
       for (const drawing of shownDrawings) {
@@ -1790,6 +1834,74 @@ export function FootprintCanvas({
         }
       };
 
+      // Liquidations ($ per candle: longs down, shorts up) and open interest change (with the level
+      // as text, not a second scale).
+      const drawDerivativesPane = (kind: "liq" | "oi", top: number) => {
+        const zero = top + PANE_HEIGHT / 2;
+        const barWidth = Math.max(1, Math.min(columnWidth - 2, columnWidth * 0.7));
+        const { liquidations: liquidationData, openInterest: interest } = dataRef.current;
+        const byTime = new Map((liquidationData?.bars ?? []).map((bar) => [bar.time, bar]));
+        const up: number[] = [];
+        const down: number[] = [];
+        for (let index = 0; index < count; index += 1) {
+          if (kind === "liq") {
+            const bar = byTime.get(candles[index].time.getTime());
+            up.push(bar?.shortUsd ?? 0);
+            down.push(bar?.longUsd ?? 0);
+          } else {
+            const change = interest?.[index]?.change ?? 0;
+            up.push(Math.max(0, change));
+            down.push(Math.max(0, -change));
+          }
+        }
+        let limit = 0;
+        for (let index = firstCandle; index < lastCandle; index += 1) limit = Math.max(limit, up[index], down[index]);
+        const scale = (PANE_HEIGHT / 2 - 6) / (limit || 1);
+        context.save();
+        context.beginPath();
+        context.rect(0, top + 1, plotWidth, PANE_HEIGHT - 1);
+        context.clip();
+        context.strokeStyle = "rgba(148, 163, 184, 0.22)";
+        context.beginPath();
+        context.moveTo(0, Math.round(zero) + 0.5);
+        context.lineTo(plotWidth, Math.round(zero) + 0.5);
+        context.stroke();
+        const upColor = kind === "liq" ? LIQUIDATION_COLORS.short : rgba(COLORS.ask, 0.8);
+        const downColor = kind === "liq" ? LIQUIDATION_COLORS.long : rgba(COLORS.bid, 0.8);
+        for (let index = firstCandle; index < lastCandle; index += 1) {
+          const x = xOfCandle(index) + (columnWidth - barWidth) / 2;
+          context.globalAlpha = index === focusIndex ? 1 : 0.8;
+          if (up[index]) {
+            context.fillStyle = upColor;
+            context.fillRect(x, zero - Math.max(1, up[index] * scale), barWidth, Math.max(1, up[index] * scale));
+          }
+          if (down[index]) {
+            context.fillStyle = downColor;
+            context.fillRect(x, zero, barWidth, Math.max(1, down[index] * scale));
+          }
+        }
+        context.globalAlpha = 1;
+        context.restore();
+        context.font = "9px Inter, system-ui, sans-serif";
+        context.textAlign = "left";
+        context.textBaseline = "top";
+        context.fillStyle = COLORS.axisText;
+        context.fillText(PANE_LABELS[kind].toUpperCase(), plotWidth + 8, top + 5);
+        context.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+        if (kind === "liq") {
+          const bar = candles[focusIndex] ? byTime.get(candles[focusIndex].time.getTime()) : undefined;
+          context.fillStyle = LIQUIDATION_COLORS.long;
+          context.fillText(`L ${formatUsd(bar?.longUsd ?? 0)}`, plotWidth + 8, top + 19);
+          context.fillStyle = LIQUIDATION_COLORS.short;
+          context.fillText(`S ${formatUsd(bar?.shortUsd ?? 0)}`, plotWidth + 8, top + 34);
+        } else {
+          const reading = interest?.[focusIndex];
+          context.fillStyle = COLORS.text;
+          context.fillText(reading?.value === null || reading?.value === undefined ? "—" : `${formatQuantity(reading.value)} ${unit}`, plotWidth + 8, top + 19);
+          context.fillStyle = signedColor(reading?.change ?? 0);
+          context.fillText(reading?.change === null || reading?.change === undefined ? "" : formatSigned(reading.change), plotWidth + 8, top + 34);
+        }
+      };
       const drawPane = (kind: PaneKind, top: number) => {
         const bottom = top + PANE_HEIGHT;
         context.strokeStyle = COLORS.separator;
@@ -1799,6 +1911,10 @@ export function FootprintCanvas({
         context.stroke();
         if (kind === "depth") {
           drawDepthPane(top);
+          return;
+        }
+        if (kind === "liq" || kind === "oi") {
+          drawDerivativesPane(kind, top);
           return;
         }
         const values = candles.map((candle) => (kind === "delta" ? candle.delta : kind === "volume" ? candle.volume : candle.cvd));
@@ -2312,6 +2428,20 @@ export function FootprintCanvas({
             return `Big ${order.aggressor_side.toLowerCase()} ${formatQuantity(Number(order.quantity))} ${unit} @ ${order.vwap} avg${swept} · ${time.toLocaleTimeString([], { hour12: false })} · ${order.fills} fills`;
           });
         };
+        const liquidationLines = () => {
+          let nearest: (typeof liquidationMarksRef.current)[number] | null = null;
+          for (const mark of liquidationMarksRef.current) {
+            const distance = Math.hypot(mark.x - pointer.x, mark.y - pointer.y);
+            if (distance <= mark.radius + 3 && (!nearest || distance < Math.hypot(nearest.x - pointer.x, nearest.y - pointer.y))) nearest = mark;
+          }
+          if (!nearest) return [];
+          const { order } = nearest;
+          const time = new Date(order.time);
+          return [
+            `${order.side === "SELL" ? "Long" : "Short"} liquidated ${formatQuantity(order.quantity)} ${unit} @ ${priceFormat.format(order.price)} (${formatUsd(order.price * order.quantity)})`,
+            `  ${time.toLocaleTimeString([], { hour12: false })} · Binance reports at most one a second`,
+          ];
+        };
         const bubbleLines = () => {
           let nearest: LargeOrder | null = null;
           let nearestDistance = Infinity;
@@ -2369,6 +2499,7 @@ export function FootprintCanvas({
             // Levels is about price and traded volume; the resting-book lines would only distract.
             ...(liquidityView ? [...swingInfo, ...levelInfo, ...(style === "levels" ? [] : resting), ...traded] : traded),
             ...bubbleLines(),
+            ...liquidationLines(),
             ...cellOrderLines(),
           ].filter(Boolean);
           const signalInfo = signalLines();

@@ -47,6 +47,10 @@ export const HELP = {
   delta: ["Bar delta", "Aggressive buy minus sell volume per bar. Delta against the bar's direction warns of absorption or exhaustion."],
   volume: ["Volume", "Traded volume per bar, coloured by bar direction. Confirms breakouts and highlights climactic bars."],
   cvd: ["Session CVD", "Cumulative delta since 00:00 UTC. Divergence between CVD and price shows aggression that is not moving the market."],
+  liq: ["Liquidations", "Positions closed by force, in dollars per candle: longs liquidated (forced sells) below the line, shorts liquidated (forced buys) above. Clusters mark where leverage was flushed out. Binance reports at most one liquidation per second, so these are a lower bound."],
+  oi: ["Open interest change", "How much open interest (contracts outstanding, in the coin) rose or fell in each candle. Price up with rising open interest is new positions; with falling open interest it is shorts closing. The level is printed on the right."],
+  liquidations: ["Liquidations", "Forced closes of leveraged positions, at their fill price: red diamonds are longs liquidated (the exchange sold), green ones shorts liquidated (it bought); size is the value. Binance reports at most one per market per second and keeps no history, so this is a lower bound and empty while the recorder was down."],
+  funding: ["Funding", "The perpetual's current funding rate (paid every 8 hours: positive means longs pay shorts) and the time to the next settlement. Basis is the mark price's premium over the spot index; open interest is the contracts outstanding."],
   depth: ["Book depth ±0.1%", "Resting bids and asks within 0.1% of price over time, with the imbalance. A thinning side shows where price can travel easily."],
   stats: ["Bar statistics", "Volume, delta, delta %, trades and signals per bar in a table under the chart. Values shrink to fit; hover a bar for exact numbers."],
 

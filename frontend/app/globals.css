@@ -457,7 +457,7 @@ span.market-select { display: inline-block; border: 1px solid #1f2a38; border-ra
 .last { min-width: 118px; }
 .last b, .last span, .stats b, .chip em, .side-tabs button, .live-dot { font-variant-numeric: tabular-nums; }
 /* The session column is wider: its label and three prices are the longest. */
-.stats { grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.35fr) minmax(0, 1fr) 150px; }
+.stats { grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.35fr) minmax(0, 1.1fr) minmax(0, 1fr) 150px; }
 @media (max-width: 1180px) { .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 700px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .stats .status { display: block; font-size: inherit; color: inherit; }
@@ -642,3 +642,9 @@ span.market-select { display: inline-block; border: 1px solid #1f2a38; border-ra
 .status-table .bad { color: #fca5a5; }
 @media (max-width: 900px) { .status-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .status-grid { grid-template-columns: 1fr; } .status-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .status-spark-wait { fill: #4b5a6e; font-size: 9px; font-family: inherit; }
+
+/* Liquidation swatches (legend): outlined diamonds, longs liquidated red, shorts green. */
+.legend .swatch.liq-long, .legend .swatch.liq-short { width: 7px; height: 7px; transform: rotate(45deg); border: 1px solid rgba(255, 255, 255, .85); border-radius: 1px; margin-right: 3px; }
+.legend .swatch.liq-long { background: #ef4458; }
+.legend .swatch.liq-short { background: #16c784; margin-right: 5px; }
+.colour-key .key-diamond { width: 8px; height: 8px; transform: rotate(45deg); border: 1px solid rgba(255, 255, 255, .85); border-radius: 1px; }

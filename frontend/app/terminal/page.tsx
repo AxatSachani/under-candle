@@ -15,6 +15,8 @@ import { Tour, tourSeen, type TourStep } from "../components/tour";
 import { WorkspaceMenu } from "../components/workspace-menu";
 import { Channel, type CrosshairEvent, type TradeBatch } from "../components/chart-link";
 import { SecondChart, type SplitChart } from "../components/second-chart";
+import { addLiquidation, mergeLiquidations, openInterestSeries, parseDerivatives, parseLiquidations, parseLiveDerivatives, parseLiveLiquidation, type Derivatives, type LiquidationOrder, type Liquidations, type LiveDerivatives } from "../components/derivatives-data";
+import { FundingStat } from "../components/funding-stat";
 import { currentWorkspace, parseWorkspaces, saveWorkspace, type Workspace } from "../components/workspaces";
 import { addTrade, decimalUnits, isLiveSnapshot, isoSeconds, liveBarFromSnapshot, liveBarToFootprint, liveTrade, nextLiveBar, sameCandle, type LiveBar, type LiveTrade } from "../components/live-bar";
 import { HELP, tip } from "../components/help-text";
@@ -114,7 +116,7 @@ const TAPE_LIMIT = 300;
 const TOAST_MS = 10_000;
 // v2: new defaults ($10 rows, heatmap off, delta + CVD panes); older saves are not migrated.
 const SETTINGS_KEY = "orderflow.terminal.settings.v2";
-const PANE_KINDS: PaneKind[] = ["delta", "volume", "cvd", "depth"];
+const PANE_KINDS: PaneKind[] = ["delta", "volume", "cvd", "depth", "liq", "oi"];
 // Rows per side of the grouped book (ladder, depth chart, book strip).
 const BOOK_ROW_COUNT = 60;
 const BIG_TRADE_OPTIONS = ["off", "0.5", "1", "2", "5", "10", "25", "50", "100", "250"] as const;
@@ -157,6 +159,8 @@ type Settings = {
   showProfile: boolean;
   showVwap: boolean;
   showNakedPocs: boolean;
+  /** Liquidation markers on the chart. */
+  showLiquidations: boolean;
   /** The second chart beside the main one (null: one chart). */
   split: SplitChart | null;
   /** Saved layouts, and the one applied last (null: none). */
@@ -168,7 +172,7 @@ type Settings = {
 // per-market big-trade thresholds are preferences, kept outside layouts.
 const LAYOUT_KEYS = [
   "exchange", "symbol", "interval", "aggregation", "history", "view", "chartView", "brightness", "liquidityStyle", "liquidityFilter", "levelSwing",
-  "showSignals", "showAbsorption", "signalKinds", "panes", "statsTable", "showBook", "showProfile", "showVwap", "showNakedPocs", "split",
+  "showSignals", "showAbsorption", "signalKinds", "panes", "statsTable", "showBook", "showProfile", "showVwap", "showNakedPocs", "showLiquidations", "split",
 ] as const;
 type Layout = Pick<Settings, (typeof LAYOUT_KEYS)[number]>;
 const pickLayout = (settings: Settings): Layout => Object.fromEntries(LAYOUT_KEYS.map((key) => [key, settings[key]])) as Layout;
@@ -182,7 +186,7 @@ const describeLayout = (layout: Layout) =>
 const DEFAULT_SETTINGS: Settings = {
   exchange: DEFAULT_EXCHANGE, symbol: DEFAULT_SYMBOL, interval: "5m", aggregation: "10", history: "100", view: "cluster", chartView: "footprint", brightness: 25, liquidityStyle: "heat", liquidityFilter: 0, levelSwing: 3,
   bigTrades: {}, showSignals: true, showAbsorption: false, signalKinds: SIGNAL_KINDS, notify: { sound: true, desktop: false },
-  panes: ["delta", "cvd"], statsTable: false, showBook: true, showProfile: true, showVwap: true, showNakedPocs: true,
+  panes: ["delta", "cvd"], statsTable: false, showBook: true, showProfile: true, showVwap: true, showNakedPocs: true, showLiquidations: true,
   split: null, workspaces: [], workspace: null,
 };
 
@@ -233,6 +237,7 @@ function parseSettings(stored: Partial<Settings> | null): Settings {
       showProfile: typeof stored.showProfile === "boolean" ? stored.showProfile : DEFAULT_SETTINGS.showProfile,
       showVwap: typeof stored.showVwap === "boolean" ? stored.showVwap : DEFAULT_SETTINGS.showVwap,
       showNakedPocs: typeof stored.showNakedPocs === "boolean" ? stored.showNakedPocs : DEFAULT_SETTINGS.showNakedPocs,
+      showLiquidations: typeof stored.showLiquidations === "boolean" ? stored.showLiquidations : DEFAULT_SETTINGS.showLiquidations,
       split: parseSplit(stored.split),
       workspaces: parseWorkspaces(stored.workspaces, parseLayout),
       workspace: typeof stored.workspace === "string" ? stored.workspace : null,
@@ -295,7 +300,7 @@ function beep() {
 
 type Replay = { clock: number; playing: boolean; speed: number };
 
-const PANE_CHIP_LABELS: Record<PaneKind, string> = { delta: "Delta", volume: "Volume", cvd: "CVD", depth: `Depth ±${DEPTH_BAND * 100}%` };
+const PANE_CHIP_LABELS: Record<PaneKind, string> = { delta: "Delta", volume: "Volume", cvd: "CVD", depth: `Depth ±${DEPTH_BAND * 100}%`, liq: "Liqs", oi: "OI" };
 
 /** A toggle button for a layer or pane, with its tooltip. */
 function Chip({ on, onToggle, help, count, children }: { on: boolean; onToggle: () => void; help: readonly [string, string]; count?: number; children: React.ReactNode }) {
@@ -345,6 +350,11 @@ export default function Home() {
   const [showProfile, setShowProfile] = useState(DEFAULT_SETTINGS.showProfile);
   const [showVwap, setShowVwap] = useState(DEFAULT_SETTINGS.showVwap);
   const [showNakedPocs, setShowNakedPocs] = useState(DEFAULT_SETTINGS.showNakedPocs);
+  const [showLiquidations, setShowLiquidations] = useState(DEFAULT_SETTINGS.showLiquidations);
+  const [liquidations, setLiquidations] = useState<Liquidations | null>(null);
+  const [derivatives, setDerivatives] = useState<Derivatives | null>(null);
+  // The stream's mark, funding and open interest, for the header cell only (once a second).
+  const [derivativesLive] = useState(() => new Channel<LiveDerivatives>());
   const [bookRows, setBookRows] = useState<BookRows | null>(null);
   const [brightness, setBrightness] = useState(DEFAULT_SETTINGS.brightness);
   const [liquidityStyle, setLiquidityStyle] = useState<LiquidityStyle>(DEFAULT_SETTINGS.liquidityStyle);
@@ -397,6 +407,9 @@ export default function Home() {
   const [replayTarget, setReplayTarget] = useState("");
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  // Read by the socket (which does not restart when the interval changes) to bucket liquidations.
+  const intervalMsRef = useRef(INTERVAL_SECONDS[interval] * 1000);
+  intervalMsRef.current = INTERVAL_SECONDS[interval] * 1000;
 
   const [alertRules, setAlertRules] = useState<AlertRule[]>([]);
   const [alertEvents, setAlertEvents] = useState<AlertEvent[]>([]);
@@ -477,8 +490,8 @@ export default function Home() {
   // Restore the viewer's last layout once on mount, then keep it saved. A link such as
   // /?exchange=…&interval=…&replay=<ISO time> (from the research page) opens a paused replay.
   const layout: Layout = useMemo(
-    () => ({ exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, split }),
-    [exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, split],
+    () => ({ exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, showLiquidations, split }),
+    [exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, showLiquidations, split],
   );
 
   const applySettings = useCallback((saved: Settings) => {
@@ -504,6 +517,7 @@ export default function Home() {
     setShowProfile(saved.showProfile);
     setShowVwap(saved.showVwap);
     setShowNakedPocs(saved.showNakedPocs);
+    setShowLiquidations(saved.showLiquidations);
     setSplit(saved.split);
     setWorkspaces(saved.workspaces);
     setActiveWorkspace(saved.workspace);
@@ -535,6 +549,7 @@ export default function Home() {
     setShowProfile(saved.showProfile);
     setShowVwap(saved.showVwap);
     setShowNakedPocs(saved.showNakedPocs);
+    setShowLiquidations(saved.showLiquidations);
     setSplit(saved.split);
     setWorkspaces(saved.workspaces);
     setActiveWorkspace(saved.workspace);
@@ -631,6 +646,8 @@ export default function Home() {
     setLargeOrders([]);
     setGaps([]);
     setSignals([]);
+    setLiquidations(null);
+    setDerivatives(null);
     if (replaying) {
       setTape([]);
       setTrade(null);
@@ -671,6 +688,24 @@ export default function Home() {
     // `replace` swaps the whole window's overlays; otherwise the fetched bars are merged in.
     const fetchOverlays = async (candles: number, replace: boolean, range: Range, includeGaps = replace) => {
       const requests: Promise<void>[] = [];
+      // Liquidations, open interest and funding for the same candles (optional, like the others).
+      const windowStart = replaying ? replayRange(replayRef.current.clock, seconds, limit).start : new Date(Date.now() - limit * seconds * 1000).toISOString();
+      requests.push(
+        getJson("/api/v1/liquidations", withRange(base(candles), range)).then((body) => {
+          const incoming = parseLiquidations(body);
+          if (active && incoming) setLiquidations((current) => (replace ? incoming : mergeLiquidations(current, incoming, Date.parse(windowStart))));
+        }),
+        getJson("/api/v1/derivatives", withRange(base(candles), range)).then((body) => {
+          const incoming = parseDerivatives(body);
+          if (!active || !incoming) return;
+          setDerivatives((current) => {
+            if (replace || !current) return incoming;
+            const merged = new Map(current.bars.map((bar) => [bar.time, bar]));
+            for (const bar of incoming.bars) merged.set(bar.time, bar);
+            return { before: current.before, bars: [...merged.values()].filter((bar) => bar.time >= Date.parse(windowStart)).sort((left, right) => left.time - right.time) };
+          });
+        }),
+      );
       const threshold = bigTradesRef.current;
       if (threshold !== "off") {
         const parameters = withRange(base(candles), range);
@@ -1132,6 +1167,7 @@ export default function Home() {
     let flushTimer = 0;
     // Messages are collected and applied together: one render per batch, not one per trade.
     const arrived: TapeTrade[] = [];
+    const arrivedLiquidations: LiquidationOrder[] = [];
     let latestBook: BookSnapshot | null = null;
     let latestRows: BookRows | null = null;
     health.reset();
@@ -1142,12 +1178,18 @@ export default function Home() {
       // A replay shows stored data at its clock; live prints would mix in the present.
       if (modeRef.current !== "live") {
         arrived.length = 0;
+        arrivedLiquidations.length = 0;
         latestBook = latestRows = null;
         return;
       }
       if (latestBook) setBook(latestBook);
       if (latestRows) setBookRows(latestRows);
       latestBook = latestRows = null;
+      if (arrivedLiquidations.length) {
+        const orders = arrivedLiquidations.splice(0);
+        const intervalMs = intervalMsRef.current;
+        setLiquidations((current) => orders.reduce((state, order) => addLiquidation(state, order, intervalMs), current));
+      }
       if (!arrived.length) return;
       const batch = arrived.splice(0);
       health.record(batch);
@@ -1173,7 +1215,13 @@ export default function Home() {
     };
 
     const take = (incoming: unknown) => {
-      if (isAlertEvent(incoming)) onAlert(incoming);
+      const liquidation = parseLiveLiquidation(incoming);
+      const live = liquidation ? null : parseLiveDerivatives(incoming);
+      if (liquidation) {
+        if (liquidation.exchange === exchange && liquidation.symbol === symbol) arrivedLiquidations.push(liquidation);
+      } else if (live) {
+        if (live.exchange === exchange && live.symbol === symbol && modeRef.current === "live") derivativesLive.publish(live);
+      } else if (isAlertEvent(incoming)) onAlert(incoming);
       else if (isDataChanged(incoming)) {
         if (incoming.exchange !== exchange || incoming.symbol !== symbol) return;
         liveChangedRef.current?.(incoming);
@@ -1231,7 +1279,7 @@ export default function Home() {
       window.clearTimeout(flushTimer);
       socket?.close();
     };
-  }, [exchange, symbol, aggregation, onAlert, health, tradeBus]);
+  }, [exchange, symbol, aggregation, onAlert, health, tradeBus, derivativesLive]);
 
   // The browser's clock offset to the server, for latency; re-checked as clocks drift.
   useEffect(() => {
@@ -1323,6 +1371,14 @@ export default function Home() {
   );
   const sessionRows = useMemo(() => indexProfile(profile, step), [profile, step]);
   const nakedPocs = useMemo(() => findNakedPocs(data?.session_profiles ?? [], bars, step), [data, bars, step]);
+  const openInterest = useMemo(() => (panes.includes("oi") ? openInterestSeries(bars.map((bar) => Date.parse(bar.time)), derivatives) : null), [panes, bars, derivatives]);
+  // In a replay the header shows the readings at the replay clock (the last candle's).
+  const replayDerivatives = useMemo((): LiveDerivatives | null => {
+    const bar = [...(derivatives?.bars ?? [])].reverse().find((item) => item.mark !== null && item.index !== null && item.funding !== null);
+    if (!bar) return null;
+    const interest = [...(derivatives?.bars ?? [])].reverse().find((item) => item.openInterest !== null)?.openInterest ?? null;
+    return { time: bar.time, mark: bar.mark as number, index: bar.index as number, funding: bar.funding as number, nextFunding: bar.nextFunding ?? bar.time, openInterest: interest };
+  }, [derivatives]);
   const visibleSignals = useMemo(() => signals.filter((signal) => signalKinds.includes(signal.kind)), [signals, signalKinds]);
   // On the chart: absorption follows its own layer, the other kinds the signals layer.
   const chartSignals = useMemo(
@@ -1463,6 +1519,7 @@ export default function Home() {
     { id: "layer-absorption", group: "Layers", label: "Absorption", active: showAbsorption, run: () => setShowAbsorption((value) => !value) },
     { id: "layer-vwap", group: "Layers", label: "VWAP", active: showVwap, run: () => setShowVwap((value) => !value) },
     { id: "layer-naked", group: "Layers", label: "Naked POCs", active: showNakedPocs, run: () => setShowNakedPocs((value) => !value) },
+    { id: "layer-liquidations", group: "Layers", label: "Liquidations", keywords: "liqs forced orders longs shorts", active: showLiquidations, run: () => setShowLiquidations((value) => !value) },
     { id: "layer-big", group: "Layers", label: "Big trades", keywords: "bubbles large", active: bigTrades !== "off", run: toggleBigTrades },
     { id: "layer-book", group: "Layers", label: "Live book", keywords: "depth", active: showBook, run: () => setShowBook((value) => !value) },
     { id: "layer-profile", group: "Layers", label: "Session profile", keywords: "volume profile poc", active: showProfile, run: () => setShowProfile((value) => !value) },
@@ -1585,6 +1642,7 @@ export default function Home() {
         <div {...tip(HELP.currentBar)}><label>Current bar</label><b>Vol {formatQuantity(numberOrZero(stats.latest?.volume))} · <span className={latestDelta >= 0 ? "green" : "red"}>Δ {signed(latestDelta)}</span> · {stats.latest?.trades ?? 0} trades</b></div>
         <div {...tip(HELP.loaded)}><label>Loaded {bars.length} bars</label><b>Vol {formatQuantity(stats.rangeVolume)} · <span className={stats.rangeDelta >= 0 ? "green" : "red"}>Δ {signed(stats.rangeDelta)}</span></b></div>
         <div {...tip(HELP.session)}><label>Session POC · VAH · VAL {profile && !profile.complete ? (replaying ? "(to replay time)" : "(developing)") : ""}</label><b className="gold">{priceText(profile?.poc)} · {priceText(profile?.vah)} · {priceText(profile?.val)}</b></div>
+        <FundingStat live={derivativesLive} fallback={replayDerivatives} replaying={replaying} asset={asset} />
         <div {...tip(HELP.lastPrint)}><label>Last print</label><b className={trade?.aggressor_side === "BUY" ? "green" : trade ? "red" : ""}>{trade ? `${trade.aggressor_side} ${priceText(trade.price)} × ${trade.quantity}` : "—"}</b></div>
         <div className="status" {...tip(HELP.status)}>
           <label>{replaying ? "Data · replay" : "Data feed"}</label>
@@ -1643,6 +1701,7 @@ export default function Home() {
           <Chip on={showAbsorption} onToggle={() => setShowAbsorption((value) => !value)} help={HELP.absorption} count={absorptionCount}>Absorption</Chip>
           <Chip on={showVwap} onToggle={() => setShowVwap((value) => !value)} help={HELP.vwap}>VWAP</Chip>
           <Chip on={showNakedPocs} onToggle={() => setShowNakedPocs((value) => !value)} help={HELP.nakedPocs}>Naked POCs</Chip>
+          <Chip on={showLiquidations} onToggle={() => setShowLiquidations((value) => !value)} help={HELP.liquidations}>Liquidations</Chip>
           {!(liquidityView && liquidityStyle === "levels") && (
             <span className={`chip-pair${bigTrades !== "off" ? " on" : ""}`}>
               <Chip on={bigTrades !== "off"} onToggle={toggleBigTrades} help={HELP.bigTrades}>Big trades</Chip>
@@ -1707,6 +1766,11 @@ export default function Home() {
             {tradeGaps.length > 0 && <span data-tip="No market data for ≥ 10 s: trades in that time may be missing"><i className="swatch gap" />Feed offline ({tradeGaps.length})</span>}
             {liquidityView && bookOnlyGaps > 0 && <span data-tip="The order book was not recorded for a while, but every trade was recovered by trade ID: the footprint is complete, the heatmap is not.">Book gaps ({bookOnlyGaps}, trades complete)</span>}
             {alertLevels.length > 0 && <span data-tip="Active price alerts on this market, drawn as lines."><i className="swatch alert" />Alerts ({alertLevels.length})</span>}
+            {showLiquidations && (
+              <span data-tip-title={HELP.liquidations[0]} data-tip={HELP.liquidations[1]}>
+                <i className="swatch liq-long" /><i className="swatch liq-short" />Liquidations ({liquidations?.orders.length ?? 0})
+              </span>
+            )}
             <span className="units" data-tip={`Quantities in ${asset}; times in your local time zone.`}>{asset} · {rowSizeLabel(aggregation)} rows</span>
           </div>
           {data === null ? <div className="loading">{reconnecting ? "Connecting to market data…" : `Loading ${liquidityView ? "liquidity map" : "footprint"}…`}</div> : null}
@@ -1735,6 +1799,9 @@ export default function Home() {
             showProfile={showProfile}
             showVwap={showVwap}
             nakedPocs={showNakedPocs ? nakedPocs : EMPTY_LEVELS}
+            liquidations={liquidations}
+            showLiquidations={showLiquidations}
+            openInterest={openInterest}
             chartView={chartView}
             liquidityStyle={liquidityStyle}
             liquidityFilter={liquidityFilter / 100}

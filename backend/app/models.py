@@ -56,3 +56,44 @@ class OrderBookSnapshot:
             "bids": [[str(price), str(quantity)] for price, quantity in self.bids],
             "asks": [[str(price), str(quantity)] for price, quantity in self.asks],
         }
+
+
+@dataclass(frozen=True, slots=True)
+class Liquidation:
+    """A forced (liquidation) order. side is the forced order's side: SELL closes a long that was
+    liquidated, BUY closes a short."""
+
+    event_time: datetime
+    received_at: datetime
+    exchange: str
+    symbol: str
+    side: Literal["BUY", "SELL"]
+    price: Decimal
+    avg_price: Decimal
+    quantity: Decimal
+    status: str
+    raw_payload: str
+
+    def wire(self):
+        return {
+            "type": "liquidation",
+            "event_time": self.event_time.isoformat(),
+            "exchange": self.exchange,
+            "symbol": self.symbol,
+            "side": self.side,
+            "price": str(self.avg_price or self.price),
+            "quantity": str(self.quantity),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class MarkPrice:
+    """Mark price, index price and the current funding rate (Binance pushes one a second)."""
+
+    event_time: datetime
+    exchange: str
+    symbol: str
+    mark_price: Decimal
+    index_price: Decimal
+    funding_rate: Decimal
+    next_funding_time: datetime

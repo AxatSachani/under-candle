@@ -288,11 +288,12 @@ def test_server_time_is_the_wall_clock_in_milliseconds() -> None:
 
 def test_market_socket_channels_and_the_trades_only_stream_for_a_second_chart() -> None:
     full = api.market_channels("BINANCE_USDM", "BTCUSDT", "user-1", book_rows="10")
-    assert full == ["trades:BINANCE_USDM:BTCUSDT", "data:BINANCE_USDM:BTCUSDT", "book:BINANCE_USDM:BTCUSDT", "alerts:user-1", "book:BINANCE_USDM:BTCUSDT:10"]
+    assert full == ["trades:BINANCE_USDM:BTCUSDT", "data:BINANCE_USDM:BTCUSDT", "liq:BINANCE_USDM:BTCUSDT", "deriv:BINANCE_USDM:BTCUSDT",
+                    "book:BINANCE_USDM:BTCUSDT", "alerts:user-1", "book:BINANCE_USDM:BTCUSDT:10"]
     # A row size the market does not offer just leaves the grouped book out.
-    assert api.market_channels("BINANCE_USDM", "BTCUSDT", "user-1", book_rows="0.0001") == full[:4]
+    assert api.market_channels("BINANCE_USDM", "BTCUSDT", "user-1", book_rows="0.0001") == full[:6]
     # A second chart gets the trades alone: no book stream, and no second copy of the user's alerts.
-    assert api.market_channels("BINANCE_USDM", "BTCUSDT", "user-1", book_rows="10", trades_only=True) == ["trades:BINANCE_USDM:BTCUSDT", "data:BINANCE_USDM:BTCUSDT"]
+    assert api.market_channels("BINANCE_USDM", "BTCUSDT", "user-1", book_rows="10", trades_only=True) == ["trades:BINANCE_USDM:BTCUSDT", "data:BINANCE_USDM:BTCUSDT", "liq:BINANCE_USDM:BTCUSDT"]
 
 
 def test_reads_go_through_the_limited_clickhouse_user_when_configured(monkeypatch) -> None:

@@ -30,6 +30,7 @@ from ..footprint import supported_aggregations
 from ..markets import Market
 from ..models import OrderBookSnapshot, Trade
 from ..storage import Storage
+from .binance_derivatives import BinanceDerivatives
 from .orderbook import UNIT, BookGap, LocalOrderBook
 from .validation import book_problem
 
@@ -84,6 +85,8 @@ class BinanceFeed:
         self.storage = storage
         self.market = market
         self.http: aiohttp.ClientSession | None = None
+        self.derivatives = BinanceDerivatives(storage, market, lambda: self.http)
+        self.derivatives_connected = False
         # Highest aggregate ID stored. Live IDs at or below it are duplicates; a jump above
         # it queues the missing range for backfill. Backfill ranges always lie below it.
         self.last_id: int | None = None
@@ -432,6 +435,8 @@ class BinanceFeed:
                         payload = envelope.get("data", envelope) if isinstance(envelope, dict) else envelope
                         if kind == "trades":
                             await self.handle_trade(payload)
+                        elif kind == "derivatives":
+                            await self.derivatives.handle(payload)
                         else:
                             await self.handle_depth(payload)
             except asyncio.CancelledError:
@@ -461,6 +466,14 @@ class BinanceFeed:
             asyncio.create_task(self._book_emitter()),
             asyncio.create_task(self._stream(f"{settings.binance_book_ws_url}?streams={symbol}@depth@100ms", "book")),
         ]
+        if settings.binance_derivatives_enabled:
+            # Liquidations and mark price/funding on their own connection (the market endpoint
+            # serves both); open interest and funding settlements over REST.
+            self.tasks += [
+                asyncio.create_task(self._stream(f"{settings.binance_trades_ws_url}?streams={symbol}@forceOrder/{symbol}@markPrice@1s", "derivatives")),
+                asyncio.create_task(self.derivatives.open_interest_loop()),
+                asyncio.create_task(self.derivatives.funding_loop()),
+            ]
         try:
             await asyncio.gather(*self.tasks)
         finally:
@@ -504,6 +517,8 @@ class BinanceFeed:
             "gaps_detected": self.gaps_detected,
             "backfilled": self.backfilled,
             "backfill_pending_ranges": len(self.backfill_ranges),
+            "derivatives_connected": self.derivatives_connected,
+            "derivatives": self.derivatives.status(),
             "backfill_missing_ids": self.backfill_missing_ids,
             "backfill_errors": self.backfill_errors,
             "price_tick_verified": self.tick_verified,

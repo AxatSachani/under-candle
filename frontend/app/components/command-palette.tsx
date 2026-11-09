@@ -95,7 +95,7 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
   );
 }
 
-type Swatch = { color: string; label: string; shape?: "box" | "ring" | "line" | "split" };
+type Swatch = { color: string; label: string; shape?: "box" | "ring" | "line" | "split" | "diamond" };
 const COLOUR_KEY: Swatch[] = [
   { color: "#16c784", label: "Aggressive buys (lifting the ask); bold = imbalance" },
   { color: "#ef4458", label: "Aggressive sells (hitting the bid); bold = imbalance" },
@@ -106,6 +106,8 @@ const COLOUR_KEY: Swatch[] = [
   { color: "rgba(255, 150, 60, .75)", label: "Live book: resting asks" },
   { color: "#14a86e", label: "Bullish signal (A absorption, E exhaustion, T trapped, S sweep, D divergence)" },
   { color: "#e0435a", label: "Bearish signal" },
+  { color: "#ef4458", label: "Long liquidated (diamond; size = value)", shape: "diamond" },
+  { color: "#16c784", label: "Short liquidated (diamond)", shape: "diamond" },
 ];
 
 /** Every keyboard shortcut, the chart's mouse gestures and what the colours mean. */

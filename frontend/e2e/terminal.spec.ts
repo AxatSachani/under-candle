@@ -98,3 +98,18 @@ test("drawing a horizontal line saves it for the market", async ({ page }) => {
   expect(body.drawings[0].kind).toBe("hline");
   await expect(page.getByRole("button", { name: "Delete the selected drawing" })).toBeEnabled();
 });
+
+test("liquidations, open interest and funding", async ({ page }) => {
+  await page.setViewportSize({ width: 1512, height: 900 });
+  await mockBackend(page, { settings: { panes: ["liq", "oi"] } });
+  await page.goto("/terminal");
+  await chartReady(page);
+  await expect(page.locator(".legend")).toContainText("Liquidations (3)");
+  // The header follows the stream: funding, time to settlement (2 h at the frozen clock) and open interest.
+  const funding = page.locator(".stats > div", { hasText: "Funding · OI" });
+  await expect(funding).toContainText("+0.0100%");
+  await expect(funding).toContainText("1h 59m");
+  await expect(funding).toContainText("81,612");
+  await expectFitsWidth(page);
+  await expect(page).toHaveScreenshot("liquidations-oi.png");
+});
