@@ -145,6 +145,18 @@ async def require_user(request: Request) -> User:
     return user
 
 
+def is_admin(user: User) -> bool:
+    return user.role == "admin" or user.email.strip().lower() in {entry.strip().lower() for entry in settings.admin_emails.split(",") if entry.strip()}
+
+
+async def require_admin(request: Request) -> User:
+    """FastAPI dependency: a signed-in admin (role 'admin' or listed in ADMIN_EMAILS), or 403."""
+    user = await require_user(request)
+    if not is_admin(user):
+        raise HTTPException(status_code=403, detail="admins only")
+    return user
+
+
 async def upsert_google_user(pool, claims: dict[str, Any]) -> tuple[str, str]:
     row = await pool.fetchrow(
         """

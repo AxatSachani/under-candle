@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     # Optional private-beta gate: comma-separated emails and/or @domains. Empty = any
     # verified Google account.
     auth_allowed_emails: str = ""
+    # Accounts that may open the status page (comma-separated emails), besides role 'admin'.
+    admin_emails: str = ""
     # Research requests per user per minute (they scan up to months of trades).
     research_rate_per_minute: int = 20
     # Signs cached research bars in Redis; set it in production so every API process shares

@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from collections.abc import Callable
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -17,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSock
 from .config import settings
 from . import bar_cache
 from .live import Subscriber, shared_when_live
+from .metrics import METRICS
 from .markets import DEFAULT_EXCHANGE, DEFAULT_SYMBOL, MARKETS, Market, market_for
 from .signals import HIGHER_TIMEFRAME, Signal, SignalBar, SignalParameters, detect_signals
 from .footprint import (
@@ -117,12 +119,12 @@ class PreciseClient:
     def query(self, sql: str, parameters: dict | None = None, **kwargs: Any) -> Any:
         if parameters:
             parameters = {key: DT64Param(value) if isinstance(value, datetime) else value for key, value in parameters.items()}
-        return self.inner.query(sql, parameters=parameters, **kwargs)
+        return _timed(self.inner.query, sql, parameters, kwargs)
 
     def raw_query(self, sql: str, parameters: dict | None = None, **kwargs: Any) -> bytes:
         if parameters:
             parameters = {key: DT64Param(value) if isinstance(value, datetime) else value for key, value in parameters.items()}
-        return self.inner.raw_query(sql, parameters=parameters, **kwargs)
+        return _timed(self.inner.raw_query, sql, parameters, kwargs)
 
 
     def insert(self, *args: Any, **kwargs: Any) -> Any:
@@ -130,6 +132,18 @@ class PreciseClient:
 
     def close(self) -> None:
         self.inner.close()
+
+
+def _timed(run: Callable[..., Any], sql: str, parameters: dict | None, kwargs: dict[str, Any]) -> Any:
+    """Every read query is counted and timed for the status page (see metrics.py)."""
+    started = time.perf_counter()
+    ok = False
+    try:
+        result = run(sql, parameters=parameters, **kwargs)
+        ok = True
+        return result
+    finally:
+        METRICS.observe_query(time.perf_counter() - started, ok)
 
 
 class SharedClient(PreciseClient):
@@ -1821,6 +1835,8 @@ async def market_socket(
 
     tasks: list[asyncio.Task[None]] = []
     hub.add(subscriber)
+    METRICS.sockets_open += 1
+    METRICS.sockets_opened += 1
     try:
         await ws.send_json({"type": "subscribed", "channels": channels})
         tasks = [asyncio.create_task(hub.pump(subscriber, ws.send_text)), asyncio.create_task(watch_disconnect())]
@@ -1829,12 +1845,14 @@ async def market_socket(
             error = None if task.cancelled() else task.exception()
             if isinstance(error, OverflowError):
                 # Too far behind to catch up: the client reconnects and reloads.
+                METRICS.socket_overflows += 1
                 await ws.close(code=1013)
             elif error is not None and not isinstance(error, WebSocketDisconnect):
                 raise error
     except WebSocketDisconnect:
         pass
     finally:
+        METRICS.sockets_open -= 1
         hub.remove(subscriber)
         for task in tasks:
             task.cancel()

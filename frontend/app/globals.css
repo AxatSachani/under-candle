@@ -599,3 +599,46 @@ span.market-select { display: inline-block; border: 1px solid #1f2a38; border-ra
 .second-chart-note { color: #6b7a90; font-size: 10px; }
 .second-chart-close { margin-left: auto; width: 22px; height: 22px; border: 1px solid #263244; border-radius: 5px; background: #0b1119; color: #a3b1c4; font-size: 13px; line-height: 1; cursor: pointer; }
 .second-chart-close:hover { color: #e2e8f0; background: #172131; }
+
+/* System status (admins) */
+.status-page { max-width: 1400px; margin: 0 auto; padding: 14px 16px 28px; display: flex; flex-direction: column; gap: 14px; color: #c3cfdd; }
+.status-head h1 { margin: 8px 0 2px; font-size: 22px; color: #f1f5f9; }
+.status-head p { margin: 0; font-size: 12px; }
+.status-note { margin: 0; padding: 12px 14px; border: 1px solid #243244; border-radius: 8px; background: #0e1620; font-size: 13px; }
+.status-note.warn { border-color: #6b4a12; color: #f5c46b; }
+.status-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.status-tiles > div { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid #1f2a38; border-radius: 8px; background: #0c121a; }
+.status-tiles span { font-size: 10px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: #6b7a90; }
+.status-tiles b { font-size: 22px; color: #f1f5f9; font-variant-numeric: tabular-nums; }
+.status-tiles b small { font-size: 12px; color: #8b98aa; font-weight: 600; }
+.status-tiles > div > small { font-size: 11px; color: #7d8ca1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-tiles > .warn b { color: #f5c46b; }
+.status-tiles > .bad b { color: #fca5a5; }
+.status-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap: 10px; }
+.status-card { display: grid; align-content: start; gap: 10px; padding: 12px 14px; border: 1px solid #1f2a38; border-radius: 10px; background: #0c121a; min-width: 0; }
+.status-card header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11px; }
+.status-role { padding: 2px 8px; border-radius: 5px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; background: #172131; color: #cbd5e1; }
+.status-role.ingester { background: rgba(34, 201, 139, .14); color: #4ade9b; }
+.status-role.research { background: rgba(139, 92, 246, .16); color: #b49cfa; }
+.status-pill { margin-left: auto; padding: 2px 8px; border-radius: 999px; border: 1px solid #1f4a3a; color: #4ade9b; font-variant-numeric: tabular-nums; }
+.status-pill.warn { border-color: #6b4a12; color: #f5c46b; }
+.status-pill.bad { border-color: #7f1d1d; color: #fca5a5; }
+.status-sparks { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.status-spark { display: grid; grid-template-columns: auto; gap: 2px; color: #38bdf8; }
+.status-spark.warn { color: #f5b942; }
+.status-spark span { font-size: 10px; color: #6b7a90; text-transform: uppercase; letter-spacing: .08em; font-weight: 700; }
+.status-spark b { font-size: 13px; color: #e2e9f2; font-variant-numeric: tabular-nums; }
+.status-spark b small { font-size: 10px; color: #7d8ca1; font-weight: 600; }
+.status-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 14px; margin: 0; }
+.status-facts div { display: grid; gap: 1px; }
+.status-facts dt { font-size: 10px; color: #6b7a90; text-transform: uppercase; letter-spacing: .08em; font-weight: 700; }
+.status-facts dd { margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.status-table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.status-table th { text-align: left; font-size: 10px; color: #6b7a90; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; padding: 4px 6px; border-bottom: 1px solid #1c2735; }
+.status-table td { padding: 4px 6px; border-bottom: 1px solid #121a25; }
+.status-table td.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #a3b1c4; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-table .ok { color: #4ade9b; }
+.status-table .warn, .status-facts .warn { color: #f5c46b; }
+.status-table .bad { color: #fca5a5; }
+@media (max-width: 900px) { .status-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .status-grid { grid-template-columns: 1fr; } .status-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.status-spark-wait { fill: #4b5a6e; font-size: 9px; font-family: inherit; }

@@ -1,0 +1,108 @@
+/**
+ * A fixed backend for screenshot tests: recorded responses of one past window
+ * (fixtures/, from backend/scripts/capture_fixtures.py), a frozen clock at its end, and a
+ * WebSocket that sends that window's last trades once. Nothing reaches a real server.
+ */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import type { Page, Route } from "@playwright/test";
+
+const FIXTURES = path.join(__dirname, "fixtures");
+const cache = new Map<string, unknown>();
+export const fixture = <T = unknown>(name: string): T => {
+  if (!cache.has(name)) cache.set(name, JSON.parse(readFileSync(path.join(FIXTURES, `${name}.json`), "utf8")));
+  return cache.get(name) as T;
+};
+
+const windowInfo = () => fixture<{ end: string; symbol: string; exchange: string; rows: string }>("window");
+/** The moment the tests run at: just after the recorded window. */
+export const fixedNow = () => new Date(Date.parse(windowInfo().end) + 20_000);
+
+export type MockOptions = {
+  /** Stored terminal settings (merged over the defaults the terminal fills in). */
+  settings?: Record<string, unknown>;
+  /** Response of /api/v1/admin/metrics; 403 when absent. */
+  metrics?: unknown;
+  /** Leave the first-run tour closed (default true). */
+  tourSeen?: boolean;
+};
+
+const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+
+export async function mockBackend(page: Page, options: MockOptions = {}): Promise<void> {
+  const { end, exchange, symbol, rows } = windowInfo();
+  const settings = { exchange, symbol, interval: "5m", aggregation: rows, history: "100", ...options.settings };
+  await page.clock.setFixedTime(fixedNow());
+  // The page middleware sends visitors without a session cookie to sign-in; the API is mocked,
+  // so any placeholder value will do.
+  await page.context().addCookies([{ name: "ofi_session", value: "e2e-placeholder", url: "http://127.0.0.1:3100" }]);
+  if (options.tourSeen !== false) {
+    await page.addInitScript(() => {
+      try {
+        window.localStorage.setItem("orderflow.terminal.tour.v1", "seen");
+      } catch {
+        // Storage blocked: the tour shows, and the test sees it.
+      }
+    });
+  }
+
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    const query = url.searchParams;
+    const interval = query.get("interval") === "15m" ? "15m" : "5m";
+    const method = route.request().method();
+    switch (url.pathname) {
+      case "/api/v1/auth/me":
+        return json(route, { user: { id: "test-user", email: "trader@example.test", name: "Test Trader", picture_url: "", role: "user" } });
+      case "/api/v1/me/settings":
+        return json(route, method === "GET" ? { settings, updated_at: end } : { settings: route.request().postDataJSON(), updated_at: end });
+      case "/api/v1/markets":
+        return json(route, fixture("markets"));
+      case "/api/v1/footprint": {
+        const body = fixture<{ bars: unknown[] }>(`footprint-${interval}`);
+        const candles = Number(query.get("candles") ?? body.bars.length);
+        return json(route, { ...body, bars: body.bars.slice(-candles) });
+      }
+      // No live snapshot: the terminal falls back to re-reading the newest candles.
+      case "/api/v1/footprint/live":
+        return json(route, { detail: "Not Found" }, 404);
+      case "/api/v1/heatmap":
+        return json(route, fixture("heatmap-5m"));
+      case "/api/v1/signals":
+        return json(route, fixture(`signals-${interval}`));
+      case "/api/v1/trades/large":
+        return json(route, fixture("large-5m"));
+      case "/api/v1/feed/gaps":
+        return json(route, fixture("gaps-5m"));
+      case "/api/v1/trades/recent":
+        return json(route, fixture("trades-recent"));
+      case "/api/v1/orderbook/latest":
+        return json(route, fixture("orderbook"));
+      case "/api/v1/alerts/rules":
+        return json(route, { rules: [] });
+      case "/api/v1/alerts/events":
+        return json(route, { events: [] });
+      case "/api/v1/time":
+        return json(route, { server_ms: fixedNow().getTime() });
+      case "/api/v1/admin/metrics":
+        return options.metrics ? json(route, options.metrics) : json(route, { detail: "admins only" }, 403);
+      default:
+        if (url.pathname.startsWith("/api/v1/me/drawings/")) return json(route, method === "GET" ? { drawings: [], updated_at: null } : { drawings: route.request().postDataJSON().drawings, updated_at: end });
+        return json(route, { detail: "Not Found" }, 404);
+    }
+  });
+
+  // The stream: subscribed, then the window's last trades in one batch, then quiet.
+  await page.routeWebSocket("**/ws/market**", (socket) => {
+    const trades = fixture<{ trades: Record<string, unknown>[] }>("trades-recent").trades.slice(0, 40).reverse();
+    socket.send(JSON.stringify({ type: "subscribed", channels: [] }));
+    socket.send(JSON.stringify({ type: "batch", items: trades.map((trade, index) => ({ ...trade, id: 1_000_000 + index })) }));
+  });
+}
+
+/** Waits until the chart has drawn the recorded bars and the page has settled. */
+export async function chartReady(page: Page): Promise<void> {
+  await page.waitForSelector(".chart-wrap canvas");
+  await page.waitForFunction(() => !document.querySelector(".chart-panel .loading"));
+  await page.waitForTimeout(600);
+}
