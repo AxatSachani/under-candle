@@ -171,3 +171,36 @@ def test_depth_events_for_other_symbols_are_rejected() -> None:
     feed = BinanceFeed(BookStorage(), MARKET)
     asyncio.run(feed.handle_depth({**depth_event(1, 2, 0), "s": "ETHUSDT"}))
     assert feed.books_rejected == 1
+
+
+def test_spot_trades_are_stored_but_never_published_and_backfills_are_announced_for_the_perp(monkeypatch) -> None:
+    from app.markets import SPOT_EXCHANGE
+    from app.providers.binance_spot import BinanceSpotTrades
+
+    async def run() -> None:
+        storage = FakeStorage()
+        feed = BinanceSpotTrades(storage, MARKET)
+        assert feed.market.exchange == SPOT_EXCHANGE and feed.market.symbol == MARKET.symbol
+        await feed.handle_trade(agg(10))
+        await feed.handle_trade(agg(11))
+        assert [trade.exchange for trade in storage.trades] == [SPOT_EXCHANGE, SPOT_EXCHANGE]
+        assert storage.live == [False, False], "spot is a reference series: no live fan-out, no alert listeners"
+        # A gap is still exact and queued for backfill by ID, like the perpetual's.
+        await feed.handle_trade(agg(14))
+        assert list(feed.backfill_ranges) == [(12, 13)]
+
+        async def fake_fetch(**parameters):
+            return [agg(12, rest=True), agg(13, rest=True)]
+
+        async def no_sleep(_seconds):
+            return None
+
+        monkeypatch.setattr(feed, "fetch_agg_trades", fake_fetch)
+        monkeypatch.setattr("app.providers.binance.asyncio.sleep", no_sleep)
+        await feed.backfill(12, 13)
+        # The perpetual's charts show the spot CVD, so that is the market the change is announced for.
+        assert storage.changed[0][:2] == (MARKET.exchange, MARKET.symbol)
+        status = feed.status()
+        assert "orderbook" not in status and status["reference_for"] == MARKET.id
+
+    asyncio.run(run())

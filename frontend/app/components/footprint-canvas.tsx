@@ -19,10 +19,12 @@ const TIME_AXIS_HEIGHT = 22;
 const SUMMARY_ROW_HEIGHT = 16;
 const SUMMARY_LABELS = ["Volume", "Delta", "Delta %", "Trades", "Signals"] as const;
 const PANE_HEIGHT = 64;
-export type PaneKind = "delta" | "volume" | "cvd" | "depth" | "liq" | "oi";
+export type PaneKind = "delta" | "volume" | "cvd" | "depth" | "liq" | "oi" | "spot";
 // Book depth pane: resting size within this fraction of the traded price, per side.
 export const DEPTH_BAND = 0.001;
-export const PANE_LABELS: Record<PaneKind, string> = { delta: "Bar delta", volume: "Volume", cvd: "Session CVD", depth: `Book depth ±${DEPTH_BAND * 100}%`, liq: "Liquidations", oi: "Open interest Δ" };
+export const PANE_LABELS: Record<PaneKind, string> = { delta: "Bar delta", volume: "Volume", cvd: "Session CVD", depth: `Book depth ±${DEPTH_BAND * 100}%`, liq: "Liquidations", oi: "Open interest Δ", spot: "Spot vs perp CVD" };
+// The two venues' CVD lines: blue perpetual, pink spot (clear of the buy/sell greens and reds).
+const VENUE_COLORS = { perp: "#60a5fa", spot: "#f472b6" } as const;
 // Longs liquidated (the exchange sold) and shorts liquidated (it bought): the sell and buy colours,
 // drawn as outlined diamonds so they never read as traded cells or trade bubbles.
 const LIQUIDATION_COLORS = { long: "#ef4458", short: "#16c784" } as const;
@@ -271,6 +273,7 @@ export function FootprintCanvas({
   liquidations = null,
   showLiquidations = true,
   openInterest = null,
+  spotPerp = null,
 }: {
   bars: FootprintBar[];
   view: FootprintView;
@@ -333,6 +336,8 @@ export function FootprintCanvas({
   showLiquidations?: boolean;
   /** Open interest per candle (same order as `bars`), for the open interest pane. */
   openInterest?: { value: number | null; change: number | null }[] | null;
+  /** Spot and perpetual CVD per candle (same order as `bars`), for the spot vs perp pane. */
+  spotPerp?: { perp: number | null; spot: number | null; sessionStart: number }[] | null;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<Viewport>({
@@ -405,8 +410,8 @@ export function FootprintCanvas({
     return null;
   }, [indexed, livePrice]);
 
-  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market, liquidations, showLiquidations, openInterest });
-  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market, liquidations, showLiquidations, openInterest };
+  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market, liquidations, showLiquidations, openInterest, spotPerp });
+  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market, liquidations, showLiquidations, openInterest, spotPerp };
 
   useEffect(() => {
     if (!crosshair) return undefined;
@@ -463,7 +468,7 @@ export function FootprintCanvas({
 
   useEffect(() => {
     scheduleRef.current();
-  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, liquidations, showLiquidations, openInterest]);
+  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, liquidations, showLiquidations, openInterest, spotPerp]);
 
   // Another market's drawings (or none while they load): nothing half-drawn or selected carries over.
   const drawingsReady = drawings !== null;
@@ -1902,6 +1907,77 @@ export function FootprintCanvas({
           context.fillText(reading?.change === null || reading?.change === undefined ? "" : formatSigned(reading.change), plotWidth + 8, top + 34);
         }
       };
+      // Spot vs perpetual CVD: both lines on one scale (both in the coin), broken at each session.
+      const drawSpotPerpPane = (top: number) => {
+        const bottom = top + PANE_HEIGHT;
+        const series = dataRef.current.spotPerp ?? [];
+        let low = Infinity;
+        let high = -Infinity;
+        for (let index = firstCandle; index < lastCandle; index += 1) {
+          for (const value of [series[index]?.perp, series[index]?.spot]) {
+            if (value === null || value === undefined) continue;
+            low = Math.min(low, value);
+            high = Math.max(high, value);
+          }
+        }
+        if (!Number.isFinite(low)) {
+          low = -1;
+          high = 1;
+        }
+        const range = high - low || 1;
+        const yOf = (value: number) => bottom - 8 - ((value - low) / range) * (PANE_HEIGHT - 18);
+        context.save();
+        context.beginPath();
+        context.rect(0, top + 1, plotWidth, PANE_HEIGHT - 1);
+        context.clip();
+        if (low <= 0 && high >= 0) {
+          context.strokeStyle = "rgba(148, 163, 184, 0.25)";
+          context.setLineDash([2, 3]);
+          context.beginPath();
+          context.moveTo(0, Math.round(yOf(0)) + 0.5);
+          context.lineTo(plotWidth, Math.round(yOf(0)) + 0.5);
+          context.stroke();
+          context.setLineDash([]);
+        }
+        context.lineWidth = 1.5;
+        for (const venue of ["perp", "spot"] as const) {
+          context.strokeStyle = VENUE_COLORS[venue];
+          context.beginPath();
+          let drawing = false;
+          for (let index = Math.max(firstCandle - 1, 0); index < Math.min(lastCandle + 1, series.length); index += 1) {
+            const point = series[index];
+            const value = point?.[venue];
+            const joined = drawing && series[index - 1]?.sessionStart === point?.sessionStart;
+            if (value === null || value === undefined) {
+              drawing = false;
+              continue;
+            }
+            const x = xOfCandle(index) + columnWidth / 2;
+            if (joined) context.lineTo(x, yOf(value));
+            else context.moveTo(x, yOf(value));
+            drawing = true;
+          }
+          context.stroke();
+        }
+        context.lineWidth = 1;
+        context.restore();
+        context.font = "9px Inter, system-ui, sans-serif";
+        context.textAlign = "left";
+        context.textBaseline = "top";
+        context.fillStyle = COLORS.axisText;
+        context.fillText(PANE_LABELS.spot.toUpperCase(), plotWidth + 8, top + 5);
+        const focused = series[focusIndex];
+        context.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+        context.fillStyle = VENUE_COLORS.perp;
+        context.fillText(`PERP ${focused?.perp === null || focused?.perp === undefined ? "—" : formatSigned(focused.perp)}`, plotWidth + 8, top + 19);
+        context.fillStyle = VENUE_COLORS.spot;
+        context.fillText(`SPOT ${focused?.spot === null || focused?.spot === undefined ? "—" : formatSigned(focused.spot)}`, plotWidth + 8, top + 34);
+        if (focused && focused.perp !== null && focused.spot !== null) {
+          context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+          context.fillStyle = COLORS.axisText;
+          context.fillText(`gap ${formatSigned(focused.spot - focused.perp)}`, plotWidth + 8, top + 49);
+        }
+      };
       const drawPane = (kind: PaneKind, top: number) => {
         const bottom = top + PANE_HEIGHT;
         context.strokeStyle = COLORS.separator;
@@ -1915,6 +1991,10 @@ export function FootprintCanvas({
         }
         if (kind === "liq" || kind === "oi") {
           drawDerivativesPane(kind, top);
+          return;
+        }
+        if (kind === "spot") {
+          drawSpotPerpPane(top);
           return;
         }
         const values = candles.map((candle) => (kind === "delta" ? candle.delta : kind === "volume" ? candle.volume : candle.cvd));

@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     binance_rest_url: str = "https://fapi.binance.com"
     # Liquidations, mark price and funding, open interest (providers/binance_derivatives.py).
     binance_derivatives_enabled: bool = True
+    # Spot trades of the same symbols, for spot vs perpetual CVD (providers/binance_spot.py).
+    binance_spot_enabled: bool = True
+    binance_spot_ws_url: str = "wss://stream.binance.com:9443/stream"
+    binance_spot_rest_url: str = "https://api.binance.com"
     binance_book_levels: int = 20
     binance_book_ms: int = 500
     # The whole local book is stored in $1 rows this often (heatmap/ladder at rows >= $1).

@@ -69,3 +69,18 @@ test("times without an offset are read as UTC, not local time", () => {
   assert.equal(parsed?.bars[0].nextFunding, Date.UTC(2026, 10, 9, 16));
   assert.equal(parseDerivatives({ bars: [{ time: "2026-11-09T14:00:00+05:30" }] })?.bars[0].time, Date.UTC(2026, 10, 9, 8, 30));
 });
+
+test("spot vs perp CVD: parsed, merged by candle and aligned to the chart's candles", async () => {
+  const { mergeSpotPerp, parseSpotPerp, spotPerpSeries } = await import("../app/components/derivatives-data.ts");
+  const first = parseSpotPerp({ spot_since: new Date(t(2)).toISOString(), bars: [
+    { time: new Date(t(0)).toISOString(), perp_delta: "5", spot_delta: null, perp_cvd: "25", spot_cvd: null },
+    { time: new Date(t(5)).toISOString(), perp_delta: "-2", spot_delta: "3", perp_cvd: "23", spot_cvd: "2" },
+  ] })!;
+  assert.equal(first.spotSince, t(2));
+  assert.deepEqual(first.bars[0], { time: t(0), perpDelta: 5, spotDelta: null, perpCvd: 25, spotCvd: null });
+  const recent = parseSpotPerp({ bars: [{ time: new Date(t(5)).toISOString(), perp_delta: "-1", spot_delta: "4", perp_cvd: "24", spot_cvd: "3" }, { time: new Date(t(10)).toISOString(), perp_delta: "0", spot_delta: "0", perp_cvd: "24", spot_cvd: "3" }] })!;
+  const merged = mergeSpotPerp(first, recent, t(0));
+  assert.deepEqual(merged.bars.map((bar) => [bar.time, bar.perpCvd, bar.spotCvd]), [[t(0), 25, null], [t(5), 24, 3], [t(10), 24, 3]]);
+  assert.equal(merged.spotSince, t(2)); // kept when a newer read does not repeat it
+  assert.deepEqual(spotPerpSeries([t(0), t(5), t(15)], merged).map((point) => [point.perp, point.spot]), [[25, null], [24, 3], [null, null]]);
+});

@@ -74,3 +74,24 @@ def test_open_interest_and_funding_take_each_candles_last_reading(database) -> N
     assert [value for _, value in bars] == [Decimal("80100"), Decimal("80300")]  # the last reading in each candle, live or history
     assert [(mark, index, rate) for _, mark, index, rate, _ in marks] == [(Decimal("74050"), Decimal("74060"), Decimal("0.00012")), (Decimal("74100"), Decimal("74090"), Decimal("0.00013"))]
     assert [(rate, mark) for _, rate, mark in settlements] == [(Decimal("0.0001"), Decimal("74080"))]
+
+
+def test_flow_per_candle_equals_raw_trades_exactly() -> None:
+    """Rollup minutes plus raw edges sum to exactly what the raw trades give, per candle, for a
+    window that starts and ends mid-minute (so both paths are used)."""
+    import app.api as api
+    from app.derivatives_api import query_flow
+
+    end = datetime.now(timezone.utc).replace(second=17, microsecond=250_000) - timedelta(minutes=3)
+    start = end - timedelta(minutes=47, seconds=31)
+    flow = query_flow(exchanges=("BINANCE_USDM",), symbol="BTCUSDT", start=start, end=end, seconds=300)
+    raw = api.client().query(
+        """SELECT toDateTime(toStartOfInterval(event_time, INTERVAL 300 SECOND), 'UTC') AS bucket,
+                  sumIf(quantity, aggressor_side = 'SELL'), sumIf(quantity, aggressor_side = 'BUY')
+           FROM trades WHERE exchange = 'BINANCE_USDM' AND symbol = 'BTCUSDT'
+             AND event_time >= {start:DateTime64(3, 'UTC')} AND event_time < {end:DateTime64(3, 'UTC')}
+           GROUP BY bucket ORDER BY bucket""",
+        parameters={"start": start, "end": end},
+    ).result_rows
+    assert raw, "no recorded trades in the window"
+    assert [(bucket, sold, bought) for _, bucket, sold, bought in flow] == [(bucket.replace(tzinfo=timezone.utc), Decimal(sold), Decimal(bought)) for bucket, sold, bought in raw]

@@ -113,3 +113,12 @@ test("liquidations, open interest and funding", async ({ page }) => {
   await expectFitsWidth(page);
   await expect(page).toHaveScreenshot("liquidations-oi.png");
 });
+
+test("spot vs perp CVD pane", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await mockBackend(page, { settings: { panes: ["spot", "cvd"] } });
+  await page.goto("/terminal");
+  await chartReady(page);
+  await expectFitsWidth(page);
+  await expect(page.locator(".chart-panel canvas.chart")).toHaveScreenshot("spot-perp-cvd.png");
+});

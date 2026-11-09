@@ -115,6 +115,10 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
   start, from where the stored history ends) and funding settlements (90 days, re-checked every
   10 minutes). Binance reports at most one liquidation per market per second and keeps no
   liquidation history: those totals are a lower bound, and a recorder outage leaves them empty.
+- **Spot reference trades** (`BINANCE_SPOT_ENABLED`, default on): Binance spot trades of each
+  perpetual's symbol, stored in `trades` as exchange `BINANCE_SPOT` (gaps re-fetched by ID like the
+  perpetual's), for the spot vs perp CVD pane. Not a market: no chart, alerts or live fan-out.
+  Roughly doubles trade storage.
 
 ## 6. Security model
 

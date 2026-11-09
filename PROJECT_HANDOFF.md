@@ -492,6 +492,12 @@ Measured and explained in `docs/server-load-report.md` parts 2 and 3.
 - **API (`derivatives_api.py`):** `/api/v1/liquidations` (orders newest first with `min_usd`, per-candle long/short quantity, USD and count, a `coverage` note) and `/api/v1/derivatives` (per candle: last open interest, mark, index, funding, next funding; `open_interest_before`; settlements). Both `@live_shared`; all times UTC (ClickHouse returns buckets without a zone: `_utc`).
 - **Terminal:** liquidation diamonds on the chart (red = long liquidated, green = short; size by value; tooltip), the Liquidations layer chip (saved, in layouts), panes `liq` (USD per candle, longs down) and `oi` (change per candle, level as text), the header's Funding · OI cell (`funding-stat.tsx`: live from `deriv:`, countdown, basis and OI in its tooltip; replay values from the bars), colour key entries. Data logic in `components/derivatives-data.ts` (zone-less times read as UTC).
 
+### 6.15 Category 4: spot vs perpetual CVD (same branch, 2026-11-09)
+
+- **Recording (`providers/binance_spot.py`):** `BinanceSpotTrades(BinanceFeed)` per perpetual: the spot aggTrade stream and `/api/v3/aggTrades` backfill, trades in `trades` with exchange `BINANCE_SPOT` (`markets.SPOT_EXCHANGE`, `spot_market_for`), `publish_live = False` (no Redis fan-out, no alert listeners), backfills announced on the perpetual's `data:` channel (`announce_as`). Started in `app.state.spot_feeds`, apart from `feeds`. Recording began 2026-11-09 16:38:56 UTC.
+- **API:** `/api/v1/cvd/spot-perp` (`derivatives_api.py`): per candle perp and spot delta, volume and CVD since 00:00 UTC (`query_flow`: footprint_1m minutes plus raw edges, tested equal to raw trades); spot is null for candles starting before the first spot trade.
+- **Terminal:** pane `spot` ("Spot CVD" chip): blue perp and pink spot CVD on one scale, broken at sessions, values and gap on the right; read only while the pane is shown.
+
 ## 7. Phase 2 implementation requirements
 
 Complete the calculations in the original Phase 2 roadmap, in addition to the initial visualization already in the repository:

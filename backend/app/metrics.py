@@ -205,7 +205,8 @@ async def publish_loop(app: Any) -> None:
                 extra["live"] = {"received": hub.received, "delivered": hub.delivered, "channels": len(hub.subscribers)}
             if settings.ingest_enabled:
                 extra["storage"] = app.state.storage.status()
-                extra["feeds"] = {f"{exchange}:{symbol}": feed.status() for (exchange, symbol), feed in app.state.feeds.items() if hasattr(feed, "status")}
+                feeds = [*app.state.feeds.values(), *getattr(app.state, "spot_feeds", {}).values()]
+                extra["feeds"] = {feed.market.id: feed.status() for feed in feeds if hasattr(feed, "status")}
             snapshot = METRICS.snapshot(extra)
             await app.state.redis.set(KEY_PREFIX + METRICS.id, json.dumps(snapshot, default=str), ex=SNAPSHOT_TTL_SECONDS)
         except asyncio.CancelledError:

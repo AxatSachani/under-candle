@@ -20,6 +20,7 @@ from .metrics import METRICS, KEY_PREFIX, RequestMetrics, all_snapshots, publish
 from .markets import MARKETS
 from .storage import Storage
 from .providers.binance import BinanceFeed
+from .providers.binance_spot import BinanceSpotTrades
 from .public import router as public_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -42,6 +43,9 @@ async def lifespan(app: FastAPI):
     app.state.shared_redis = Redis.from_url(settings.redis_url)
     RESULTS.attach(app.state.shared_redis)
     app.state.feeds = {market.key: BinanceFeed(app.state.storage, market) for market in MARKETS.values()}
+    # Spot trades beside each perpetual, for spot vs perp CVD. Kept apart from `feeds`: they are
+    # not markets (no charts, no alerts, no feed-outage rules).
+    app.state.spot_feeds = {market.key: BinanceSpotTrades(app.state.storage, market) for market in MARKETS.values()} if settings.binance_spot_enabled else {}
     # Rules can be edited from any API process; only an ingesting one evaluates them.
     app.state.alerts = AlertEngine(app.state.storage, app.state.feeds, app.state.pg, evaluate=settings.ingest_enabled and settings.alerts_enabled)
     await app.state.alerts.start()
@@ -53,6 +57,9 @@ async def lifespan(app: FastAPI):
         for (exchange, symbol), feed in app.state.feeds.items():
             logger.info("Starting %s %s ingestion task", exchange, symbol)
             tasks.append(asyncio.create_task(feed.run()))
+        for spot in app.state.spot_feeds.values():
+            logger.info("Starting %s %s spot reference task", spot.market.exchange, spot.market.symbol)
+            tasks.append(asyncio.create_task(spot.run()))
     else:
         logger.warning("Ingestion is disabled")
     try:
@@ -77,7 +84,7 @@ async def lifespan(app: FastAPI):
             except Exception:
                 logger.exception("Ingestion task failed")
         try:
-            for feed in app.state.feeds.values():
+            for feed in [*app.state.feeds.values(), *app.state.spot_feeds.values()]:
                 try:
                     await feed.stop()
                 except Exception:

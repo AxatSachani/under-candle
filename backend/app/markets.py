@@ -88,3 +88,17 @@ DEFAULT_SYMBOL = DEFAULT_MARKET.symbol
 
 def market_for(exchange: str, symbol: str) -> Market | None:
     return MARKETS.get((exchange, symbol.upper()))
+
+
+# Spot trades recorded beside each perpetual (providers/binance_spot.py) for spot vs perp CVD. A
+# reference series only: not in MARKETS, so it is never a chart, an alert or a research market.
+SPOT_EXCHANGE = "BINANCE_SPOT"
+
+
+def spot_market_for(perp: Market) -> Market:
+    """The Binance spot market of a perpetual's symbol (BTCUSDT perp -> BTCUSDT spot)."""
+    return Market(
+        exchange=SPOT_EXCHANGE, provider="BINANCE", label="Binance spot", symbol=perp.symbol,
+        # Spot's own tick is read from its exchangeInfo; prices are stored as traded either way.
+        price_tick=perp.price_tick, tick_source="Binance spot exchangeInfo", depth_levels=0, book_interval_ms=0, trade_ids=True,
+    )

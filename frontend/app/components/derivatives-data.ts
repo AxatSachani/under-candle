@@ -158,3 +158,37 @@ export function fundingCountdown(nextFunding: number, now: number): string {
 
 /** The perp's premium over the index, in percent. */
 export const basisPercent = (mark: number, index: number) => ((mark - index) / index) * 100;
+
+/** Spot vs perpetual CVD per candle (/api/v1/cvd/spot-perp): null where a venue has no data. */
+export type SpotPerpBar = { time: number; perpDelta: number | null; spotDelta: number | null; perpCvd: number | null; spotCvd: number | null };
+export type SpotPerp = { bars: SpotPerpBar[]; spotSince: number | null };
+
+export function parseSpotPerp(body: unknown): SpotPerp | null {
+  if (!isObject(body) || !Array.isArray(body.bars)) return null;
+  const bars: SpotPerpBar[] = [];
+  for (const item of body.bars) {
+    if (!isObject(item)) continue;
+    const at = time(item.time);
+    if (at === null) continue;
+    bars.push({ time: at, perpDelta: number(item.perp_delta), spotDelta: number(item.spot_delta), perpCvd: number(item.perp_cvd), spotCvd: number(item.spot_cvd) });
+  }
+  return { bars: bars.sort((left, right) => left.time - right.time), spotSince: time(body.spot_since) };
+}
+
+/** A newer read of the newest candles replaces those candles (the server's CVD is anchored to the
+ * session, so values from different reads join up); candles before `windowStart` are dropped. */
+export function mergeSpotPerp(current: SpotPerp | null, incoming: SpotPerp, windowStart: number): SpotPerp {
+  if (!current) return incoming;
+  const byTime = new Map(current.bars.filter((bar) => bar.time >= windowStart).map((bar) => [bar.time, bar]));
+  for (const bar of incoming.bars) byTime.set(bar.time, bar);
+  return { bars: [...byTime.values()].sort((left, right) => left.time - right.time), spotSince: incoming.spotSince ?? current.spotSince };
+}
+
+/** The two CVDs for each candle start in `times` (null where not known yet). */
+export function spotPerpSeries(times: readonly number[], data: SpotPerp | null): { perp: number | null; spot: number | null; sessionStart: number }[] {
+  const byTime = new Map((data?.bars ?? []).map((bar) => [bar.time, bar]));
+  return times.map((start) => {
+    const bar = byTime.get(start);
+    return { perp: bar?.perpCvd ?? null, spot: bar?.spotCvd ?? null, sessionStart: Math.floor(start / 86_400_000) * 86_400_000 };
+  });
+}
