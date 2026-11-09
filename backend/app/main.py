@@ -7,12 +7,13 @@ from fastapi.responses import JSONResponse
 from .account import router as account_router
 from .alerts import AlertEngine, router as alerts_router
 from .api import close_shared_client, router, ws_router
-from .auth import dev_router as auth_dev_router, require_user, router as auth_router
+from .auth import dev_router as auth_dev_router, require_admin, require_user, router as auth_router
 from .db import create_pool, migrate
 from .ratelimit import research_limit
 from .research_api import prewarm_loop as research_prewarm_loop, router as research_router
 from .config import settings
 from .live import LiveHub
+from .metrics import METRICS, KEY_PREFIX, RequestMetrics, all_snapshots, publish_loop, watch_loop_lag
 from .markets import MARKETS
 from .storage import Storage
 from .providers.binance import BinanceFeed
@@ -38,7 +39,7 @@ async def lifespan(app: FastAPI):
     # Rules can be edited from any API process; only an ingesting one evaluates them.
     app.state.alerts = AlertEngine(app.state.storage, app.state.feeds, app.state.pg, evaluate=settings.ingest_enabled and settings.alerts_enabled)
     await app.state.alerts.start()
-    tasks: list[asyncio.Task] = [asyncio.create_task(_expire_sessions(app))]
+    tasks: list[asyncio.Task] = [asyncio.create_task(_expire_sessions(app)), asyncio.create_task(watch_loop_lag()), asyncio.create_task(publish_loop(app))]
     prewarm = settings.ingest_enabled if settings.research_prewarm_enabled is None else settings.research_prewarm_enabled
     if prewarm:
         tasks.append(asyncio.create_task(research_prewarm_loop()))
@@ -52,6 +53,10 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         logger.info("Shutting down Undercandle API")
+        try:
+            await app.state.redis.delete(KEY_PREFIX + METRICS.id)
+        except Exception:
+            pass  # it expires on its own
         await app.state.hub.stop()
         await app.state.alerts.stop()
         for task in tasks:
@@ -93,6 +98,8 @@ app = FastAPI(
 )
 # Footprint responses are large, highly repetitive JSON.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+# Outermost, so it times everything, compression included.
+app.add_middleware(RequestMetrics)
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -156,6 +163,12 @@ async def readyz(request: Request) -> JSONResponse:
         checks["clickhouse"] = f"error: {type(exc).__name__}"
     ready = all(value == "ok" for value in checks.values())
     return JSONResponse({"status": "ok" if ready else "degraded", "checks": checks}, status_code=200 if ready else 503)
+
+
+@app.get("/api/v1/admin/metrics", dependencies=[Depends(require_admin)])
+async def admin_metrics(request: Request) -> dict[str, object]:
+    """Every running backend process's latest snapshot (see metrics.py), for the status page."""
+    return {"processes": await all_snapshots(request.app.state.redis), "publish_seconds": 5}
 
 
 @app.get("/api")

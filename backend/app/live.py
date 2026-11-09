@@ -22,6 +22,8 @@ from typing import Any, TypeVar
 import orjson
 from redis.asyncio import Redis
 
+from .metrics import METRICS
+
 logger = logging.getLogger("orderflow.live")
 
 BATCH_SECONDS = 0.1
@@ -163,7 +165,9 @@ async def shared_result(key: tuple, factory: Callable[[], Awaitable[T]]) -> T:
         task, done_at = entry
         fresh = not task.done() or (done_at and now - done_at[0] <= SHARED_TTL and not task.cancelled() and task.exception() is None)
         if fresh:
+            METRICS.shared_hits += 1
             return await asyncio.shield(task)
+    METRICS.shared_misses += 1
     _forget_expired(now)
     task = asyncio.ensure_future(factory())
     done_at: list[float] = []

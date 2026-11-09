@@ -2,3 +2,7 @@ node_modules
 .next
 npm-debug.log*
 .DS_Store
+e2e
+playwright.config.ts
+test-results
+playwright-report
