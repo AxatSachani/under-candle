@@ -85,6 +85,8 @@ class BinanceFeed:
         self.storage = storage
         self.market = market
         self.http: aiohttp.ClientSession | None = None
+        # Live trades go to Redis and the trade listeners (alerts). A reference feed (spot) only stores.
+        self.publish_live = True
         self.derivatives = BinanceDerivatives(storage, market, lambda: self.http)
         self.derivatives_connected = False
         # Highest aggregate ID stored. Live IDs at or below it are duplicates; a jump above
@@ -145,7 +147,7 @@ class BinanceFeed:
             if trade_id > self.last_id + 1:
                 self.gaps_detected += 1
                 self.queue_backfill(self.last_id + 1, trade_id - 1)
-        await self.storage.save_trade(trade)
+        await self.storage.save_trade(trade, live=self.publish_live)
         self.last_id = trade_id
         self.accepted += 1
         self.last_trade_time = trade.event_time
@@ -212,7 +214,12 @@ class BinanceFeed:
         if not await self.storage.wait_trades_stored(self.storage.trades_mark()):
             logger.warning("Backfilled trades not stored within a minute; charts reload on their next resync")
             return
-        await self.storage.publish_data_changed(self.market.exchange, self.market.symbol, first_time, last_time, "backfill")
+        await self.storage.publish_data_changed(*self.announce_as, first_time, last_time, "backfill")
+
+    @property
+    def announce_as(self) -> tuple[str, str]:
+        """The market whose charts a backfill changes (a reference feed announces its perpetual's)."""
+        return self.market.exchange, self.market.symbol
 
     async def _backfill_worker(self) -> None:
         while True:

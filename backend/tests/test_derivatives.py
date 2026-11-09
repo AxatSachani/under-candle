@@ -149,3 +149,28 @@ def test_the_endpoints_report_totals_per_candle_and_say_what_liquidations_cover(
     assert body["open_interest_before"] == "81000"
     assert body["bars"] == [{"time": bucket.isoformat(), "open_interest": "81234.5", "mark_price": "74383.5", "index_price": "74423.8", "funding_rate": "0.0001", "next_funding_time": "2026-11-09T16:00:00+00:00"}]
     assert http.get("/api/v1/liquidations", params={"symbol": "NOPEUSDT"}).status_code == 422
+
+
+def test_spot_and_perp_cvd_run_per_session_and_spot_starts_where_it_was_recorded() -> None:
+    perp, spot = "BINANCE_USDM", derivatives_api.SPOT_EXCHANGE
+    day = datetime(2026, 11, 9, tzinfo=timezone.utc)
+    hour = lambda h: day + timedelta(hours=h)  # noqa: E731
+    flow = [
+        (perp, hour(22), Decimal("10"), Decimal("15")),  # +5
+        (spot, hour(22), Decimal("3"), Decimal("1")),    # -2 (before spot was fully recorded: hidden)
+        (perp, hour(23), Decimal("4"), Decimal("2")),    # -2
+        (spot, hour(23), Decimal("1"), Decimal("4")),    # +3
+        (perp, hour(24), Decimal("0"), Decimal("7")),    # +7: a new UTC day, the CVD restarts
+        (spot, hour(24), Decimal("2"), Decimal("1")),    # -1
+    ]
+    grid = [(perp, hour(h), Decimal(0), Decimal(0)) for h in (22, 23, 24, 25)]  # 01:00 has no trades
+    before = [(perp, day, Decimal("100"), Decimal("120")), (spot, day, Decimal("5"), Decimal("6"))]
+    rows = derivatives_api.spot_perp_rows(grid + flow, before, perp, spot_since=hour(22) + timedelta(minutes=20))
+    assert [row["time"] for row in rows] == [hour(h).isoformat() for h in (22, 23, 24, 25)]
+    assert [row["perp_cvd"] for row in rows] == ["25", "23", "7", "7"]  # 20 before the window, then per candle; reset at 00:00
+    assert [row["perp_delta"] for row in rows] == ["5", "-2", "7", "0"]
+    # 1 before the window, -2 in the partial first candle (counted, not shown), +3; reset at 00:00.
+    assert [row["spot_cvd"] for row in rows] == [None, "2", "-1", "-1"]
+    assert rows[0]["spot_delta"] is None and rows[1]["spot_volume"] == "5"
+    # Without any spot recording, spot is null everywhere.
+    assert all(row["spot_cvd"] is None for row in derivatives_api.spot_perp_rows(grid + flow, before, perp, spot_since=None))

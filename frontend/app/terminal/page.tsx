@@ -15,7 +15,7 @@ import { Tour, tourSeen, type TourStep } from "../components/tour";
 import { WorkspaceMenu } from "../components/workspace-menu";
 import { Channel, type CrosshairEvent, type TradeBatch } from "../components/chart-link";
 import { SecondChart, type SplitChart } from "../components/second-chart";
-import { addLiquidation, mergeLiquidations, openInterestSeries, parseDerivatives, parseLiquidations, parseLiveDerivatives, parseLiveLiquidation, type Derivatives, type LiquidationOrder, type Liquidations, type LiveDerivatives } from "../components/derivatives-data";
+import { addLiquidation, mergeLiquidations, mergeSpotPerp, openInterestSeries, parseDerivatives, parseLiquidations, parseLiveDerivatives, parseLiveLiquidation, parseSpotPerp, spotPerpSeries, type Derivatives, type LiquidationOrder, type Liquidations, type LiveDerivatives, type SpotPerp } from "../components/derivatives-data";
 import { FundingStat } from "../components/funding-stat";
 import { currentWorkspace, parseWorkspaces, saveWorkspace, type Workspace } from "../components/workspaces";
 import { addTrade, decimalUnits, isLiveSnapshot, isoSeconds, liveBarFromSnapshot, liveBarToFootprint, liveTrade, nextLiveBar, sameCandle, type LiveBar, type LiveTrade } from "../components/live-bar";
@@ -116,7 +116,7 @@ const TAPE_LIMIT = 300;
 const TOAST_MS = 10_000;
 // v2: new defaults ($10 rows, heatmap off, delta + CVD panes); older saves are not migrated.
 const SETTINGS_KEY = "orderflow.terminal.settings.v2";
-const PANE_KINDS: PaneKind[] = ["delta", "volume", "cvd", "depth", "liq", "oi"];
+const PANE_KINDS: PaneKind[] = ["delta", "volume", "cvd", "spot", "depth", "liq", "oi"];
 // Rows per side of the grouped book (ladder, depth chart, book strip).
 const BOOK_ROW_COUNT = 60;
 const BIG_TRADE_OPTIONS = ["off", "0.5", "1", "2", "5", "10", "25", "50", "100", "250"] as const;
@@ -300,7 +300,7 @@ function beep() {
 
 type Replay = { clock: number; playing: boolean; speed: number };
 
-const PANE_CHIP_LABELS: Record<PaneKind, string> = { delta: "Delta", volume: "Volume", cvd: "CVD", depth: `Depth ±${DEPTH_BAND * 100}%`, liq: "Liqs", oi: "OI" };
+const PANE_CHIP_LABELS: Record<PaneKind, string> = { delta: "Delta", volume: "Volume", cvd: "CVD", depth: `Depth ±${DEPTH_BAND * 100}%`, liq: "Liqs", oi: "OI", spot: "Spot CVD" };
 
 /** A toggle button for a layer or pane, with its tooltip. */
 function Chip({ on, onToggle, help, count, children }: { on: boolean; onToggle: () => void; help: readonly [string, string]; count?: number; children: React.ReactNode }) {
@@ -353,6 +353,7 @@ export default function Home() {
   const [showLiquidations, setShowLiquidations] = useState(DEFAULT_SETTINGS.showLiquidations);
   const [liquidations, setLiquidations] = useState<Liquidations | null>(null);
   const [derivatives, setDerivatives] = useState<Derivatives | null>(null);
+  const [spotPerp, setSpotPerp] = useState<SpotPerp | null>(null);
   // The stream's mark, funding and open interest, for the header cell only (once a second).
   const [derivativesLive] = useState(() => new Channel<LiveDerivatives>());
   const [bookRows, setBookRows] = useState<BookRows | null>(null);
@@ -396,6 +397,11 @@ export default function Home() {
   const heatmapWantedRef = useRef(heatmapWanted);
   heatmapWantedRef.current = heatmapWanted;
   const heatmapLoadRef = useRef<(() => void) | null>(null);
+  // Spot vs perp CVD is read only while its pane is shown; loaded whole when the pane appears.
+  const spotWanted = panes.includes("spot");
+  const spotWantedRef = useRef(spotWanted);
+  spotWantedRef.current = spotWanted;
+  const spotLoadRef = useRef<(() => void) | null>(null);
 
   // Replay: the chart, tape and book show stored data up to `clock` only, as it was then.
   // The clock lives in a ref (advanced every frame); `replay` mirrors it for rendering, and
@@ -648,6 +654,7 @@ export default function Home() {
     setSignals([]);
     setLiquidations(null);
     setDerivatives(null);
+    setSpotPerp(null);
     if (replaying) {
       setTape([]);
       setTrade(null);
@@ -690,6 +697,14 @@ export default function Home() {
       const requests: Promise<void>[] = [];
       // Liquidations, open interest and funding for the same candles (optional, like the others).
       const windowStart = replaying ? replayRange(replayRef.current.clock, seconds, limit).start : new Date(Date.now() - limit * seconds * 1000).toISOString();
+      if (spotWantedRef.current) {
+        requests.push(
+          getJson("/api/v1/cvd/spot-perp", withRange(base(candles), range)).then((body) => {
+            const incoming = parseSpotPerp(body);
+            if (active && incoming) setSpotPerp((current) => (replace ? incoming : mergeSpotPerp(current, incoming, Date.parse(windowStart))));
+          }),
+        );
+      }
       requests.push(
         getJson("/api/v1/liquidations", withRange(base(candles), range)).then((body) => {
           const incoming = parseLiquidations(body);
@@ -839,6 +854,15 @@ export default function Home() {
     heatmapLoadRef.current = () => {
       const range = replaying ? replayRange(replayRef.current.clock, seconds, limit) : null;
       void settle(fetchHeatmap(limit, range)).then((outcome) => applyHeatmap(outcome, false));
+    };
+    spotLoadRef.current = () => {
+      const range = replaying ? replayRange(replayRef.current.clock, seconds, limit) : null;
+      void getJson("/api/v1/cvd/spot-perp", withRange(base(limit), range))
+        .then((body) => {
+          const incoming = parseSpotPerp(body);
+          if (active && incoming) setSpotPerp(incoming);
+        })
+        .catch((error: unknown) => failureMessage(error, "spot vs perp CVD"));
     };
 
     if (!replaying) {
@@ -996,6 +1020,7 @@ export default function Home() {
         liveResyncRef.current = null;
         liveBarRef.current = null;
         heatmapLoadRef.current = null;
+        spotLoadRef.current = null;
       };
     }
 
@@ -1044,6 +1069,7 @@ export default function Home() {
       active = false;
       window.clearTimeout(timer);
       heatmapLoadRef.current = null;
+      spotLoadRef.current = null;
     };
   }, [aggregation, history, interval, exchange, symbol, marketReady, mode, replaySession]);
 
@@ -1053,6 +1079,11 @@ export default function Home() {
     if (heatmapWanted && !heatmapWasWanted.current) heatmapLoadRef.current?.();
     heatmapWasWanted.current = heatmapWanted;
   }, [heatmapWanted]);
+  const spotWasWanted = useRef(spotWanted);
+  useEffect(() => {
+    if (spotWanted && !spotWasWanted.current) spotLoadRef.current?.();
+    spotWasWanted.current = spotWanted;
+  }, [spotWanted]);
 
   // Changing the big-trade threshold reloads only the big trades, not the whole chart.
   const bigTradesLoaded = useRef(false);
@@ -1372,6 +1403,7 @@ export default function Home() {
   const sessionRows = useMemo(() => indexProfile(profile, step), [profile, step]);
   const nakedPocs = useMemo(() => findNakedPocs(data?.session_profiles ?? [], bars, step), [data, bars, step]);
   const openInterest = useMemo(() => (panes.includes("oi") ? openInterestSeries(bars.map((bar) => Date.parse(bar.time)), derivatives) : null), [panes, bars, derivatives]);
+  const spotPerpLines = useMemo(() => (spotWanted ? spotPerpSeries(bars.map((bar) => Date.parse(bar.time)), spotPerp) : null), [spotWanted, bars, spotPerp]);
   // In a replay the header shows the readings at the replay clock (the last candle's).
   const replayDerivatives = useMemo((): LiveDerivatives | null => {
     const bar = [...(derivatives?.bars ?? [])].reverse().find((item) => item.mark !== null && item.index !== null && item.funding !== null);
@@ -1802,6 +1834,7 @@ export default function Home() {
             liquidations={liquidations}
             showLiquidations={showLiquidations}
             openInterest={openInterest}
+            spotPerp={spotPerpLines}
             chartView={chartView}
             liquidityStyle={liquidityStyle}
             liquidityFilter={liquidityFilter / 100}

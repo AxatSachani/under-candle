@@ -45,6 +45,23 @@ const derivativesFixture = () => ({
   settlements: [],
 });
 
+// Perp CVD from the recorded bars; spot made up as a steadier series that diverges late.
+const spotPerpFixture = () => {
+  const bars = fixture<{ bars: { time: string; delta: string }[] }>("footprint-5m").bars;
+  let perp = 0;
+  let spot = 0;
+  return {
+    spot_since: bars[0]?.time ?? null,
+    bars: bars.map((bar, index) => {
+      const delta = Number(bar.delta);
+      perp += delta;
+      const spotDelta = delta * 0.35 + (index > bars.length * 0.7 ? 6 : 0);
+      spot += spotDelta;
+      return { time: bar.time, perp_delta: String(delta), spot_delta: spotDelta.toFixed(3), perp_cvd: perp.toFixed(3), spot_cvd: spot.toFixed(3) };
+    }),
+  };
+};
+
 export type MockOptions = {
   /** Stored terminal settings (merged over the defaults the terminal fills in). */
   settings?: Record<string, unknown>;
@@ -113,6 +130,8 @@ export async function mockBackend(page: Page, options: MockOptions = {}): Promis
         return json(route, liquidationsFixture());
       case "/api/v1/derivatives":
         return json(route, derivativesFixture());
+      case "/api/v1/cvd/spot-perp":
+        return json(route, spotPerpFixture());
       case "/api/v1/time":
         return json(route, { server_ms: fixedNow().getTime() });
       case "/api/v1/admin/metrics":
