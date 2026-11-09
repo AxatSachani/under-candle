@@ -17,6 +17,10 @@ def load(path: str) -> dict[str, dict]:
             if line.startswith("{"):
                 run = json.loads(line)
                 runs[run["label"]] = run
+    aborted = {label: run for label, run in runs.items() if "aborted" in run}
+    for label, run in aborted.items():
+        print(f"- **{label}** ({run['users']} users) was stopped by the watchdog: {run['aborted']}", file=sys.stderr)
+    runs = {label: run for label, run in runs.items() if "aborted" not in run}
     return runs
 
 
@@ -46,6 +50,16 @@ def main() -> None:
               delays(run), f'{run["sockets"]["failed"]} / {run["sockets"]["closed_by_server"]}', run["generator_lag_ms"]["p99"]] for run in sockets],
         ))
     terminals = [run for run in runs.values() if run["profile"] in ("old", "new")]
+    if terminals and any("copies" in run for run in terminals):
+        out.append("\n### Users, copies and server health\n")
+        out.append(table(
+            ["Run", "Users", "API copies", "CPU avg / peak (% core, all copies)", "Memory peak (MiB)", "Server loop lag p99, median / worst (ms)",
+             "Requests/user/min served", "HTTP errors", "Sockets open / failed", "Server delay p50 / p95 / p99 (ms)", "Generator lag p99 (ms)"],
+            [[run["label"], run["users"], run.get("copies", 1), f'{run["container"]["cpu_avg_pct"]} / {run["container"]["cpu_peak_pct"]}', run["container"]["mem_peak_mib"],
+              (f'{run["server_loop_lag"]["p99_median_ms"]} / {run["server_loop_lag"]["p99_max_ms"]}' if run.get("server_loop_lag") else "not reported"),
+              run["http"]["requests_per_user_minute"], run["http"]["errors"], f'{run["sockets"]["open"]} / {run["sockets"]["failed"]}',
+              delays(run), run["generator_lag_ms"]["p99"]] for run in terminals],
+        ))
     if terminals:
         out.append("\n### Simulated terminals\n")
         out.append(table(

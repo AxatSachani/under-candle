@@ -18,7 +18,10 @@ Measured here:
 - The target's ClickHouse work (queries, time, bytes read), attributed by the target's IP.
 - Redis connections added.
 - The generator's own event-loop lag: if it is high, the generator (not the server) was the
-  bottleneck and the delays are not trustworthy. Users are spread over worker processes.
+  bottleneck and the delays are not trustworthy. Users are spread over worker processes, and
+  only the first --probes users decode every message (delays, duplicates); the others count
+  frames and trades without parsing, so a thousand users do not overload the generator.
+Several targets (comma-separated --target) get the users round-robin, like the gateway does.
 CPU and memory of the target container are sampled outside (scripts/loadtest.sh).
 
 Runs inside the compose network with the backend image (it uses the app's settings and creates a
@@ -52,7 +55,7 @@ from app.config import settings
 LOADTEST_SUB = "loadtest:local"
 LOADTEST_EMAIL = "loadtest@localhost.test"
 # Sockets per generator process: low enough that parsing frames never makes the generator late.
-USERS_PER_WORKER = 20
+USERS_PER_WORKER = 40
 LAG_PROBE_SECONDS = 0.1
 
 
@@ -98,8 +101,8 @@ def request_url(kind: str, args: argparse.Namespace) -> str:
     }[kind]
 
 
-async def run_socket(http: aiohttp.ClientSession, args: argparse.Namespace, results: dict, reference: dict[int, float], stop: asyncio.Event) -> None:
-    url = f"{args.target.replace('http', 'ws', 1)}/ws/market?symbol={args.symbol}&exchange={args.exchange}&book_rows={args.rows}"
+async def run_socket(http: aiohttp.ClientSession, args: argparse.Namespace, target: str, probe: bool, results: dict, reference: dict[int, float], stop: asyncio.Event) -> None:
+    url = f"{target.replace('http', 'ws', 1)}/ws/market?symbol={args.symbol}&exchange={args.exchange}&book_rows={args.rows}"
     seen: set = set()
     received = 0
 
@@ -141,6 +144,13 @@ async def run_socket(http: aiohttp.ClientSession, args: argparse.Namespace, resu
                         break
                     continue
                 results["frames"] += 1
+                if not probe:
+                    # Counted without parsing: trades by their side field, items by their type field.
+                    trades = message.data.count('"aggressor_side"')
+                    received += trades
+                    results["trades"] += trades
+                    results["messages"] += message.data.count('"type":') - (1 if message.data.startswith('{"type":"batch"') else 0)
+                    continue
                 body = json.loads(message.data)
                 items = body["items"] if body.get("type") == "batch" else [body]
                 results["messages"] += len(items)
@@ -153,7 +163,7 @@ async def run_socket(http: aiohttp.ClientSession, args: argparse.Namespace, resu
         results["per_socket_trades"].append(received)
 
 
-async def run_http(http: aiohttp.ClientSession, args: argparse.Namespace, results: dict, stop: asyncio.Event, offset: float) -> None:
+async def run_http(http: aiohttp.ClientSession, args: argparse.Namespace, target: str, results: dict, stop: asyncio.Event, offset: float) -> None:
     plan = schedule(args.profile)
     if not plan:
         return
@@ -164,7 +174,7 @@ async def run_http(http: aiohttp.ClientSession, args: argparse.Namespace, result
     async def get(kind: str) -> None:
         began = time.perf_counter()
         try:
-            async with http.get(args.target + request_url(kind, args)) as response:
+            async with http.get(target + request_url(kind, args)) as response:
                 body = await response.read()
                 results["bytes"][kind] += len(body)
                 if response.status != 200:
@@ -233,10 +243,12 @@ async def run_worker(args: argparse.Namespace, token: str, users: list[int]) -> 
     connector = aiohttp.TCPConnector(limit=0)
     async with aiohttp.ClientSession(cookies={COOKIE: token}, connector=connector, timeout=aiohttp.ClientTimeout(total=120)) as http:
         tasks = []
+        targets = args.target.split(",")
         for index in users:
             offset = args.ramp * index / max(1, args.users)
-            tasks.append(asyncio.create_task(after(offset, run_socket(http, args, results, reference, stop))))
-            tasks.append(asyncio.create_task(run_http(http, args, results, stop, offset)))
+            target = targets[index % len(targets)]
+            tasks.append(asyncio.create_task(after(offset, run_socket(http, args, target, index < args.probes, results, reference, stop))))
+            tasks.append(asyncio.create_task(run_http(http, args, target, results, stop, offset)))
         await asyncio.sleep(args.duration)
         stop.set()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -264,17 +276,17 @@ def merge(parts: list[dict]) -> dict:
     return merged
 
 
-def clickhouse_work(client, address: str, start: datetime, end: datetime) -> dict:
-    """SELECTs the target ran (by its IP) between start and end, from ClickHouse's query log."""
+def clickhouse_work(client, addresses: list[str], start: datetime, end: datetime) -> dict:
+    """SELECTs the targets ran (by their IPs) between start and end, from ClickHouse's query log."""
     client.command("SYSTEM FLUSH LOGS")
     row = client.query(
         """
         SELECT count(), sum(query_duration_ms), sum(read_bytes), sum(read_rows)
         FROM system.query_log
-        WHERE type = 'QueryFinish' AND query_kind = 'Select' AND address = toIPv6({address:String})
+        WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(arrayMap(x -> toIPv6(x), {addresses:Array(String)}), address)
           AND event_time_microseconds BETWEEN {start:DateTime64(6)} AND {end:DateTime64(6)}
         """,
-        parameters={"address": f"::ffff:{address}", "start": start.replace(tzinfo=None), "end": end.replace(tzinfo=None)},
+        parameters={"addresses": [f"::ffff:{address}" for address in addresses], "start": start.replace(tzinfo=None), "end": end.replace(tzinfo=None)},
     ).result_rows[0]
     return {"queries": int(row[0]), "query_ms": int(row[1] or 0), "read_mb": round((row[2] or 0) / 1e6, 1), "read_rows": int(row[3] or 0)}
 
@@ -288,7 +300,8 @@ async def main() -> None:
     parser.add_argument("--target", required=True, help="API base URL inside the compose network, e.g. http://loadtest-target:8000")
     parser.add_argument("--users", type=int, default=50)
     parser.add_argument("--duration", type=int, default=60)
-    parser.add_argument("--ramp", type=float, default=5, help="seconds over which users connect")
+    parser.add_argument("--ramp", type=float, default=10, help="seconds over which users connect")
+    parser.add_argument("--probes", type=int, default=60, help="users whose every message is decoded and timed")
     parser.add_argument("--profile", choices=["old", "new", "sockets"], default="new")
     parser.add_argument("--exchange", default="BINANCE_USDM")
     parser.add_argument("--symbol", default="BTCUSDT")
@@ -316,7 +329,7 @@ async def main() -> None:
     ch = clickhouse_connect.get_client(host=settings.clickhouse_host, port=settings.clickhouse_port, username=settings.clickhouse_user,
                                        password=settings.clickhouse_password, database=settings.clickhouse_database, autogenerate_session_id=False)
     rds = aioredis.from_url(settings.redis_url)
-    address = socket.gethostbyname(urlparse(args.target).hostname or "")
+    addresses = [socket.gethostbyname(urlparse(target).hostname or "") for target in args.target.split(",")]
     redis_before = (await rds.info("clients"))["connected_clients"]
 
     workers = max(1, math.ceil(args.users / USERS_PER_WORKER))
@@ -339,12 +352,12 @@ async def main() -> None:
     results = merge(parts)
     elapsed = (ended - started).total_seconds()
     window = float(args.duration)  # rates are per second of load; slow requests finishing later are the drain
-    database = clickhouse_work(ch, address, started, ended)
+    database = clickhouse_work(ch, addresses, started, ended)
     requests = sum(len(values) for values in results["latency"].values())
     summary = {
         "label": args.label or args.profile, "profile": args.profile, "users": args.users, "seconds": args.duration,
         # Wall time includes starting the workers and waiting for slow requests after the load ends.
-        "wall_seconds": round(elapsed, 1), "generator_workers": workers,
+        "wall_seconds": round(elapsed, 1), "generator_workers": workers, "targets": len(addresses), "probes": min(args.probes, args.users),
         "generator_lag_ms": {"p99": round(percentile(results["generator_lag"], 0.99) or 0, 1), "max": round(max(results["generator_lag"], default=0), 1)},
         "http": {
             "requests": requests,
