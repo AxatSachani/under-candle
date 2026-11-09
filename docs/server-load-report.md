@@ -28,6 +28,14 @@ In one line: a single API process now serves **50 terminals at a quarter of one 
 sub-second responses**. The old one was already slow at 10 terminals (multi-second responses)
 and fell over at 50.
 
+**At 100–1,000 users at once (part 2):** the old build could not serve 100 users at all. Its
+load starved the recorder, and at 500 and 1,000 it accepted under 10% of connections, with every
+request failing. The new build kept accepting connections and delivering live trades (0.3–1.1 s
+median) up to 500 users on one process, but charts slowed to 25–90 s and a single process cannot
+accept 1,000 users. The measured limits are per-user JSON encoding and compression of each chart,
+one core per process, and a ClickHouse shared with the recorder. A ranked list of fixes is in
+part 2. The heavy runs also cost about two minutes of order-book history (trades complete).
+
 ## How it was measured
 
 - **Targets.** For each version, a read-only API container (`INGEST_ENABLED=false`: it records
@@ -133,9 +141,11 @@ gain comes from the new terminal not polling like that any more.
 - 500 live connections: 39% of one core, 122 / 333 ms.
 - The old process was already degraded at 10 terminals and failed at 50.
 
-**Estimate, not measured:** one `api` process should carry roughly 200–300 terminals on the same
-view before delay p95 passes about 300 ms. More users are served by adding `api` copies; the
-gateway spreads live connections by least connections. Two things limit that:
+**Correction (see part 2):** an earlier version of this section estimated 200–300 terminals per
+process. The 100–1,000 user series measured otherwise: one process saturates at about 100 full
+terminals on this machine, mainly because every user's chart is JSON-encoded and gzipped
+separately (about 58 ms of event-loop time per full chart). More users are served by adding
+`api` copies, and part 2 lists the fixes that raise the per-process limit. Two further limits:
 
 1. **Different views share less.** Request sharing helps only identical requests. Users on
    different coins, intervals or row sizes each cost their own queries. ClickHouse load grows
@@ -170,6 +180,98 @@ gateway spreads live connections by least connections. Two things limit that:
 3. **Footprint building on the event loop.** As above: more copies now, a worker pool later.
 4. **Repeat with varied views and several `api` copies** to replace the estimate with a
    measurement.
+
+# Part 2: 100, 200, 500 and 1,000 users at once
+
+Run 2026-11-09 08:48–09:32 UTC. Same method as part 1, with these differences:
+- Every user is a full terminal (live connection plus that version's request timers) for 120 s
+  (two full-reload cycles), connecting over 10 s.
+- 60 "probe" users decode and time every message; the others count traffic without parsing, so
+  the generator can simulate 1,000 users.
+- Each test container has a 2 GB memory cap.
+- A watchdog stops a run if the live recorder stores no BTC trade for 20 s.
+- The new build is the current one, which also reports its event-loop lag.
+- 1,000 users were also spread over 2 and 4 API copies.
+Raw results: [`loadtest/2026-11-09-highload.jsonl`](loadtest/2026-11-09-highload.jsonl).
+
+## Results
+
+| Users | Build | Live connections opened | Requests served per user/min | Failed requests | Full chart load p50 | Live delay p50 / p95 | Server CPU | Event-loop stalls (p99) |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | new | 1 / 1 | — | 0 | 0.48 s | 89 / 105 ms | 11% | 24 ms |
+| 100 | old | — | — | — | — | — | — | **stopped: recorder starved 75 s** |
+| 100 | new | 100 / 100 | 13.6 | 79 (2.9%) | 25 s | 0.5 / 7.7 s | 101% | 4.6 s |
+| 200 | old | — | — | — | — | — | — | **stopped: recorder starved 70 s** |
+| 200 | new | 200 / 200 | 10.2 | 374 (9.2%) | 33 s | 1.1 / 9.8 s | 108% | 3.4 s |
+| 500 | old | 45 / 500 | 4.5 | 4,497 (all) | timed out (120 s) | 20 / 74 s | 91% | not reported |
+| 500 | new | 499 / 500 | 8.6 | 139 (1.6%) | 68 s | 0.5 / 3.0 s | 108% | 2.3 s |
+| 1,000 | old | 77 / 1,000 | 4.5 | 8,996 (all) | timed out (120 s) | 0.5 / 69 s | 91% | not reported |
+| 1,000 | new, 1 copy | 541 / 1,000 | 5.0 | 3,719 (37%) | 89 s | 0.3 / 1.6 s | 97% | 1.6 s |
+| 1,000 | new, 2 copies | 936 / 1,000 | 5.8 | 3,009 (26%) | 78 s | 0.5 / 3.3 s | 200% (2 copies) | 3.0 s |
+| 1,000 | new, 4 copies | — | — | — | — | — | — | **stopped: recorder starved 31 s** |
+
+## What this shows
+
+1. **The old build cannot serve 100 users at all.** At 100 and 200 its request storm (every
+   terminal re-reading candles and heatmap every 2 s, with a new database client per request)
+   overloaded ClickHouse until the recorder could not write, and the watchdog stopped the run.
+   At 500 and 1,000 it was so stuck that it barely reached the database: it accepted 45 and 77
+   live connections and every HTTP request failed or timed out.
+2. **The new build keeps working, degraded, up to 500 users on one process.** Every live
+   connection was accepted (499 of 500), and trades kept arriving with a 0.5 s median delay. But
+   chart loads took 25–70 s and 2–9% of requests failed. One process is past its limit from
+   about 100 full terminals on this machine.
+3. **At 1,000 users one process cannot accept everyone:** 459 connections timed out during the
+   handshake. Two copies accepted 936. Four copies sent so many concurrent queries to ClickHouse
+   that the recorder starved again and the run was stopped.
+4. **The new build's live delivery is the part that holds up.** The 1-second shared live data and
+   the batched socket fan-out kept the median delay at 0.3–1.1 s even while the process was
+   overloaded. The long tails (p95 3–10 s) come from the event loop being blocked by
+   chart-building work, not from the live path itself.
+
+## Where the limits are, measured
+
+| Limit | Evidence | Effect |
+|---|---|---|
+| **Each user's chart is encoded and compressed separately.** Request sharing computes a chart once, but FastAPI's default encoder turns it into JSON and the gzip middleware compresses it again for every user, on the event loop | A 100-bar chart (330 kB of JSON): 37 ms to encode with FastAPI's default, 21 ms to gzip at level 9, i.e. **58 ms per user per full load**; orjson encodes it in 0.4 ms, gzip level 5 takes 3 ms | 100 users reloading within 10 s cost about 6 s of event-loop time: the 1.5–4.6 s stalls seen above, which delay live frames too |
+| **One process uses one core.** Each API container runs one uvicorn process, so a container tops out at 100% CPU however many cores the machine has | Server CPU 97–108% in every single-copy run from 100 users up | Per-container capacity is capped by one core |
+| **ClickHouse is shared with the recorder, with no priority.** Heavy reads delay the recorder's writes | Average query time rose from 0.06 s (1 user) to 1.2–1.4 s (100–200 users). Three runs stopped by the watchdog; about two minutes of order-book snapshots lost (trades all recovered, IDs verified) | The live recording is at risk under read load |
+| **ClickHouse already spends about 5 of 10 cores at idle** on merging tiny inserts (the recorder writes as soon as anything arrives: about 7 inserts a second averaging 21 trades) and on trace-level logging (7 GB text log, 2.5 GB processor profiles) | 1,796 merges in 5 minutes (about 2 cores); ClickHouse 200–700% CPU with no queries running | Leaves little headroom for users; makes every query slower |
+| **The test machine itself.** Everything (ClickHouse, recorder, test servers, up to 25 generator processes) shares one 10-core laptop VM | Generator loop lag p99 220–950 ms at 500–1,000 users | Delays and latencies at 500–1,000 users are approximate. The failures (connections refused, timeouts, recorder starvation) are real |
+
+## Incident during the series
+
+The watchdog stopped three runs (old at 100 and 200 users, new 1,000 users on 4 copies) after the
+recorder had gone 75, 70 and 31 s without storing a trade. Afterwards:
+- **Trades:** complete. 49,652 BTC and 50,316 ETH trades in the window, every trade ID present,
+  no duplicates. They were queued during the stall and written after.
+- **Order book:** snapshots dropped to 7–8 a minute at 08:52 and 09:02 (normally about 95) and ran
+  thinner in some other minutes: roughly two minutes of order-book history missing. Order books
+  cannot be re-fetched.
+- **Cause:** read load from the tests on the same ClickHouse the recorder writes to. Load tests
+  above about 50 users must not run against the live database (see the fixes below).
+
+## What to change, in order of value
+
+| # | Change | Why (measured above) | Expected effect | Risk / cost |
+|---|---|---|---|---|
+| 1 | **Protect the recorder in ClickHouse:** a separate ClickHouse user for API reads with limits (concurrent queries, threads per query, lower priority), so reads can never starve writes | Recorder starved three times; order books lost | Recording safe at any user count; reads queue instead | Config plus two connection settings; ClickHouse restart |
+| 2 | **Encode each shared result once:** orjson as the response encoder, and the shared live results cached as already-encoded, compressed bytes; gzip level 5 instead of 9 | 58 ms per user per full chart, on the event loop | Per-user cost of a full chart from about 58 ms to about 1 ms; the 1.5–4.6 s stalls should disappear | Small code change in the API; needs tests for Decimal encoding |
+| 3 | **Batch the recorder's inserts** (for example every second) and **lower ClickHouse logging to warnings** (config files are ready in `deploy/clickhouse/`, not applied) | About 5 cores busy at idle; 7 GB of logs | Most of those cores back; faster queries for everyone | Recorder restart (a few seconds of order-book gap); a config reload |
+| 4 | **Several processes per container** (uvicorn `--workers`) or more `api` copies per server | Every container stuck at one core | Capacity scales with cores; one Redis subscription per process stays cheap | Low |
+| 5 | **Incremental chart reloads:** the terminal asks only for bars that changed instead of all 100 every minute | Full loads dominate the remaining work per user | Most per-minute load per user gone | Moderate: client and API change |
+| 6 | **Chart building off the event loop** (a worker pool), so live frames never wait behind it | Live delay p95 rose to 3–10 s only because of loop stalls | Live delay flat under any HTTP load | Moderate |
+| 7 | **Repeat this test against a separate copy of ClickHouse** (or a staging server) | The live database is not a test bed | Trustworthy numbers at 500–1,000 users, no risk to recording | Needs a second ClickHouse or a server |
+
+## Capacity today, honestly
+
+- **Old build:** under 50 terminals per process; at 100 it endangers recording.
+- **New build, one process, this machine:** comfortable at 50 full terminals (part 1); degraded
+  from about 100 (live data keeps flowing, charts slow); over 500 it cannot accept every
+  connection.
+- **1,000 users today** would need roughly 10–20 API processes and ClickHouse on cores it does not
+  share with test traffic, with change 1 in place first. After changes 2–4, one process per core
+  should carry several times more. That is to be measured, not assumed.
 
 ## Appendix: all measurements
 
@@ -212,3 +314,46 @@ Generated by `python backend/scripts/loadtest_report.py docs/loadtest/2026-11-09
 | terminal-new-50 | 360 / 1080 | — | 118 / 634 | — | — | 145 / 682 | 17 / 562 | 29 / 365 | 532 / 1316 | 20 / 925 |
 | oldschedule-newserver-10 | 1400 / 3118 | 140 / 1075 | 407 / 1851 | 1984 / 3450 | 139 / 987 | 765 / 1833 | 89 / 556 | — | 1351 / 3031 | 132 / 947 |
 | oldschedule-newserver-25 | 2021 / 4341 | 266 / 2128 | 1156 / 3110 | 3232 / 5157 | 255 / 2349 | 860 / 2856 | 143 / 1476 | — | 2619 / 5399 | 226 / 2130 |
+
+
+### Part 2 measurements
+
+
+### Users, copies and server health
+
+| Run | Users | API copies | CPU avg / peak (% core, all copies) | Memory peak (MiB) | Server loop lag p99, median / worst (ms) | Requests/user/min served | HTTP errors | Sockets open / failed | Server delay p50 / p95 / p99 (ms) | Generator lag p99 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| single-new | 1 | 1 | 10.8 / 64.0 | 98 | 24.0 / 24.0 | 18.0 | 0 | 1 / 0 | 89 / 105 / 120 | 72.7 |
+| new-1copy-100 | 100 | 1 | 100.6 / 379.3 | 153 | 4624.0 / 6239.0 | 13.6 | 79 | 100 / 0 | 530 / 7663 / 9501 | 349.0 |
+| new-1copy-200 | 200 | 1 | 108.3 / 345.3 | 184 | 3390.0 / 7123.0 | 10.2 | 374 | 200 / 0 | 1096 / 9772 / 12302 | 535.5 |
+| old-1copy-500 | 500 | 1 | 91.1 / 180.6 | 699 | not reported | 4.5 | 4497 | 45 / 455 | 20124 / 74386 / 83801 | 262.5 |
+| new-1copy-500 | 500 | 1 | 107.8 / 211.0 | 210 | 2297.0 / 4106.0 | 8.6 | 139 | 499 / 1 | 491 / 3017 / 3901 | 221.4 |
+| old-1copy-1000 | 1000 | 1 | 90.9 / 155.4 | 719 | not reported | 4.5 | 8996 | 77 / 923 | 475 / 69383 / 78316 | 280.0 |
+| new-1copy-1000 | 1000 | 1 | 96.8 / 320.2 | 182 | 1565.0 / 1850.0 | 5.0 | 3719 | 541 / 459 | 284 / 1623 / 2315 | 397.4 |
+| new-2copies-1000 | 1000 | 2 | 200.1 / 553.7 | 380 | 2992.0 / 4785.0 | 5.8 | 3009 | 936 / 64 | 468 / 3291 / 4750 | 953.7 |
+
+### Simulated terminals
+
+| Run | Users | CPU avg (% core) | CPU peak | Memory peak (MiB) | Requests/user/min | MB/user/min | HTTP errors | ClickHouse queries/s | ClickHouse query time (s) | Read (MB) | Server delay p50 / p95 / p99 (ms) | Wall (s) | Generator lag p99 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| single-new | 1 | 10.8 | 64.0 | 98 | 18.0 | 1.01 | 0 | 0.9 | 1.7 | 240.2 | 89 / 105 / 120 | 32.7 | 72.7 |
+| new-1copy-100 | 100 | 100.6 | 379.3 | 153 | 13.6 | 0.51 | 79 | 1.5 | 358.2 | 1924.8 | 530 / 7663 / 9501 | 168.3 | 349.0 |
+| new-1copy-200 | 200 | 108.3 | 345.3 | 184 | 10.2 | 0.46 | 374 | 2.3 | 445.0 | 3064.8 | 1096 / 9772 / 12302 | 163.6 | 535.5 |
+| old-1copy-500 | 500 | 91.1 | 180.6 | 699 | 4.5 | 0.0 | 4497 | 11.3 | 520.4 | 5845.1 | 20124 / 74386 / 83801 | 152.4 | 262.5 |
+| new-1copy-500 | 500 | 107.8 | 211.0 | 210 | 8.6 | 0.36 | 139 | 8.0 | 250.8 | 10771.2 | 491 / 3017 / 3901 | 160.1 | 221.4 |
+| old-1copy-1000 | 1000 | 90.9 | 155.4 | 719 | 4.5 | 0.0 | 8996 | 10.1 | 714.8 | 5696.3 | 475 / 69383 / 78316 | 172.9 | 280.0 |
+| new-1copy-1000 | 1000 | 96.8 | 320.2 | 182 | 5.0 | 0.17 | 3719 | 5.3 | 401.1 | 8209.9 | 284 / 1623 / 2315 | 178.6 | 397.4 |
+| new-2copies-1000 | 1000 | 200.1 | 553.7 | 380 | 5.8 | 0.24 | 3009 | 5.5 | 1249.2 | 7871.3 | 468 / 3291 / 4750 | 171.6 | 953.7 |
+
+### Request latency by endpoint (p50 / p95 ms)
+
+| Run | footprint_full | footprint_recent | gaps | heatmap_full | heatmap_recent | large_full | large_recent | live | signals_full | signals_recent |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| single-new | 480 / 480 | — | 317 / 317 | — | — | 276 / 276 | 245 / 245 | 275 / 275 | 916 / 916 | 359 / 359 |
+| new-1copy-100 | 25344 / 40709 | — | 15743 / 39436 | — | — | 15046 / 40477 | 3095 / 32199 | 10206 / 37285 | 25136 / 41839 | 6515 / 34883 |
+| new-1copy-200 | 32848 / 82668 | — | 30643 / 83111 | — | — | 32911 / 81992 | 19262 / 69611 | 22176 / 78195 | 37369 / 82471 | 22759 / 64950 |
+| old-1copy-500 | 120602 / 121032 | 120629 / 121044 | 120599 / 121048 | 120603 / 121046 | 120641 / 121042 | 120607 / 121046 | 120641 / 121046 | — | 120602 / 121041 | 120640 / 121048 |
+| new-1copy-500 | 67890 / 110403 | — | 72363 / 110705 | — | — | 72108 / 109895 | 9096 / 104307 | 27927 / 97028 | 72473 / 111052 | 6983 / 104347 |
+| old-1copy-1000 | 120660 / 121301 | 120640 / 121228 | 120660 / 121309 | 120661 / 121313 | 120632 / 121265 | 120660 / 121298 | 120619 / 121274 | — | 120660 / 121314 | 120625 / 121267 |
+| new-1copy-1000 | 88651 / 120951 | — | 89990 / 120957 | — | — | 89714 / 120958 | 113693 / 120918 | 66100 / 120850 | 91287 / 120954 | 113630 / 120914 |
+| new-2copies-1000 | 78275 / 120722 | — | 81497 / 120568 | — | — | 81642 / 120546 | 47680 / 120861 | 85321 / 118333 | 80742 / 120660 | 23932 / 120867 |
