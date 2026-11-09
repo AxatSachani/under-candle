@@ -1,23 +1,18 @@
 """Live fan-out and request sharing for the market API.
 
-LiveHub: one Redis subscription per API process, shared by every market WebSocket. Each socket
-gets its messages in batches (one frame per BATCH_SECONDS) instead of one frame per trade, and
-order book channels are conflated (only the newest snapshot in a batch is sent; each one
-replaces the last anyway). Before this, every socket opened its own Redis connection and polled
-it every 20 ms.
+LiveHub: one Redis subscription per process, shared by every market WebSocket it serves, opened
+when the first socket connects (a process that serves none never subscribes). Each socket gets
+its messages in batches (one frame per BATCH_SECONDS) instead of one frame per trade, and order
+book channels are conflated (only the newest snapshot in a batch is sent; each one replaces the
+last anyway). Before this, every socket opened its own Redis connection and polled it every 20 ms.
 
-shared_when_live: identical live requests (no start/end) running at the same moment share one
-computation, and its result is reused for SHARED_TTL seconds. Every open terminal asks for the
-same bars when a bar closes, so database work stays flat as users are added.
+Sharing identical live HTTP requests between users is in sharing.py.
 """
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
-import time
 from collections.abc import Awaitable, Callable
-from typing import Any, TypeVar
 
 import orjson
 from redis.asyncio import Redis
@@ -29,7 +24,8 @@ logger = logging.getLogger("orderflow.live")
 BATCH_SECONDS = 0.1
 # A socket that cannot keep up (no read for minutes) is closed; the client reconnects and reseeds.
 MAX_PENDING = 20_000
-PATTERNS = ("trades:*", "book:*", "alerts:*")
+# data:<exchange>:<symbol> announces stored history that changed (a backfill), so charts reload it.
+PATTERNS = ("trades:*", "book:*", "alerts:*", "data:*")
 # Trade fields the terminal uses; the rest of the stored trade stays out of every frame.
 TRADE_FIELDS = ("type", "id", "event_time", "price", "quantity", "aggressor_side")
 
@@ -75,11 +71,13 @@ class LiveHub:
         self.redis_url = redis_url
         self.subscribers: dict[str, set[Subscriber]] = {}
         self.task: asyncio.Task[None] | None = None
+        self.started = False
         self.received = 0
         self.delivered = 0
 
     async def start(self) -> None:
-        self.task = asyncio.create_task(self._run())
+        """Ready to serve; the Redis subscription itself opens with the first socket."""
+        self.started = True
 
     async def stop(self) -> None:
         if self.task:
@@ -87,6 +85,8 @@ class LiveHub:
             await asyncio.gather(self.task, return_exceptions=True)
 
     def add(self, subscriber: Subscriber) -> None:
+        if self.task is None and self.started:
+            self.task = asyncio.create_task(self._run())
         for channel in subscriber.channels:
             self.subscribers.setdefault(channel, set()).add(subscriber)
 
@@ -144,55 +144,3 @@ class LiveHub:
             items = subscriber.take()
             if items:
                 await send(batch_frame(items))
-
-
-# ---- request sharing ------------------------------------------------------------------------
-
-SHARED_TTL = 1.0
-T = TypeVar("T")
-_shared: dict[tuple, tuple[asyncio.Task, list[float]]] = {}
-
-
-def _forget_expired(now: float) -> None:
-    for key in [key for key, (task, done_at) in _shared.items() if task.done() and done_at and now - done_at[0] > SHARED_TTL]:
-        del _shared[key]
-
-
-async def shared_result(key: tuple, factory: Callable[[], Awaitable[T]]) -> T:
-    now = time.monotonic()
-    entry = _shared.get(key)
-    if entry is not None:
-        task, done_at = entry
-        fresh = not task.done() or (done_at and now - done_at[0] <= SHARED_TTL and not task.cancelled() and task.exception() is None)
-        if fresh:
-            METRICS.shared_hits += 1
-            return await asyncio.shield(task)
-    METRICS.shared_misses += 1
-    _forget_expired(now)
-    task = asyncio.ensure_future(factory())
-    done_at: list[float] = []
-
-    def finished(done: asyncio.Task) -> None:
-        done_at.append(time.monotonic())
-        # A failure is never reused: the next request computes again.
-        if done.cancelled() or done.exception() is not None:
-            if _shared.get(key, (None,))[0] is done:
-                del _shared[key]
-
-    task.add_done_callback(finished)
-    _shared[key] = (task, done_at)
-    return await asyncio.shield(task)
-
-
-def shared_when_live(endpoint: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-    """Share live (no start/end) calls of a market-data endpoint between users. The endpoint's
-    parameters must all be hashable and its result must not depend on the caller."""
-
-    @functools.wraps(endpoint)
-    async def wrapper(**kwargs: Any) -> Any:
-        if kwargs.get("start") is not None or kwargs.get("end") is not None:
-            return await endpoint(**kwargs)
-        key = (endpoint.__name__, tuple(sorted(kwargs.items())))
-        return await shared_result(key, lambda: endpoint(**kwargs))
-
-    return wrapper

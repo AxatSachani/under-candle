@@ -128,6 +128,9 @@ export type OrderFlowSignal = {
 };
 
 /** A recorded market (GET /api/v1/markets); `exchange` selects it in every API call. */
+/** Stored history of a market changed between start and end (for example a backfill of missed trades). */
+export type DataChanged = { type: "data_changed"; exchange: string; symbol: string; start: string; end: string; reason: string };
+
 export type Market = {
   provider: string;
   label: string;

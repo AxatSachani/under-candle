@@ -24,6 +24,17 @@ class FakeStorage:
     async def save_book(self, book) -> None:
         self.books.append(book)
 
+    # Everything queued is "stored" at once here; the real wait is tested in test_storage.py.
+    def trades_mark(self) -> int:
+        return len(self.trades)
+
+    async def wait_trades_stored(self, mark: int, timeout: float = 60.0) -> bool:
+        self.waited_for = mark
+        return True
+
+    async def publish_data_changed(self, exchange, symbol, start, end, reason) -> None:
+        self.changed = getattr(self, "changed", []) + [(exchange, symbol, start, end, reason)]
+
 
 def agg(trade_id: int, *, maker: bool = False, price: str = "75000.10", quantity: str = "0.004", rest: bool = False) -> dict:
     item = {"a": trade_id, "p": price, "q": quantity, "nq": quantity, "f": trade_id * 2, "l": trade_id * 2, "T": 1793970000000 + trade_id, "m": maker}
@@ -85,6 +96,9 @@ def test_backfill_stores_only_the_requested_ids_and_reports_unpublished_ones(mon
     assert feed.backfill_missing_ids == 2, "103 and 105 were not returned by the endpoint"
     assert requests == [102, 105]
     assert storage.live == [False, False, False], "re-fetched history is stored but not published live"
+    # Once the re-fetched trades are stored, live clients hear which span of history changed.
+    assert storage.waited_for == 3
+    assert storage.changed == [("BINANCE_USDM", "BTCUSDT", storage.trades[0].event_time, storage.trades[-1].event_time, "backfill")]
 
 
 def book(time_ms: int, bids, asks) -> dict:

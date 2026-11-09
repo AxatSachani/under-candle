@@ -21,7 +21,8 @@ Measured here:
   bottleneck and the delays are not trustworthy. Users are spread over worker processes, and
   only the first --probes users decode every message (delays, duplicates); the others count
   frames and trades without parsing, so a thousand users do not overload the generator.
-Several targets (comma-separated --target) get the users round-robin, like the gateway does.
+Several targets (comma-separated --target) get the users round-robin, like the gateway does;
+--stream-target sends the live sockets to separate servers (the stream role) instead.
 CPU and memory of the target container are sampled outside (scripts/loadtest.sh).
 
 Runs inside the compose network with the backend image (it uses the app's settings and creates a
@@ -244,10 +245,12 @@ async def run_worker(args: argparse.Namespace, token: str, users: list[int]) -> 
     async with aiohttp.ClientSession(cookies={COOKIE: token}, connector=connector, timeout=aiohttp.ClientTimeout(total=120)) as http:
         tasks = []
         targets = args.target.split(",")
+        streams = (args.stream_target or args.target).split(",")
         for index in users:
             offset = args.ramp * index / max(1, args.users)
             target = targets[index % len(targets)]
-            tasks.append(asyncio.create_task(after(offset, run_socket(http, args, target, index < args.probes, results, reference, stop))))
+            stream = streams[index % len(streams)]
+            tasks.append(asyncio.create_task(after(offset, run_socket(http, args, stream, index < args.probes, results, reference, stop))))
             tasks.append(asyncio.create_task(run_http(http, args, target, results, stop, offset)))
         await asyncio.sleep(args.duration)
         stop.set()
@@ -298,6 +301,7 @@ def spread(values: list[float]) -> dict:
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--target", required=True, help="API base URL inside the compose network, e.g. http://loadtest-target:8000")
+    parser.add_argument("--stream-target", default="", help="servers for the live sockets (default: --target)")
     parser.add_argument("--users", type=int, default=50)
     parser.add_argument("--duration", type=int, default=60)
     parser.add_argument("--ramp", type=float, default=10, help="seconds over which users connect")
@@ -329,7 +333,7 @@ async def main() -> None:
     ch = clickhouse_connect.get_client(host=settings.clickhouse_host, port=settings.clickhouse_port, username=settings.clickhouse_user,
                                        password=settings.clickhouse_password, database=settings.clickhouse_database, autogenerate_session_id=False)
     rds = aioredis.from_url(settings.redis_url)
-    addresses = [socket.gethostbyname(urlparse(target).hostname or "") for target in args.target.split(",")]
+    addresses = [socket.gethostbyname(urlparse(target).hostname or "") for target in (args.target + ("," + args.stream_target if args.stream_target else "")).split(",")]
     redis_before = (await rds.info("clients"))["connected_clients"]
 
     workers = max(1, math.ceil(args.users / USERS_PER_WORKER))

@@ -4,6 +4,7 @@
  * its own) and for the crosshair (each chart redraws itself when the other one's moves).
  */
 
+import type { DataChanged } from "./footprint-types";
 import type { LiveTrade } from "./live-bar";
 
 export class Channel<T> {
@@ -23,9 +24,10 @@ export class Channel<T> {
 
 /**
  * Parsed trades of one market ("EXCHANGE:SYMBOL"), oldest first, as a socket batch delivers
- * them. `reconnected` marks the first batch after the socket was away (trades were missed).
+ * them. `reconnected` marks the first batch after the socket was away (trades were missed);
+ * `changed` announces stored history that changed (a backfill), for charts showing that span.
  */
-export type TradeBatch = { market: string; trades: LiveTrade[]; reconnected?: boolean };
+export type TradeBatch = { market: string; trades: LiveTrade[]; reconnected?: boolean; changed?: DataChanged };
 
 /**
  * The pointer's place on one chart: a moment, and a price that only another chart of the same

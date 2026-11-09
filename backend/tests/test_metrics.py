@@ -46,25 +46,6 @@ def test_snapshot_rates_are_per_second_since_the_previous_snapshot(monkeypatch) 
     assert second["http"]["routes"]["/a"]["count"] == 51 and second["http"]["routes"]["/a"]["p50_ms"] == 10.0
 
 
-def test_identical_live_requests_count_as_one_computation_and_shared_hits(monkeypatch) -> None:
-    fresh = metrics.Metrics()
-    monkeypatch.setattr(live, "METRICS", fresh)
-    live._shared.clear()
-    calls = 0
-
-    async def compute() -> int:
-        nonlocal calls
-        calls += 1
-        await asyncio.sleep(0.01)
-        return 7
-
-    async def run() -> list[int]:
-        return await asyncio.gather(*(live.shared_result(("k",), compute) for _ in range(5)))
-
-    assert asyncio.run(run()) == [7] * 5
-    assert calls == 1 and fresh.shared_misses == 1 and fresh.shared_hits == 4
-
-
 def test_admins_are_role_admin_or_listed_in_admin_emails(monkeypatch) -> None:
     user = User("1", "Trader@Example.com", "Trader", "", "user")
     assert not is_admin(user)

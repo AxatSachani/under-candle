@@ -50,6 +50,8 @@ def _rss_mib() -> float | None:
 
 
 def process_role() -> str:
+    if settings.role:
+        return settings.role
     if settings.ingest_enabled:
         return "ingester"
     return "research" if settings.research_prewarm_enabled else "api"
@@ -78,6 +80,8 @@ class Metrics:
         self.socket_overflows = 0
         self.shared_hits = 0
         self.shared_misses = 0
+        # Live results another process computed (taken from Redis).
+        self.shared_remote_hits = 0
         self.lag_ms: deque[float] = deque(maxlen=int(60 / LAG_PROBE_SECONDS))
         self._previous: dict[str, float] | None = None
 
@@ -142,7 +146,7 @@ class Metrics:
             "clickhouse": {"queries": self.queries, "errors": self.query_errors, "seconds": round(self.query_seconds, 1),
                            "waited": self.query_waits, "wait_seconds": round(self.query_wait_seconds, 1)},
             "sockets": {"open": self.sockets_open, "opened": self.sockets_opened, "closed_behind": self.socket_overflows},
-            "shared": {"hits": self.shared_hits, "misses": self.shared_misses},
+            "shared": {"hits": self.shared_hits, "misses": self.shared_misses, "remote_hits": self.shared_remote_hits},
             "rates": rates,
             **(extra or {}),
         }
