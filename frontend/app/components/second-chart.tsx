@@ -5,6 +5,7 @@ import type { Channel, CrosshairEvent, TradeBatch } from "./chart-link";
 import type { Drawing } from "./drawings";
 import { FootprintCanvas } from "./footprint-canvas";
 import { rowSizeLabel } from "./footprint-data";
+import { useRangeProfiles } from "./use-range-profiles";
 import type { FootprintView, Market, SignalKind } from "./footprint-types";
 import { useLiveFootprint, useTradesSocket } from "./use-live-footprint";
 
@@ -59,6 +60,8 @@ export function SecondChart({
   const market = markets.find((item) => item.exchange === chart.exchange && item.symbol === chart.symbol) ?? null;
   const marketKey = `${chart.exchange}:${chart.symbol}`;
   const sameMarket = marketKey === mainMarket;
+  // Range profiles at this chart's row size (it can differ from the main chart's).
+  const rangeProfiles = useRangeProfiles(sameMarket ? drawings : null, chart.exchange, chart.symbol, chart.aggregation);
   const ready = market !== null && market.display_aggregations.includes(chart.aggregation) && chart.interval in intervalSeconds;
   const ownTrades = useTradesSocket(chart.exchange, chart.symbol, ready && !sameMarket);
   const { data, signals, gaps, failed } = useLiveFootprint({
@@ -138,6 +141,7 @@ export function SecondChart({
         showProfile={false}
         showVwap={showVwap}
         drawings={sameMarket ? drawings : null}
+        rangeProfiles={rangeProfiles}
         crosshair={crosshair}
         chartId="second"
         market={marketKey}

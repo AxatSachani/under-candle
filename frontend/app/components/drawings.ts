@@ -1,10 +1,13 @@
 /**
- * Chart drawings: horizontal lines, trend lines and boxes. Points are a time (epoch ms) and a
- * raw price, so a drawing stays on the same prices and moments across intervals, row sizes
- * and zoom. Saved per user and market (see /api/v1/me/drawings).
+ * Chart drawings: horizontal lines, trend lines, boxes and range profiles. Points are a time
+ * (epoch ms) and a raw price, so a drawing stays on the same prices and moments across
+ * intervals, row sizes and zoom. Saved per user and market (see /api/v1/me/drawings). A range
+ * profile uses only its points' times (the span whose volume profile it shows); their prices
+ * just place its handles.
  */
 
-export type DrawingKind = "hline" | "trend" | "box";
+export type DrawingKind = "hline" | "trend" | "box" | "profile";
+const KINDS: readonly DrawingKind[] = ["hline", "trend", "box", "profile"];
 export type DrawingPoint = { time: number; price: number };
 export type Drawing = { id: string; kind: DrawingKind; points: DrawingPoint[] };
 export type DrawTool = "cursor" | DrawingKind;
@@ -12,7 +15,7 @@ export type DrawTool = "cursor" | DrawingKind;
 /** The server's limit per market. */
 export const MAX_DRAWINGS = 200;
 export const DRAWING_COLOR = "#22d3ee";
-export const DRAWING_NAMES: Record<DrawingKind, string> = { hline: "Horizontal line", trend: "Trend line", box: "Box" };
+export const DRAWING_NAMES: Record<DrawingKind, string> = { hline: "Horizontal line", trend: "Trend line", box: "Box", profile: "Range profile" };
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,40}$/;
 // Matches the server's upper bound (year 2100).
@@ -34,7 +37,7 @@ export function parseDrawings(value: unknown): Drawing[] {
   for (const item of value) {
     const drawing = item as Drawing;
     if (!drawing || typeof drawing.id !== "string" || !ID_PATTERN.test(drawing.id) || seen.has(drawing.id)) continue;
-    if (drawing.kind !== "hline" && drawing.kind !== "trend" && drawing.kind !== "box") continue;
+    if (!KINDS.includes(drawing.kind)) continue;
     if (!Array.isArray(drawing.points) || drawing.points.length !== pointCount(drawing.kind) || !drawing.points.every(isPoint)) continue;
     seen.add(drawing.id);
     drawings.push({ id: drawing.id, kind: drawing.kind, points: drawing.points.map(({ time, price }) => ({ time, price })) });
@@ -51,6 +54,8 @@ export type ChartMap = {
   timeOfX: (x: number) => number;
   yOfPrice: (price: number) => number;
   priceOfY: (y: number) => number;
+  /** The plot's height (a range profile's edges span it). */
+  height: number;
 };
 
 /**
@@ -64,7 +69,7 @@ export type DrawingHit = { drawing: Drawing; part: DrawingPart };
 /** Handles of a drawing, in screen coordinates. A horizontal line is moved by its body only. */
 export function drawingHandles(drawing: Drawing, map: ChartMap): { x: number; y: number; part: Exclude<DrawingPart, "body"> }[] {
   if (drawing.kind === "hline") return [];
-  const corners: Exclude<DrawingPart, "body">[] = drawing.kind === "trend"
+  const corners: Exclude<DrawingPart, "body">[] = drawing.kind === "trend" || drawing.kind === "profile"
     ? [{ time: 0, price: 0 }, { time: 1, price: 1 }]
     : [{ time: 0, price: 0 }, { time: 1, price: 0 }, { time: 0, price: 1 }, { time: 1, price: 1 }];
   return corners.map((part) => ({ x: map.xOfTime(drawing.points[part.time].time), y: map.yOfPrice(drawing.points[part.price].price), part }));
@@ -80,9 +85,10 @@ export function segmentDistance(x: number, y: number, ax: number, ay: number, bx
 }
 
 /**
- * The drawing under (x, y): handles first (of the selected drawing, then any), then lines and
- * box edges; the newest drawing wins where they overlap. A box is grabbed by its edges, so the
- * chart inside it still pans.
+ * The drawing under (x, y): handles first (of the selected drawing, then any), then lines, box
+ * edges and a range profile's two time edges (the plot's full height); the newest
+ * drawing wins where they overlap. A box or profile is grabbed by its edges, so the chart
+ * inside still pans.
  */
 export function hitDrawing(drawings: readonly Drawing[], map: ChartMap, x: number, y: number, selectedId: string | null = null, tolerance = 6): DrawingHit | null {
   const order = [...drawings].reverse();
@@ -101,7 +107,11 @@ export function hitDrawing(drawings: readonly Drawing[], map: ChartMap, x: numbe
     const ay = map.yOfPrice(a.price);
     const bx = map.xOfTime(b.time);
     const by = map.yOfPrice(b.price);
-    const edges: [number, number, number, number][] = drawing.kind === "trend" ? [[ax, ay, bx, by]] : [[ax, ay, bx, ay], [bx, ay, bx, by], [bx, by, ax, by], [ax, by, ax, ay]];
+    const edges: [number, number, number, number][] = drawing.kind === "trend"
+      ? [[ax, ay, bx, by]]
+      : drawing.kind === "profile"
+        ? [[ax, 0, ax, map.height], [bx, 0, bx, map.height]]
+        : [[ax, ay, bx, ay], [bx, ay, bx, by], [bx, by, ax, by], [ax, by, ax, ay]];
     if (edges.some(([x1, y1, x2, y2]) => segmentDistance(x, y, x1, y1, x2, y2) <= tolerance)) return { drawing, part: "body" };
   }
   return null;

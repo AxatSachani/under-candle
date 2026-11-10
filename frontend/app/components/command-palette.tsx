@@ -119,7 +119,7 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   const sections: [string, [string, string][]][] = [
     ["Anywhere", [[`${mod}K`, "Command palette"], ["?", "This list"], ["1 – 6", "Interval 1m, 3m, 5m, 15m, 30m, 1h"], ["F", "Footprint"], ["L", "Liquidity map"], ["Esc", "Close a dialog or menu"]]],
     ["Chart (click it first)", [["← →", "Pan time (Shift: 10 bars)"], ["↑ ↓", "Pan price"], ["+  −", "Zoom time"], ["Shift +  Shift −", "Zoom price"], ["Home · End · Esc", "Back to the latest bar"]]],
-    ["Drawing", [[`${alt}H`, "Horizontal line: click a price"], [`${alt}T`, "Trend line: drag or click twice"], [`${alt}B`, "Box: drag or click two corners"], ["Click a line", "Select it; drag it or its handles"], ["Delete", "Remove the selected drawing"], ["Esc", "Cancel the tool, then the selection"]]],
+    ["Drawing", [[`${alt}H`, "Horizontal line: click a price"], [`${alt}T`, "Trend line: drag or click twice"], [`${alt}B`, "Box: drag or click two corners"], [`${alt}P`, "Range profile: drag across time"], ["Click a line", "Select it; drag it or its handles"], ["Delete", "Remove the selected drawing"], ["Esc", "Cancel the tool, then the selection"]]],
     ["Mouse", [["Drag", "Pan"], ["Wheel", "Zoom time"], [`${mod}wheel or pinch`, "Zoom price"], ["Drag an axis", "Scale it"], ["Double-click", "Reset the view"], ["Right-click", "Price alert at that level"]]],
   ];
   return (

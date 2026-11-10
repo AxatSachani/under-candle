@@ -5,6 +5,7 @@ import { LEVEL_KINDS, SIGNAL_LABELS, bookDepthSeries, cumulativeHeatmap, liquidi
 import { HELP, type Help } from "./help-text";
 import type { Liquidations } from "./derivatives-data";
 import { pulledWallLines, type PulledWalls } from "./pulled-walls";
+import { profileSpan, profileSummary, type RangeProfileState, type ReferenceLevel } from "./range-profiles";
 import { typingInto } from "./command-search";
 import type { Channel, CrosshairEvent } from "./chart-link";
 import { DRAWING_COLOR, DRAWING_NAMES, MAX_DRAWINGS, drawingHandles, hitDrawing, measureText, moveDrawing, newDrawingId, type ChartMap, type Drawing, type DrawingKind, type DrawingPart, type DrawingPoint, type DrawTool } from "./drawings";
@@ -230,6 +231,7 @@ const ICONS = {
   hline: svgIcon("M1.5 8h13M4 8v0M12 8v0"),
   trend: svgIcon("M2.5 13l11-10M2.5 13v0M13.5 3v0"),
   box: svgIcon("M2.5 4h11v8h-11z"),
+  profile: svgIcon("M2.5 2.5v11M2.5 4.5h4M2.5 7h9M2.5 9.5h6M2.5 12h2.5"),
   trash: svgIcon("M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"),
   clear: svgIcon("M3 3l10 10M13 3L3 13"),
 };
@@ -238,6 +240,7 @@ const DRAW_TOOLS: [DrawTool, string, string, JSX.Element][] = [
   ["hline", DRAWING_NAMES.hline, "Click a price to draw a horizontal line (⌥/Alt+H).", ICONS.hline],
   ["trend", DRAWING_NAMES.trend, "Drag, or click two points, to draw a trend line. Selected, it shows the price change, bars and time (⌥/Alt+T).", ICONS.trend],
   ["box", DRAWING_NAMES.box, "Drag, or click two corners, to draw a box. Selected, it shows its price range, bars and time (⌥/Alt+B).", ICONS.box],
+  ["profile", DRAWING_NAMES.profile, "Drag across a span of time to draw its volume profile: POC, value area (70%), volume and delta, exact from every trade (⌥/Alt+P).", ICONS.profile],
 ];
 
 export function FootprintCanvas({
@@ -264,6 +267,7 @@ export function FootprintCanvas({
   showProfile = true,
   showVwap = false,
   nakedPocs = [],
+  referenceLevels = [],
   chartView = "footprint",
   liquidityStyle = "heat",
   liquidityFilter = 0,
@@ -271,6 +275,7 @@ export function FootprintCanvas({
   asset = "BTC",
   drawings = null,
   onDrawingsChange,
+  rangeProfiles = null,
   crosshair,
   chartId = "main",
   market = "",
@@ -321,7 +326,9 @@ export function FootprintCanvas({
   /** Session VWAP with ±1σ and ±2σ bands. */
   showVwap?: boolean;
   /** Earlier sessions' POCs not traded through since: price row start, session end (ms), label. */
-  nakedPocs?: { price: number; from: number; label: string }[];
+  nakedPocs?: readonly { price: number; from: number; label: string }[];
+  /** Fixed levels such as the prior session's POC and value area, drawn from `from` rightwards. */
+  referenceLevels?: readonly ReferenceLevel[];
   chartView?: ChartView;
   liquidityStyle?: LiquidityStyle;
   /** Liquidity map lower cut-off: cells under this share of full intensity are not drawn. */
@@ -332,6 +339,8 @@ export function FootprintCanvas({
   /** The user's drawings on this market; null while they load (drawing is off until then). */
   drawings?: Drawing[] | null;
   onDrawingsChange?: (drawings: Drawing[]) => void;
+  /** The profile of each range-profile drawing, by drawing id. */
+  rangeProfiles?: Map<string, RangeProfileState> | null;
   /** Shared with the terminal's other charts: this chart publishes its pointer and draws theirs. */
   crosshair?: Channel<CrosshairEvent>;
   chartId?: string;
@@ -420,8 +429,8 @@ export function FootprintCanvas({
     return null;
   }, [indexed, livePrice]);
 
-  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market, liquidations, showLiquidations, pulledWalls, showPulledWalls, openInterest, spotPerp });
-  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, crosshair, chartId, market, liquidations, showLiquidations, pulledWalls, showPulledWalls, openInterest, spotPerp };
+  const dataRef = useRef({ indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, referenceLevels, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, rangeProfiles, crosshair, chartId, market, liquidations, showLiquidations, pulledWalls, showPulledWalls, openInterest, spotPerp });
+  dataRef.current = { indexed, indexedProfile, lastPrice, view, step, heatmap, heatmapContrast, book, largeOrders, gaps: displayGaps, intervalSeconds, signals, focus, selectedKey, onSelectSignal, alertLevels, onPriceMenu, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, referenceLevels, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, onDrawingsChange, rangeProfiles, crosshair, chartId, market, liquidations, showLiquidations, pulledWalls, showPulledWalls, openInterest, spotPerp };
 
   useEffect(() => {
     if (!crosshair) return undefined;
@@ -478,7 +487,7 @@ export function FootprintCanvas({
 
   useEffect(() => {
     scheduleRef.current();
-  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, liquidations, showLiquidations, pulledWalls, showPulledWalls, openInterest, spotPerp]);
+  }, [indexed, indexedProfile, lastPrice, heatmap, heatmapContrast, book, largeOrders, displayGaps, signals, selectedKey, alertLevels, panes, statsTable, showBook, showProfile, showVwap, nakedPocs, referenceLevels, chartView, depthSeries, liquidityStyle, liquidityFilter, cumulative, swings, asset, drawings, rangeProfiles, liquidations, showLiquidations, pulledWalls, showPulledWalls, openInterest, spotPerp]);
 
   // Another market's drawings (or none while they load): nothing half-drawn or selected carries over.
   const drawingsReady = drawings !== null;
@@ -634,6 +643,7 @@ export function FootprintCanvas({
         timeOfX: (x: number) => firstTime + ((x - xOfCandle(0)) / columnWidth) * barSeconds * 1000,
         yOfPrice,
         priceOfY: (y: number) => (center + (midY - y) / rowHeight) * priceStep,
+        height: plotHeight,
       };
       // The drawings as shown: one being dragged in its new place, one being placed at the end.
       const pending = pendingRef.current;
@@ -1228,6 +1238,32 @@ export function FootprintCanvas({
         context.textBaseline = "middle";
         context.fillText(text, plotWidth - 8, y);
       }
+      const referencePrice = new Intl.NumberFormat("en-US", { minimumFractionDigits: priceStep < 1 ? 2 : 0, maximumFractionDigits: priceStep < 1 ? 2 : 0 });
+      for (const level of dataRef.current.referenceLevels) {
+        const y = Math.round(yOfPrice(level.price)) + 0.5;
+        const left = Math.max(0, xOfTime(level.from));
+        if (y < 0 || y > plotHeight || left >= plotWidth) continue;
+        const poc = level.tone === "poc";
+        context.strokeStyle = poc ? "rgba(245, 197, 66, 0.9)" : "rgba(148, 163, 184, 0.75)";
+        context.lineWidth = poc ? 1.25 : 1;
+        context.setLineDash(poc ? [10, 3, 2, 3] : [3, 3]);
+        context.beginPath();
+        context.moveTo(left, y);
+        context.lineTo(plotWidth, y);
+        context.stroke();
+        context.setLineDash([]);
+        context.lineWidth = 1;
+        context.font = "600 9px Inter, system-ui, sans-serif";
+        // Labelled with the row's price (its lower bound), as the profiles report it.
+        const text = `${level.label} ${referencePrice.format(level.price - priceStep / 2)}`;
+        const textWidth = context.measureText(text).width + 8;
+        context.fillStyle = poc ? "rgba(40, 32, 8, 0.92)" : "rgba(15, 23, 42, 0.92)";
+        context.fillRect(plotWidth - textWidth - 4, y - 7, textWidth, 13);
+        context.fillStyle = poc ? COLORS.poc : "#cbd5e1";
+        context.textAlign = "right";
+        context.textBaseline = "middle";
+        context.fillText(text, plotWidth - 8, y);
+      }
 
       // ---- Order-flow signals -------------------------------------------------
       // Markers sit outside the candle (bullish below its low, bearish above its high) so they
@@ -1502,12 +1538,70 @@ export function FootprintCanvas({
 
       // User drawings, with handles and a measure label on the selected one (or the one being drawn).
       let measureLabel: { text: string; x: number; y: number } | null = null;
+      const profilePrice = new Intl.NumberFormat("en-US", { minimumFractionDigits: priceStep < 1 ? 2 : 0, maximumFractionDigits: priceStep < 1 ? 2 : 0 });
       for (const drawing of shownDrawings) {
         const active = drawing.id === activeDrawing;
         const [a, b] = drawing.points;
         context.strokeStyle = DRAWING_COLOR;
         context.lineWidth = active ? 2 : 1.5;
         context.beginPath();
+        if (drawing.kind === "profile") {
+          // Dashed time edges, then the span's volume per row growing from the left edge.
+          const [from, to] = profileSpan(drawing.points);
+          const left = xOfTime(from);
+          const right = xOfTime(to);
+          context.setLineDash([4, 3]);
+          for (const x of [left, right]) {
+            context.moveTo(Math.round(x) + 0.5, 0);
+            context.lineTo(Math.round(x) + 0.5, plotHeight);
+          }
+          context.stroke();
+          context.setLineDash([]);
+          const state = dataRef.current.rangeProfiles?.get(drawing.id);
+          let text = state?.status === "error" ? `Range profile: ${state.message}` : "Range profile: loading…";
+          if (state?.status === "ready") {
+            const { profile } = state;
+            const most = profile.rows.reduce((max, row) => Math.max(max, row.volume), 0);
+            const span = Math.max(0, right - left) * 0.85;
+            for (const row of profile.rows) {
+              const top = yOfPrice(row.price + profile.rowSize);
+              const bottom = yOfPrice(row.price);
+              if (bottom < 0 || top > plotHeight || most <= 0) continue;
+              const inArea = profile.val !== null && profile.vah !== null && row.price >= profile.val && row.price <= profile.vah;
+              context.fillStyle = inArea ? "rgba(34, 211, 238, 0.42)" : "rgba(34, 211, 238, 0.16)";
+              const gap = bottom - top > 4 ? 1 : 0;
+              context.fillRect(left, top + gap, (row.volume / most) * span, Math.max(1, bottom - top - gap));
+            }
+            if (profile.poc !== null) {
+              const y = Math.round(yOfPrice(profile.poc + profile.rowSize / 2)) + 0.5;
+              context.strokeStyle = COLORS.poc;
+              context.lineWidth = 1.5;
+              context.beginPath();
+              context.moveTo(left, y);
+              context.lineTo(right, y);
+              context.stroke();
+            }
+            text = profileSummary(profile, dataRef.current.asset, (value) => profilePrice.format(value), formatQuantity);
+          }
+          // The summary over the span when it fits; the selected one's beside its handle always.
+          context.font = "600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+          if (context.measureText(text).width + 10 <= right - left) {
+            context.fillStyle = "#bdf4ff";
+            context.textAlign = "left";
+            context.textBaseline = "top";
+            context.fillText(text, left + 5, 6);
+          } else if (active) measureLabel = { text, x: xOfTime(b.time), y: yOfPrice(b.price) };
+          if (active) {
+            context.strokeStyle = DRAWING_COLOR;
+            for (const handle of drawingHandles(drawing, mapRef.current)) {
+              context.fillStyle = COLORS.background;
+              context.fillRect(handle.x - 3.5, handle.y - 3.5, 7, 7);
+              context.lineWidth = 1.5;
+              context.strokeRect(handle.x - 3.5, handle.y - 3.5, 7, 7);
+            }
+          }
+          continue;
+        }
         if (drawing.kind === "hline") {
           const y = Math.round(yOfPrice(a.price)) + 0.5;
           context.moveTo(0, y);
@@ -2773,7 +2867,8 @@ export function FootprintCanvas({
       schedule();
       if (!pending || !map || !list || !change) return;
       const [a, b] = pending.drawing.points;
-      if (b && Math.hypot(map.xOfTime(a.time) - map.xOfTime(b.time), map.yOfPrice(a.price) - map.yOfPrice(b.price)) < 4) return;
+      // A range profile is a span of time: only its width counts.
+      if (b && pending.drawing.kind === "profile" ? Math.abs(map.xOfTime(a.time) - map.xOfTime(b.time)) < 4 : b && Math.hypot(map.xOfTime(a.time) - map.xOfTime(b.time), map.yOfPrice(a.price) - map.yOfPrice(b.price)) < 4) return;
       change([...list, pending.drawing]);
       setTool("cursor");
       selectDrawing(pending.drawing.id);
@@ -3007,13 +3102,13 @@ export function FootprintCanvas({
       if (handled) event.preventDefault();
     };
 
-    // Drawing keys: ⌥/Alt+H, T, B pick a tool; Esc cancels the tool or the selection before it
+    // Drawing keys: ⌥/Alt+H, T, B, P pick a tool; Esc cancels the tool or the selection before it
     // resets the view; Delete or Backspace removes the selected drawing.
     const onDrawingKey = (event: KeyboardEvent) => {
       // Only the chart that edits drawings (a second chart shows them read-only).
       if (!dataRef.current.onDrawingsChange || event.metaKey || event.ctrlKey || typingInto(event.target) || document.querySelector("[aria-modal='true']")) return;
       const ready = dataRef.current.drawings !== null;
-      const tools: Record<string, DrawingKind> = { KeyH: "hline", KeyT: "trend", KeyB: "box" };
+      const tools: Record<string, DrawingKind> = { KeyH: "hline", KeyT: "trend", KeyB: "box", KeyP: "profile" };
       let handled = true;
       if (event.altKey && tools[event.code] && ready) setTool(toolRef.current === tools[event.code] ? "cursor" : tools[event.code]);
       else if (event.key === "Escape" && (pendingRef.current || toolRef.current !== "cursor")) setTool("cursor");
@@ -3124,7 +3219,7 @@ export function FootprintCanvas({
         </button>
       )}
       <p className="chart-help">
-        Drag: pan · Wheel: zoom time · ⌘/Ctrl+wheel or pinch: zoom price · Drag axes to scale · Double-click: reset · ←→↑↓ +/− keys · Right-click: price alert · ⌥/Alt+H, T, B: draw
+        Drag: pan · Wheel: zoom time · ⌘/Ctrl+wheel or pinch: zoom price · Drag axes to scale · Double-click: reset · ←→↑↓ +/− keys · Right-click: price alert · ⌥/Alt+H, T, B, P: draw
       </p>
     </div>
   );

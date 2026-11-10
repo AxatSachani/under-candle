@@ -53,11 +53,11 @@ class DrawingPoint(BaseModel):
 
 
 class Drawing(BaseModel):
-    """A horizontal line (one point), a trend line or a box (two points)."""
+    """A horizontal line (one point), a trend line, a box or a range profile (two points)."""
 
     model_config = ConfigDict(extra="forbid")
     id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,40}$")
-    kind: Literal["hline", "trend", "box"]
+    kind: Literal["hline", "trend", "box", "profile"]
     points: list[DrawingPoint] = Field(min_length=1, max_length=2)
 
     @model_validator(mode="after")

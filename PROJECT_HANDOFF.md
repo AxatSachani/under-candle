@@ -620,3 +620,10 @@ Run tests and live verification when performing implementation work. Report only
 ## 13. Delivery report
 
 For implementation work, report what changed, why, files changed, tests and commands actually executed, actual results, performance observations, known limitations, and commit hash if a commit was made. Never fabricate test results, market-feed observations, or completion status.
+
+### 6.18 Category 4: profile tools (same branch, 2026-11-10)
+
+- **API:** `/api/v1/profile` (`profile_api.py`, `@live_shared`): bid/ask volume per display row over any [start, end) up to 31 days, with POC, value area (70% default, `value_area_percent`) and delta, from `query_price_profile` (rollup minutes plus raw edges; verified live: the 2026-11-09 profile's volume equals the raw trade sum exactly). A future end is read up to now (`complete: false`); more than 20,000 rows is refused (larger rows).
+- **Range profile drawing** (kind `profile`, accepted by `/api/v1/me/drawings`; tool button and ⌥/Alt+P): two points, only their times count; dashed time edges, volume per row from the left edge (value area brighter), POC line, summary label. `use-range-profiles.ts` fetches at each chart's row size (the second chart its own), caches finished spans for the session, re-reads running ones every minute, retries failures after a minute. Grabbed by its edges (`ChartMap.height`).
+- **Prior day** layer (`showPriorSession`, default on, in layouts): the previous UTC session's pPOC, pVAH and pVAL (`range-profiles.ts` `priorSessionLevels`), drawn from today's session start; in a replay, relative to the replay clock's day. A naked POC on the same row is drawn once ("pPOC · naked").
+- **Layers row:** "Pulled walls" and "Absorption" also shorten below 1500 px ("Pulls", "Absorb."), measured to keep the row on one line at 1366 px (about 19 px spare); the next layer chip there needs a structural answer (an overflow menu), not more short labels.

@@ -43,6 +43,10 @@ def test_drawings_are_saved_per_user_and_market_and_read_back() -> None:
     assert http.get(BASE).json() == {"drawings": [], "updated_at": None}
     response = http.put(BASE, json={"drawings": [HLINE, TREND]})
     assert response.status_code == 200
+    # A range profile is two points, like a trend line.
+    assert http.put(BASE, json={"drawings": [HLINE, TREND, {**TREND, "id": "p3", "kind": "profile"}]}).status_code == 200
+    assert http.put(BASE, json={"drawings": [{**HLINE, "id": "p4", "kind": "profile"}]}).status_code == 422
+    http.put(BASE, json={"drawings": [HLINE, TREND]})
     assert list(pool.rows) == [(USER.id, DEFAULT_EXCHANGE, DEFAULT_SYMBOL)]
     body = http.get(BASE).json()
     assert [drawing["id"] for drawing in body["drawings"]] == ["a1", "b2"]
