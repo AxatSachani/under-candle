@@ -49,9 +49,10 @@ class LocalOrderBook:
         self.last_update_id = last_update_id
         self.synced = False
 
-    def apply(self, event: dict) -> bool:
+    def apply(self, event: dict, changes: list[tuple[str, int, int, int]] | None = None) -> bool:
         """Apply one diff event. False if it predates the snapshot (dropped); raises BookGap
-        if an update is missing."""
+        if an update is missing. `changes`, when given, receives (side, price, size before, size
+        after) for each level the event set ("bid"/"ask", 1e-8 units)."""
         if self.last_update_id is None:
             raise BookGap("no snapshot loaded")
         first, final, previous = int(event["U"]), int(event["u"]), int(event["pu"])
@@ -63,9 +64,11 @@ class LocalOrderBook:
             self.synced = True
         elif previous != self.last_update_id:
             raise BookGap(f"event pu {previous} != last applied u {self.last_update_id}")
-        for side, levels in ((self.bids, event["b"]), (self.asks, event["a"])):
+        for name, side, levels in (("bid", self.bids, event["b"]), ("ask", self.asks, event["a"])):
             for price, quantity in levels:
                 price_units, quantity_units = to_units(price), to_units(quantity)
+                if changes is not None:
+                    changes.append((name, price_units, side.get(price_units, 0), quantity_units))
                 if quantity_units == 0:
                     side.pop(price_units, None)
                 else:
