@@ -37,6 +37,7 @@ export function SecondChart({
   showAbsorption,
   signalKinds,
   showVwap,
+  signalTuning,
   drawings,
 }: {
   chart: SplitChart;
@@ -54,6 +55,8 @@ export function SecondChart({
   showAbsorption: boolean;
   signalKinds: SignalKind[];
   showVwap: boolean;
+  /** The main chart's signal thresholds (the same rules on both charts). */
+  signalTuning: string;
   /** The main chart's drawings when both show the same market (read-only here), else null. */
   drawings: Drawing[] | null;
 }) {
@@ -73,6 +76,7 @@ export function SecondChart({
     candles: CANDLES,
     trades: sameMarket ? mainTrades : ownTrades,
     enabled: ready,
+    tuning: signalTuning,
   });
   const bars = useMemo(() => data?.bars ?? [], [data]);
   const shownSignals = useMemo(

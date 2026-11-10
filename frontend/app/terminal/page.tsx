@@ -17,6 +17,8 @@ import { Channel, type CrosshairEvent, type TradeBatch } from "../components/cha
 import { SecondChart, type SplitChart } from "../components/second-chart";
 import { DAY_MS, parseRangeProfile, priorSessionLevels, sessionDayOf, type RangeProfile } from "../components/range-profiles";
 import { useRangeProfiles } from "../components/use-range-profiles";
+import { isTuningText, tuningLabel, type Tunable } from "../components/signal-tuning";
+import { SignalTuningDialog, loadTunables } from "../components/signal-tuning-dialog";
 import { addPulledWalls, mergePulledWalls, parseLivePulledWall, parsePulledWalls, type PulledWall, type PulledWalls } from "../components/pulled-walls";
 import { addLiquidation, mergeLiquidations, mergeSpotPerp, openInterestSeries, parseDerivatives, parseLiquidations, parseLiveDerivatives, parseLiveLiquidation, parseSpotPerp, spotPerpSeries, type Derivatives, type LiquidationOrder, type Liquidations, type LiveDerivatives, type SpotPerp } from "../components/derivatives-data";
 import { FundingStat } from "../components/funding-stat";
@@ -156,6 +158,8 @@ type Settings = {
   showAbsorption: boolean;
   signalKinds: SignalKind[];
   notify: { sound: boolean; desktop: boolean };
+  /** The signal thresholds (canonical tuning string, "" = the defaults); not part of layouts. */
+  signalTuning: string;
   panes: PaneKind[];
   statsTable: boolean;
   showBook: boolean;
@@ -192,7 +196,7 @@ const describeLayout = (layout: Layout) =>
 
 const DEFAULT_SETTINGS: Settings = {
   exchange: DEFAULT_EXCHANGE, symbol: DEFAULT_SYMBOL, interval: "5m", aggregation: "10", history: "100", view: "cluster", chartView: "footprint", brightness: 25, liquidityStyle: "heat", liquidityFilter: 0, levelSwing: 3,
-  bigTrades: {}, showSignals: true, showAbsorption: false, signalKinds: SIGNAL_KINDS, notify: { sound: true, desktop: false },
+  bigTrades: {}, showSignals: true, showAbsorption: false, signalKinds: SIGNAL_KINDS, notify: { sound: true, desktop: false }, signalTuning: "",
   panes: ["delta", "cvd"], statsTable: false, showBook: true, showProfile: true, showVwap: true, showNakedPocs: true, showLiquidations: true, showPulledWalls: true, showPriorSession: true,
   split: null, workspaces: [], workspace: null,
 };
@@ -238,6 +242,7 @@ function parseSettings(stored: Partial<Settings> | null): Settings {
         sound: typeof stored.notify?.sound === "boolean" ? stored.notify.sound : true,
         desktop: typeof stored.notify?.desktop === "boolean" ? stored.notify.desktop : false,
       },
+      signalTuning: isTuningText(stored.signalTuning) ? stored.signalTuning : DEFAULT_SETTINGS.signalTuning,
       panes: Array.isArray(stored.panes) ? PANE_KINDS.filter((kind) => (stored.panes as unknown[]).includes(kind)) : DEFAULT_SETTINGS.panes,
       statsTable: typeof stored.statsTable === "boolean" ? stored.statsTable : DEFAULT_SETTINGS.statsTable,
       showBook: typeof stored.showBook === "boolean" ? stored.showBook : DEFAULT_SETTINGS.showBook,
@@ -389,6 +394,14 @@ export default function Home() {
   const [largeOrders, setLargeOrders] = useState<LargeOrder[]>([]);
   const [gaps, setGaps] = useState<FeedGap[]>([]);
   const [signals, setSignals] = useState<OrderFlowSignal[]>([]);
+  const [signalTuning, setSignalTuning] = useState(DEFAULT_SETTINGS.signalTuning);
+  // Read by the loaders, so a tuning change reloads only the signals (and a response under an
+  // older tuning is dropped, not merged).
+  const signalTuningRef = useRef(signalTuning);
+  signalTuningRef.current = signalTuning;
+  const signalsLoadRef = useRef<(() => void) | null>(null);
+  const [tuningOpen, setTuningOpen] = useState(false);
+  const [tunables, setTunables] = useState<Tunable[]>([]);
   const [showSignals, setShowSignals] = useState(true);
   const [showAbsorption, setShowAbsorption] = useState(DEFAULT_SETTINGS.showAbsorption);
   const [signalKinds, setSignalKinds] = useState<SignalKind[]>(SIGNAL_KINDS);
@@ -536,6 +549,7 @@ export default function Home() {
     setShowAbsorption(saved.showAbsorption);
     setSignalKinds(saved.signalKinds);
     setNotify(saved.notify);
+    setSignalTuning(saved.signalTuning);
     setPanes(saved.panes);
     setStatsTable(saved.statsTable);
     setShowBook(saved.showBook);
@@ -570,6 +584,7 @@ export default function Home() {
     setShowAbsorption(saved.showAbsorption);
     setSignalKinds(saved.signalKinds);
     setNotify(saved.notify);
+    setSignalTuning(saved.signalTuning);
     setPanes(saved.panes);
     setStatsTable(saved.statsTable);
     setShowBook(saved.showBook);
@@ -608,7 +623,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!settingsLoaded) return undefined;
-    const settings: Settings = { ...layout, bigTrades: bigTradesBy, notify, workspaces, workspace: activeWorkspace };
+    const settings: Settings = { ...layout, bigTrades: bigTradesBy, notify, signalTuning, workspaces, workspace: activeWorkspace };
     try {
       window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch {
@@ -619,7 +634,7 @@ export default function Home() {
       void apiFetch("/api/v1/me/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(settings) }).catch(() => undefined);
     }, 1_000);
     return () => window.clearTimeout(timer);
-  }, [settingsLoaded, layout, bigTradesBy, notify, workspaces, activeWorkspace]);
+  }, [settingsLoaded, layout, bigTradesBy, notify, signalTuning, workspaces, activeWorkspace]);
 
   // Nothing loads without the market list, so it is retried (2 s, 4 s, … up to 15 s apart)
   // until it arrives.
@@ -763,10 +778,12 @@ export default function Home() {
       {
         const parameters = withRange(base(candles), range);
         parameters.set("aggregation", aggregation);
+        const tuning = signalTuningRef.current;
+        if (tuning) parameters.set("tuning", tuning);
         requests.push(
           getJson("/api/v1/signals", parameters).then((body) => {
             const { signals: incoming, range: window } = body as { signals?: unknown; range?: { start?: string } };
-            if (!active || !isSignalList(incoming)) return;
+            if (!active || !isSignalList(incoming) || tuning !== signalTuningRef.current) return;
             const windowStart = window?.start ?? "";
             setSignals((current) => (replace || !windowStart ? [...incoming].reverse() : mergeSignals(current, incoming, windowStart)));
           }),
@@ -882,6 +899,20 @@ export default function Home() {
     heatmapLoadRef.current = () => {
       const range = replaying ? replayRange(replayRef.current.clock, seconds, limit) : null;
       void settle(fetchHeatmap(limit, range)).then((outcome) => applyHeatmap(outcome, false));
+    };
+    // After a tuning change: the window's signals again, under the new thresholds.
+    signalsLoadRef.current = () => {
+      const range = replaying ? replayRange(replayRef.current.clock, seconds, limit) : null;
+      const parameters = withRange(base(limit), range);
+      parameters.set("aggregation", aggregation);
+      const tuning = signalTuningRef.current;
+      if (tuning) parameters.set("tuning", tuning);
+      void getJson("/api/v1/signals", parameters)
+        .then((body) => {
+          const incoming = (body as { signals?: unknown }).signals;
+          if (active && isSignalList(incoming) && tuning === signalTuningRef.current) setSignals([...incoming].reverse());
+        })
+        .catch((error: unknown) => failureMessage(error, "signals"));
     };
     spotLoadRef.current = () => {
       const range = replaying ? replayRange(replayRef.current.clock, seconds, limit) : null;
@@ -1049,6 +1080,7 @@ export default function Home() {
         liveBarRef.current = null;
         heatmapLoadRef.current = null;
         spotLoadRef.current = null;
+        signalsLoadRef.current = null;
       };
     }
 
@@ -1098,8 +1130,21 @@ export default function Home() {
       window.clearTimeout(timer);
       heatmapLoadRef.current = null;
       spotLoadRef.current = null;
+      signalsLoadRef.current = null;
     };
   }, [aggregation, history, interval, exchange, symbol, marketReady, mode, replaySession]);
+
+  // A tuning change reloads the signals only (not the chart).
+  const loadedTuning = useRef(signalTuning);
+  useEffect(() => {
+    if (loadedTuning.current === signalTuning) return;
+    loadedTuning.current = signalTuning;
+    signalsLoadRef.current?.();
+  }, [signalTuning]);
+  // The labels of the tunable settings, for "tuned" descriptions.
+  useEffect(() => {
+    if (signalTuning || tuningOpen) loadTunables().then(setTunables).catch(() => undefined);
+  }, [signalTuning, tuningOpen]);
 
   // The heatmap is not fetched while nothing draws it: load it when a view that does is chosen.
   const heatmapWasWanted = useRef(heatmapWanted);
@@ -1580,7 +1625,7 @@ export default function Home() {
     const placement = target
       ? { aggregation: target.display_aggregations.includes(workspace.layout.aggregation) ? workspace.layout.aggregation : target.display_aggregation_default }
       : { exchange, symbol, aggregation };
-    applySettings({ ...workspace.layout, ...placement, bigTrades: bigTradesBy, notify, workspaces, workspace: workspace.id });
+    applySettings({ ...workspace.layout, ...placement, bigTrades: bigTradesBy, notify, signalTuning, workspaces, workspace: workspace.id });
   };
   const saveLayout = (name: string) => {
     const result = saveWorkspace(workspaces, name, layout);
@@ -1612,6 +1657,7 @@ export default function Home() {
     ...PANE_KINDS.map((kind) => ({ id: `pane-${kind}`, group: "Panes", label: `${PANE_CHIP_LABELS[kind]} pane`, active: panes.includes(kind), run: () => togglePane(kind) })),
     { id: "pane-stats", group: "Panes", label: "Bar stats table", active: statsTable, run: () => setStatsTable((value) => !value) },
     { id: "layer-signals", group: "Layers", label: "Signals", keywords: "exhaustion trapped sweep divergence", active: showSignals, run: () => setShowSignals((value) => !value) },
+    { id: "signal-tuning", group: "Signals", label: "Tune signals…", keywords: "signal settings thresholds sensitivity tuning absorption exhaustion divergence trapped cooldown", run: () => setTuningOpen(true) },
     { id: "layer-absorption", group: "Layers", label: "Absorption", active: showAbsorption, run: () => setShowAbsorption((value) => !value) },
     { id: "layer-vwap", group: "Layers", label: "VWAP", active: showVwap, run: () => setShowVwap((value) => !value) },
     { id: "layer-naked", group: "Layers", label: "Naked POCs", active: showNakedPocs, run: () => setShowNakedPocs((value) => !value) },
@@ -1956,6 +2002,7 @@ export default function Home() {
             showAbsorption={showAbsorption}
             signalKinds={signalKinds}
             showVwap={showVwap}
+            signalTuning={signalTuning}
             drawings={drawings}
           />
         )}
@@ -1973,6 +2020,12 @@ export default function Home() {
           {sideTab === "tape" && <TimeAndSales key={marketKey} trades={tape} live={!replaying && streamStatus === "live"} health={health} exchange={exchange} symbol={symbol} asset={asset} defaultLarge={symbol === DEFAULT_SYMBOL ? "1" : "10"} />}
           {sideTab === "signals" && (
             <section className="side-panel signals" aria-label="Order flow signals">
+              <div className="signal-tuning-bar">
+                <span data-tip-title={signalTuning ? "Tuned signal settings" : "Default signal settings"} data-tip={signalTuning ? (tuningLabel(signalTuning, tunables) || signalTuning) : "The signals use the standard thresholds."}>
+                  {signalTuning ? <><i className="tuned-dot" aria-hidden="true" />Tuned settings</> : "Default settings"}
+                </span>
+                <button type="button" className="tool-button" onClick={() => setTuningOpen(true)}>Tune…</button>
+              </div>
               <SignalList signals={signals} kinds={signalKinds} onToggleKind={toggleKind} onFocus={focusSignal} selectedKey={selectedSignal} />
             </section>
           )}
@@ -1985,6 +2038,7 @@ export default function Home() {
                 marketLabels={marketLabels}
                 interval={interval}
                 aggregation={aggregation}
+                signalTuning={signalTuning}
                 lastPrice={lastPrice}
                 rules={alertRules}
                 events={alertEvents}
@@ -2031,6 +2085,7 @@ export default function Home() {
 
       {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
       {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
+      {tuningOpen && <SignalTuningDialog tuning={signalTuning} onChange={setSignalTuning} onClose={() => setTuningOpen(false)} signalCount={visibleSignals.length} />}
       {tourOpen && <Tour steps={tourSteps} onClose={() => setTourOpen(false)} />}
 
       <footer className="statusbar">

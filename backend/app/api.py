@@ -23,6 +23,7 @@ from .sharing import live_shared
 from .metrics import METRICS
 from .markets import DEFAULT_EXCHANGE, DEFAULT_SYMBOL, MARKETS, Market, market_for
 from .signals import HIGHER_TIMEFRAME, Signal, SignalBar, SignalParameters, detect_signals
+from . import signal_tuning
 from .footprint import (
     DEFAULT_DISPLAY_AGGREGATION,
     DEFAULT_IMBALANCE_RATIO,
@@ -1474,6 +1475,20 @@ async def load_signal_bars(
     return signal_bars
 
 
+def tuned_parameters(tuning: str) -> tuple[SignalParameters, str]:
+    """(parameters, canonical tuning) for a request's `tuning`; 422 when it is invalid."""
+    try:
+        return signal_tuning.parameters_for(tuning), signal_tuning.normalize(tuning)
+    except signal_tuning.TuningError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/api/v1/signals/settings")
+async def signal_settings() -> dict[str, object]:
+    """The signal thresholds the terminal can tune: ranges, steps and defaults."""
+    return {"settings": signal_tuning.describe()}
+
+
 @router.get("/api/v1/signals")
 @live_shared
 async def signals(
@@ -1486,11 +1501,13 @@ async def signals(
     end: datetime | None = Query(default=None),
     session_timezone: str = Query(default="UTC"),
     session_start_hour: int = Query(default=0, ge=0, le=23),
+    tuning: str = Query(default="", max_length=signal_tuning.MAX_LENGTH),
 ) -> dict[str, object]:
     """Phase 4 order-flow signals for the footprint window (see app/signals.py for the rules).
 
     Extra bars before the window are loaded so the first visible bars have full lookback.
-    Signals on the bar that is still forming are flagged provisional.
+    Signals on the bar that is still forming are flagged provisional. `tuning` adjusts the
+    thresholds (app/signal_tuning.py); the response gives its canonical form.
     """
     if interval not in INTERVALS:
         raise HTTPException(status_code=422, detail=f"Unsupported interval: {interval}")
@@ -1500,7 +1517,7 @@ async def signals(
         raise HTTPException(status_code=422, detail="unknown session_timezone") from exc
     selected_aggregation = parse_aggregation(aggregation, exchange, symbol)
     aggregation_units = aggregation_to_units(selected_aggregation)
-    parameters = SignalParameters()
+    parameters, tuning = tuned_parameters(tuning)
     seconds = INTERVALS[interval]
     first_epoch, end_epoch = resolve_range(interval_seconds=seconds, candles=candles, start=start, end=end)
     signal_bars = await load_signal_bars(
@@ -1536,6 +1553,7 @@ async def signals(
         },
         "higher_interval_seconds": HIGHER_TIMEFRAME.get(seconds),
         "parameters": _jsonable({key: getattr(parameters, key) for key in parameters.__dataclass_fields__}),
+        "tuning": tuning,
         "disclaimer": "Descriptive order-flow analytics computed from executed trades and recorded order books; not trading advice and not a forecast.",
         "signals": [
             {

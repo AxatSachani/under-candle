@@ -255,16 +255,15 @@ def _range(market: Market, interval: str, start: datetime, end: datetime) -> tup
     return seconds, first_epoch, min(end_epoch, now_epoch)
 
 
-async def _load(market: Market, interval: str, aggregation: str, start: datetime, end: datetime):
+async def _load(market: Market, interval: str, aggregation: str, start: datetime, end: datetime, parameters: SignalParameters | None = None):
     async with RESEARCH_SLOTS:
-        return await _load_unthrottled(market, interval, aggregation, start, end)
+        return await _load_unthrottled(market, interval, aggregation, start, end, parameters or SignalParameters())
 
 
-async def _load_unthrottled(market: Market, interval: str, aggregation: str, start: datetime, end: datetime):
+async def _load_unthrottled(market: Market, interval: str, aggregation: str, start: datetime, end: datetime, parameters: SignalParameters):
     started = time.perf_counter()
     seconds, first_epoch, end_epoch = _range(market, interval, start, end)
     units = aggregation_to_units(api.parse_aggregation(aggregation, market.exchange, market.symbol))
-    parameters = SignalParameters()
     bars = await api.load_signal_bars(
         exchange=market.exchange, symbol=market.symbol, seconds=seconds, first_epoch=first_epoch, end_epoch=end_epoch,
         aggregation_units=units, parameters=parameters,
@@ -327,21 +326,25 @@ async def signal_stats(
     start: datetime = Query(...),
     end: datetime = Query(...),
     horizons: str = Query(default="1,3,5,10,20"),
+    tuning: str = Query(default="", max_length=400),
 ) -> dict[str, object]:
-    """How price moved after each signal kind, at several bar horizons, versus all bars."""
+    """How price moved after each signal kind, at several bar horizons, versus all bars, under
+    the signal `tuning` (app/signal_tuning.py)."""
     market = api.resolve_market(exchange, symbol)
+    parameters, tuning = api.tuned_parameters(tuning)
     try:
         selected = tuple(sorted({int(item) for item in horizons.split(",") if item.strip()}))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="horizons must be comma-separated integers") from exc
     if not selected or selected[0] < 1 or selected[-1] > 100 or len(selected) > 8:
         raise HTTPException(status_code=422, detail="1 to 8 horizons, each between 1 and 100 bars")
-    bars, signals, gaps, range_end, coverage = await _load(market, interval, aggregation, start, end)
+    bars, signals, gaps, range_end, coverage = await _load(market, interval, aggregation, start, end, parameters)
     outcomes = await asyncio.to_thread(signal_outcomes, bars, signals, selected, data_end=range_end, gaps=gaps)
     return {
         "exchange": market.exchange,
         "symbol": market.symbol,
         "interval": interval,
+        "tuning": tuning,
         "display_aggregation": aggregation,
         "coverage": coverage,
         "horizons": list(selected),
@@ -375,6 +378,7 @@ class BacktestRequest(BaseModel):
     max_hold_bars: int = Field(default=10, ge=1, le=500)
     fee_bps: Decimal = Field(default=Decimal("5"), ge=0, le=100)
     slippage_ticks: int = Field(default=0, ge=0, le=100)
+    tuning: str = Field(default="", max_length=400)
 
 
 def _trade_row(trade: BacktestTrade) -> dict[str, object]:
@@ -414,7 +418,8 @@ async def backtest(request: BacktestRequest) -> dict[str, object]:
     )
     if rules.stop_mode == "fixed" and rules.stop_distance <= 0:
         raise HTTPException(status_code=422, detail="a fixed stop needs stop_distance > 0")
-    bars, signals, gaps, range_end, coverage = await _load(market, request.interval, request.aggregation, request.start, request.end)
+    parameters, tuning = api.tuned_parameters(request.tuning)
+    bars, signals, gaps, range_end, coverage = await _load(market, request.interval, request.aggregation, request.start, request.end, parameters)
 
     def simulate():
         prices = ChunkedPriceSource(market)
@@ -439,6 +444,7 @@ async def backtest(request: BacktestRequest) -> dict[str, object]:
         "exchange": market.exchange,
         "symbol": market.symbol,
         "interval": request.interval,
+        "tuning": tuning,
         "display_aggregation": request.aggregation,
         "rules": _number(request.model_dump(mode="python", exclude={"start", "end"})),
         "coverage": coverage,

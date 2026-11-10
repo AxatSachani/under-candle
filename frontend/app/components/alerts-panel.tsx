@@ -31,7 +31,7 @@ export function describeRule(rule: AlertRule): string {
       const kinds = rule.kinds?.length === KINDS.length ? "Any signal" : (rule.kinds ?? []).map((kind) => SIGNAL_LABELS[kind].name).join(", ");
       const directions = rule.directions?.length === 2 ? "" : ` (${rule.directions?.[0]})`;
       const mtf = rule.mtf_filter === "with" ? " · with HTF only" : rule.mtf_filter === "not_against" ? " · not against HTF" : "";
-      return `${kinds}${directions} on ${rule.interval} ${rule.aggregation ? `($${Number(rule.aggregation).toFixed(2)} rows)` : ""}${mtf}`;
+      return `${kinds}${directions} on ${rule.interval} ${rule.aggregation ? `($${Number(rule.aggregation).toFixed(2)} rows)` : ""}${mtf}${rule.tuning ? " · tuned settings" : ""}`;
     }
     case "bar_delta":
       return `${rule.interval} bar closes with ${rule.side === "positive" ? "delta ≥ +" : rule.side === "negative" ? "delta ≤ −" : "|delta| ≥ "}${rule.threshold} ${unitOf(rule)}`;
@@ -48,6 +48,7 @@ export const AlertsPanel = memo(function AlertsPanel({
   marketLabels,
   interval,
   aggregation,
+  signalTuning = "",
   lastPrice,
   rules,
   events,
@@ -62,6 +63,8 @@ export const AlertsPanel = memo(function AlertsPanel({
   marketLabels: Record<string, string>;
   interval: string;
   aggregation: string;
+  /** The terminal's signal thresholds: a new signal alert fires on these. */
+  signalTuning?: string;
   lastPrice: number | null;
   rules: AlertRule[];
   events: AlertEvent[];
@@ -124,7 +127,7 @@ export const AlertsPanel = memo(function AlertsPanel({
     const body =
       type === "price" ? { ...common, type, price, direction }
       : type === "large_order" ? { ...common, type, min_quantity: minQuantity, side }
-      : type === "signal" ? { ...common, type, interval: ruleInterval, aggregation, kinds, directions, mtf_filter: mtf }
+      : type === "signal" ? { ...common, type, interval: ruleInterval, aggregation, kinds, directions, mtf_filter: mtf, tuning: signalTuning }
       : type === "bar_delta" ? { ...common, type, interval: ruleInterval, threshold, side: side === "BUY" ? "positive" : side === "SELL" ? "negative" : "any" }
       : { ...common, type, stale_seconds: Number(stale) || 30 };
     if (await request("/api/v1/alerts/rules", { method: "POST", body: JSON.stringify(body) })) {
@@ -220,6 +223,11 @@ export const AlertsPanel = memo(function AlertsPanel({
                   </select>
                 </label>
               </div>
+              <p className="form-note">
+                {signalTuning
+                  ? "Fires on your tuned signal settings as they are now; changing them later does not change this alert."
+                  : "Fires on the default signal settings."}
+              </p>
             </>
           )}
           {type === "feed" && (

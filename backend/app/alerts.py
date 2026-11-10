@@ -34,7 +34,8 @@ from .config import settings
 from .footprint import aggregation_to_units
 from .markets import DEFAULT_EXCHANGE, DEFAULT_SYMBOL, MARKETS, market_for
 from .models import Trade
-from .signals import SignalParameters, detect_signals
+from . import signal_tuning
+from .signals import detect_signals
 
 logger = logging.getLogger("orderflow.alerts")
 
@@ -87,6 +88,16 @@ class SignalRule(RuleBase):
     kinds: list[SIGNAL_KINDS] = Field(default_factory=lambda: ["absorption", "exhaustion", "trapped_traders", "liquidity_sweep", "delta_divergence"], min_length=1)
     directions: list[Literal["bullish", "bearish"]] = Field(default_factory=lambda: ["bullish", "bearish"], min_length=1)
     mtf_filter: Literal["any", "with", "not_against"] = "any"
+    # The signal thresholds it fires on (app/signal_tuning.py), canonical; "" = the defaults.
+    tuning: str = Field(default="", max_length=400)
+
+    @field_validator("tuning")
+    @classmethod
+    def _canonical_tuning(cls, value: str) -> str:
+        try:
+            return signal_tuning.normalize(value)
+        except signal_tuning.TuningError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 class BarDeltaRule(RuleBase):
@@ -270,10 +281,11 @@ class AlertEngine:
         groups: dict[tuple, list[StoredRule]] = {}
         for rule in self._active("signal") + self._active("bar_delta"):
             definition = rule.definition
-            key = (definition.type, definition.exchange, definition.symbol, definition.interval, getattr(definition, "aggregation", ""))
+            # Signal rules with different thresholds see different signals: one group per tuning.
+            key = (definition.type, definition.exchange, definition.symbol, definition.interval, getattr(definition, "aggregation", ""), getattr(definition, "tuning", ""))
             groups.setdefault(key, []).append(rule)
         for key, rules in groups.items():
-            kind, exchange, symbol, interval, aggregation = key
+            kind, exchange, symbol, interval, aggregation, tuning = key
             seconds = api.INTERVALS[interval]
             settled = int((now - timedelta(seconds=BAR_SETTLE_SECONDS)).timestamp()) // seconds * seconds
             bar_start = datetime.fromtimestamp(settled - seconds, timezone.utc)
@@ -293,7 +305,7 @@ class AlertEngine:
                         self._fire(rule, bar_start, f"{market.symbol} {interval} bar closed with delta {'+' if delta > 0 else ''}{_fmt(delta)} {base_asset(market.symbol)}",
                                    {"interval": interval, "delta": str(delta), "bar_start": bar_start.isoformat()})
                 continue
-            parameters = SignalParameters()
+            parameters = signal_tuning.parameters_for(tuning)
             units = aggregation_to_units(Decimal(aggregation))
             bars = await api.load_signal_bars(
                 exchange=exchange, symbol=market.symbol, seconds=seconds,

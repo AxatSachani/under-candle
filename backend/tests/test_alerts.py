@@ -113,3 +113,41 @@ def test_rule_validation() -> None:
         RULE_ADAPTER.validate_python({"type": "signal", "kinds": []})
     rule = RULE_ADAPTER.validate_python({"type": "signal", "kinds": ["absorption"], "interval": "1m"})
     assert rule.directions == ["bullish", "bearish"]
+
+
+def test_signal_rules_store_a_canonical_tuning_and_refuse_a_bad_one() -> None:
+    rule = RULE_ADAPTER.validate_python({"type": "signal", "tuning": "cooldown_bars=2, absorption_volume_ratio=3.0"})
+    assert rule.tuning == "absorption_volume_ratio=3,cooldown_bars=2"
+    assert RULE_ADAPTER.validate_python({"type": "signal"}).tuning == ""
+    with pytest.raises(ValidationError):
+        RULE_ADAPTER.validate_python({"type": "signal", "tuning": "absorption_volume_ratio=99"})
+
+
+def test_signal_rules_are_evaluated_under_their_own_tuning(monkeypatch) -> None:
+    from app.signals import Signal
+
+    engine = engine_with(
+        {"type": "signal", "interval": "1m", "kinds": ["absorption"], "cooldown_seconds": 0},
+        {"type": "signal", "interval": "1m", "kinds": ["absorption"], "cooldown_seconds": 0, "tuning": "absorption_volume_ratio=4"},
+    )
+    bar_start = datetime(2026, 1, 1, 0, 10, tzinfo=timezone.utc)
+    seen = []
+
+    async def bars(**kwargs):
+        return kwargs["parameters"]
+
+    def detect(parameters_as_bars, parameters):
+        # Only the default rules find an absorption on this bar.
+        seen.append(parameters.absorption_volume_ratio)
+        if parameters.absorption_volume_ratio != D("2.5"):
+            return []
+        return [Signal("absorption", "bullish", bar_start, 100, None, None, False, "Bullish absorption", {})]
+
+    monkeypatch.setattr(alerts.api, "load_signal_bars", bars)
+    monkeypatch.setattr(alerts, "detect_signals", detect)
+    start = datetime(2026, 1, 1, 0, 10, 4, tzinfo=timezone.utc)
+    asyncio.run(engine._check_bars(start))  # first look per tuning: records the position only
+    asyncio.run(engine._check_bars(start + timedelta(seconds=60)))
+    assert sorted(seen) == [D("2.5"), D("4")]
+    [fired] = drained(engine)
+    assert fired.rule.id == "0" and fired.details["signal_kind"] == "absorption"

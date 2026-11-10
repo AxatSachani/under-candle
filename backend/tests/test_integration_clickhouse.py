@@ -264,7 +264,7 @@ def test_heatmap_ending_mid_bucket_equals_raw_snapshot_scan(tail_seconds: float)
 def call_signals(interval: str, candles: int, start: datetime, end: datetime) -> dict:
     return asyncio.run(
         api.signals(symbol=api.settings.symbol, exchange=api.DEFAULT_EXCHANGE, interval=interval, candles=candles, aggregation="1.00",
-                    start=start, end=end, session_timezone="UTC", session_start_hour=0)
+                    start=start, end=end, session_timezone="UTC", session_start_hour=0, tuning="")
     )
 
 
@@ -360,7 +360,7 @@ def test_research_endpoints_on_stored_data() -> None:
 
     end = datetime.fromtimestamp(int(datetime.now(timezone.utc).timestamp()) // 300 * 300, timezone.utc)
     start = end - timedelta(hours=24)
-    stats = asyncio.run(research_api.signal_stats(exchange=api.DEFAULT_EXCHANGE, symbol=api.DEFAULT_SYMBOL, interval="5m", aggregation="1", start=start, end=end, horizons="1,3,6"))
+    stats = asyncio.run(research_api.signal_stats(exchange=api.DEFAULT_EXCHANGE, symbol=api.DEFAULT_SYMBOL, interval="5m", aggregation="1", start=start, end=end, horizons="1,3,6", tuning=""))
     assert stats["coverage"]["bars"] == 288
     assert {group["direction"] for group in stats["groups"]} <= {"bullish", "bearish"}
     baseline = stats["baseline"]["bullish"]["1"]

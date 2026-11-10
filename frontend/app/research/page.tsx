@@ -6,6 +6,8 @@ import { UserMenu } from "../components/user-menu";
 import { apiFetch, apiJson, failureMessage } from "../lib/api";
 import { SIGNAL_LABELS, isMarketList, rowSizeLabel, toLocalInput } from "../components/footprint-data";
 import type { Market, SignalKind } from "../components/footprint-types";
+import { isTuningText, tuningLabel, type Tunable } from "../components/signal-tuning";
+import { loadTunables } from "../components/signal-tuning-dialog";
 
 const INTERVALS = ["1m", "3m", "5m", "15m", "30m", "1h"] as const;
 const KINDS = Object.keys(SIGNAL_LABELS) as SignalKind[];
@@ -133,6 +135,8 @@ type BacktestRequestBody = {
   max_hold_bars: number;
   fee_bps: string;
   slippage_ticks: number;
+  /** The signal thresholds (absent in runs saved before signal tuning: the defaults). */
+  tuning?: string;
 };
 
 type SavedRun = { id: string; name: string; created_at: string; request: BacktestRequestBody; summary: Record<string, unknown> & { trades?: number; win_rate?: number; expectancy_r?: number; net?: string } };
@@ -158,6 +162,10 @@ export default function Research() {
   const [maxHold, setMaxHold] = useState("10");
   const [feeBps, setFeeBps] = useState("5");
   const [slippage, setSlippage] = useState("0");
+  // The signal thresholds: the account's (set in the terminal), or a restored run's.
+  const [tuning, setTuning] = useState("");
+  const [accountTuning, setAccountTuning] = useState("");
+  const [tunables, setTunables] = useState<Tunable[]>([]);
   const [stats, setStats] = useState<SignalStats | null>(null);
   const [backtest, setBacktest] = useState<Backtest | null>(null);
   const [equityUnit, setEquityUnit] = useState<"$" | "R">("R");
@@ -176,6 +184,16 @@ export default function Research() {
   };
   useEffect(() => {
     void loadSaved();
+    void apiJson<{ settings?: { signalTuning?: unknown } }>("/api/v1/me/settings", { cache: "no-store" })
+      .then((body) => {
+        const saved = body.settings?.signalTuning;
+        if (isTuningText(saved)) {
+          setTuning(saved);
+          setAccountTuning(saved);
+        }
+      })
+      .catch((failure: unknown) => failureMessage(failure, "settings"));
+    loadTunables().then(setTunables).catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -225,7 +243,7 @@ export default function Research() {
   const backtestRequest = (): BacktestRequestBody => ({
     exchange, symbol, interval, aggregation, start: iso(start), end: iso(end), kinds, sides, mtf_filter: mtf,
     stop_mode: stopMode, stop_distance: stopDistance, target_r: targetR, target_fill: targetFill,
-    max_hold_bars: Number(maxHold), fee_bps: feeBps, slippage_ticks: Number(slippage),
+    max_hold_bars: Number(maxHold), fee_bps: feeBps, slippage_ticks: Number(slippage), tuning,
   });
 
   const saveRun = async () => {
@@ -253,6 +271,7 @@ export default function Research() {
     setSymbol(request.symbol ?? "BTCUSDT");
     if (INTERVALS.includes(request.interval as (typeof INTERVALS)[number])) setIntervalValue(request.interval as (typeof INTERVALS)[number]);
     setAggregation(request.aggregation);
+    setTuning(request.tuning ?? "");
     setStart(toLocalInput(Date.parse(request.start)));
     setEnd(toLocalInput(Date.parse(request.end)));
     setKinds(request.kinds);
@@ -279,6 +298,7 @@ export default function Research() {
     try {
       if (tab === "stats") {
         const parameters = new URLSearchParams({ exchange, symbol, interval, aggregation, start: iso(start), end: iso(end), horizons });
+        if (tuning) parameters.set("tuning", tuning);
         setStats(await apiJson<SignalStats>(`/api/v1/research/signal-stats?${parameters.toString()}`, { cache: "no-store" }));
       } else {
         setBacktest(await apiJson<Backtest>(`/api/v1/research/backtest`, {
@@ -360,6 +380,13 @@ export default function Research() {
           <button role="tab" type="button" aria-selected={tab === "backtest"} className={tab === "backtest" ? "active" : ""} onClick={() => setTab("backtest")}>Strategy backtest</button>
           <button role="tab" type="button" aria-selected={tab === "stats"} className={tab === "stats" ? "active" : ""} onClick={() => setTab("stats")}>Signal statistics</button>
         </div>
+        <p className="research-tuning" data-tip={tuning ? tuningLabel(tuning, tunables) || tuning : undefined}>
+          Signal settings: {tuning ? <strong>tuned</strong> : "default"}
+          {tuning && tunables.length > 0 && <span> · {tuningLabel(tuning, tunables)}</span>}
+          {tuning !== accountTuning
+            ? <> · from the restored run <button type="button" className="link-button" onClick={() => setTuning(accountTuning)}>use my current settings</button></>
+            : <> · set them in the terminal (Signals → Tune…)</>}
+        </p>
 
         {tab === "backtest" ? (
           <div className="research-form">
@@ -428,7 +455,7 @@ export default function Research() {
             <tbody>
               {saved.map((item) => (
                 <tr key={item.id}>
-                  <td>{item.name || "Backtest"}<small>{new Date(item.created_at).toLocaleString([], { hour12: false })}</small></td>
+                  <td>{item.name || "Backtest"}<small>{new Date(item.created_at).toLocaleString([], { hour12: false })}{item.request.tuning ? " · tuned signals" : ""}</small></td>
                   <td>{new Date(item.request.start).toLocaleDateString()} – {new Date(item.request.end).toLocaleDateString()}</td>
                   <td>{String(item.summary.trades ?? "—")}</td>
                   <td>{typeof item.summary.win_rate === "number" ? `${(item.summary.win_rate * 100).toFixed(1)}%` : "—"}</td>
