@@ -38,6 +38,7 @@ export function useLiveFootprint({
   candles,
   trades,
   enabled,
+  tuning = "",
 }: {
   exchange: string;
   symbol: string;
@@ -48,6 +49,8 @@ export function useLiveFootprint({
   /** Streamed trades of this market (other markets' batches are ignored). */
   trades: Channel<TradeBatch>;
   enabled: boolean;
+  /** The signal thresholds (canonical tuning string, "" = the defaults). */
+  tuning?: string;
 }): { data: FootprintResponse | null; signals: OrderFlowSignal[]; gaps: FeedGap[]; failed: boolean } {
   const [data, setData] = useState<FootprintResponse | null>(null);
   const [signals, setSignals] = useState<OrderFlowSignal[]>([]);
@@ -83,6 +86,7 @@ export function useLiveFootprint({
     const loadSignals = async (count: number, replace: boolean) => {
       const parameters = base(count);
       parameters.set("aggregation", aggregation);
+      if (tuning) parameters.set("tuning", tuning);
       try {
         const body = (await getJson("/api/v1/signals", parameters)) as { signals?: unknown; range?: { start?: string } };
         if (!active || !isSignalList(body.signals)) return;
@@ -246,7 +250,7 @@ export function useLiveFootprint({
       window.clearTimeout(changedTimer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [exchange, symbol, interval, intervalSeconds, aggregation, candles, trades, enabled]);
+  }, [exchange, symbol, interval, intervalSeconds, aggregation, candles, trades, enabled, tuning]);
 
   return { data, signals, gaps, failed };
 }

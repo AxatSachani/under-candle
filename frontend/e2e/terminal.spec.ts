@@ -160,6 +160,33 @@ test("range profile drawing and prior-day levels", async ({ page }) => {
   await expect(chart).toHaveScreenshot("range-profile.png");
 });
 
+test("signal settings: tuning reloads the signals with it and is saved", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await mockBackend(page);
+  const signalRequests: URL[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/api/v1/signals?")) signalRequests.push(new URL(request.url()));
+  });
+  await page.goto("/terminal");
+  await chartReady(page);
+  await page.getByRole("tab", { name: /Signals/ }).click();
+  await expect(page.locator(".signal-tuning-bar")).toContainText("Default settings");
+  await page.getByRole("button", { name: "Tune…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Signal settings" });
+  const slider = dialog.getByRole("slider", { name: "Absorbed volume" });
+  await expect(slider).toBeVisible();
+  await expect(dialog).toHaveScreenshot("signal-settings.png");
+  const saved = page.waitForRequest((request) => request.method() === "PUT" && request.url().includes("/api/v1/me/settings") && (request.postDataJSON() as { signalTuning?: string }).signalTuning === "absorption_volume_ratio=3");
+  // Arrow keys move a range input one step: 2.5 -> 3.0.
+  await slider.focus();
+  for (let step = 0; step < 5; step += 1) await slider.press("ArrowRight");
+  await expect(dialog.locator(".tuning-row.changed output")).toHaveText("3");
+  await expect.poll(() => signalRequests.some((url) => url.searchParams.get("tuning") === "absorption_volume_ratio=3")).toBe(true);
+  await saved;
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(page.locator(".signal-tuning-bar")).toContainText("Tuned settings");
+});
+
 test("spot vs perp CVD pane", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await mockBackend(page, { settings: { panes: ["spot", "cvd"] } });

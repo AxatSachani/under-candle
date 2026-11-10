@@ -167,6 +167,8 @@ export type AlertRule = {
   kinds?: SignalKind[];
   directions?: ("bullish" | "bearish")[];
   mtf_filter?: "any" | "with" | "not_against";
+  /** The signal thresholds the rule fires on ("" = the defaults). */
+  tuning?: string;
   threshold?: string;
   stale_seconds?: number;
 };

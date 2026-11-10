@@ -178,6 +178,8 @@ export async function mockBackend(page: Page, options: MockOptions = {}): Promis
         return json(route, derivativesFixture());
       case "/api/v1/pulled-walls":
         return json(route, pulledWallsFixture());
+      case "/api/v1/signals/settings":
+        return json(route, fixture("signal-settings"));
       case "/api/v1/profile":
         return json(route, profileFixture(Date.parse(url.searchParams.get("start") ?? ""), Date.parse(url.searchParams.get("end") ?? "")));
       case "/api/v1/cvd/spot-perp":

@@ -7,7 +7,7 @@ import { searchCommands, type Command } from "./command-search";
 export const modifierKey = () => (typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl ");
 
 /** A modal over the terminal: closes on Escape or a click outside, and gives focus back on close. */
-function Modal({ label, onClose, className, children }: { label: string; onClose: () => void; className: string; children: ReactNode }) {
+export function Modal({ label, onClose, className, children }: { label: string; onClose: () => void; className: string; children: ReactNode }) {
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     return () => previous?.focus?.();

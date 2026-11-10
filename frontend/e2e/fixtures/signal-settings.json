@@ -1,0 +1,103 @@
+{
+ "settings": [
+  {
+   "name": "min_volume_share",
+   "group": "all",
+   "label": "Minimum bar volume",
+   "help": "A bar's volume as a share of the median of the previous 20 bars; quieter bars are not analysed.",
+   "integer": false,
+   "min": "0.2",
+   "max": "1.5",
+   "step": "0.05",
+   "default": "0.5"
+  },
+  {
+   "name": "extreme_lookback_bars",
+   "group": "all",
+   "label": "Move extreme lookback",
+   "help": "Absorption and exhaustion need the bar to make the lowest low (bullish) or highest high (bearish) of this many previous bars.",
+   "integer": true,
+   "min": "5",
+   "max": "30",
+   "step": "1",
+   "default": "10"
+  },
+  {
+   "name": "cooldown_bars",
+   "group": "all",
+   "label": "Repeat cooldown",
+   "help": "The same kind and direction is not reported again within this many bars.",
+   "integer": true,
+   "min": "0",
+   "max": "10",
+   "step": "1",
+   "default": "3"
+  },
+  {
+   "name": "absorption_volume_ratio",
+   "group": "absorption",
+   "label": "Absorbed volume",
+   "help": "Aggressive volume in the absorbing row versus the bar's mean row volume.",
+   "integer": false,
+   "min": "1.5",
+   "max": "6",
+   "step": "0.1",
+   "default": "2.5"
+  },
+  {
+   "name": "absorption_dominance",
+   "group": "absorption",
+   "label": "Aggressor dominance",
+   "help": "The aggressive side's share of that row's volume.",
+   "integer": false,
+   "min": "0.5",
+   "max": "0.9",
+   "step": "0.01",
+   "default": "0.6"
+  },
+  {
+   "name": "absorption_rejection",
+   "group": "absorption",
+   "label": "Rejection",
+   "help": "How far the bar closes from the extreme, as a share of its range.",
+   "integer": false,
+   "min": "0.2",
+   "max": "0.8",
+   "step": "0.01",
+   "default": "0.4"
+  },
+  {
+   "name": "exhaustion_extreme_share",
+   "group": "exhaustion",
+   "label": "Thin extreme",
+   "help": "Volume at the extreme row versus the bar's largest row: lower means a thinner, more exhausted extreme.",
+   "integer": false,
+   "min": "0.02",
+   "max": "0.3",
+   "step": "0.01",
+   "default": "0.1"
+  },
+  {
+   "name": "trapped_confirm_bars",
+   "group": "trapped_traders",
+   "label": "Confirmation bars",
+   "help": "Bars within which price must move back through the stacked imbalance zone.",
+   "integer": true,
+   "min": "1",
+   "max": "6",
+   "step": "1",
+   "default": "3"
+  },
+  {
+   "name": "divergence_min_delta_share",
+   "group": "delta_divergence",
+   "label": "Opposing delta",
+   "help": "The bar's delta against the price move, as a share of its volume.",
+   "integer": false,
+   "min": "0.05",
+   "max": "0.4",
+   "step": "0.01",
+   "default": "0.1"
+  }
+ ]
+}
