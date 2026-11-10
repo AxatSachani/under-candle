@@ -11,6 +11,7 @@ from .api import close_shared_client, router, ws_router
 from .auth import dev_router as auth_dev_router, require_admin, require_user, router as auth_router
 from .db import create_pool, migrate
 from .derivatives_api import router as derivatives_router
+from .profile_api import router as profile_router
 from .ratelimit import research_limit
 from .research_api import prewarm_loop as research_prewarm_loop, router as research_router
 from .config import settings
@@ -139,6 +140,7 @@ app.include_router(account_router)
 app.include_router(public_router)
 app.include_router(router, dependencies=signed_in)
 app.include_router(derivatives_router, dependencies=signed_in)
+app.include_router(profile_router, dependencies=signed_in)
 app.include_router(ws_router)
 app.include_router(research_router, dependencies=[*signed_in, Depends(research_limit)])
 app.include_router(alerts_router, dependencies=signed_in)

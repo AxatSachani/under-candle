@@ -39,6 +39,7 @@ export const HELP = {
   absorption: ["Absorption", "Bars where heavy aggressive volume failed to move price: passive orders absorbed it. Ring size is proportional to the absorbed volume. Absorbed levels often turn into support or resistance."],
   vwap: ["Session VWAP ±1σ / ±2σ", "Volume-weighted average price since 00:00 UTC with standard-deviation bands. The institutional fair-value reference: mean reversion inside the bands, trend when price holds outside them."],
   nakedPocs: ["Naked POCs", "Earlier sessions' points of control that price has not traded back through. Untested POCs tend to attract price."],
+  priorSession: ["Prior day", "Yesterday's (the previous UTC session's) point of control (pPOC, gold) and value area high and low (pVAH, pVAL: the rows holding 70% of its volume around the POC), drawn across today. Price often reacts at them, and opening inside or outside yesterday's value says whether the market accepts it."],
   bigTrades: ["Big trades", "Aggressive orders (fills sharing a timestamp and side) of at least the chosen size. Liquidity map: bubbles at the average price. Footprint: the cell where the order traded is outlined, green for buyers, red for sellers. Shows where large participants hit the book."],
   book: ["Live book", "Current resting liquidity per row beside the price axis, updated twice a second."],
   profile: ["Session profile", "Volume at price since 00:00 UTC with POC and value area: where the session found acceptance."],

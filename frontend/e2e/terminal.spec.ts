@@ -130,6 +130,36 @@ test("pulled walls on the chart", async ({ page }) => {
   await expect(page.locator(".legend")).not.toContainText("Pulled walls");
 });
 
+test("range profile drawing and prior-day levels", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await mockBackend(page, { settings: { showLiquidations: false, showPulledWalls: false } });
+  const saved = page.waitForRequest((request) => request.method() === "PUT" && request.url().includes("/api/v1/me/drawings/BINANCE_USDM/BTCUSDT"));
+  // Profile requests start the moment the drawing exists (with the save), so they are collected throughout.
+  const profiles: URL[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/api/v1/profile")) profiles.push(new URL(request.url()));
+  });
+  await page.goto("/terminal");
+  await chartReady(page);
+  await page.getByRole("button", { name: "Range profile" }).click();
+  const chart = page.locator(".chart-panel canvas.chart");
+  const box = (await chart.boundingBox())!;
+  // Drag across about five candles.
+  await page.mouse.move(box.x + 260, box.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 420, box.y + 210, { steps: 6 });
+  await page.mouse.up();
+  const body = (await saved).postDataJSON() as { drawings: { kind: string; points: { time: number }[] }[] };
+  expect(body.drawings.map((drawing) => drawing.kind)).toEqual(["profile"]);
+  const start = Math.min(...body.drawings[0].points.map((point) => point.time));
+  await expect.poll(() => profiles.find((url) => Date.parse(url.searchParams.get("start") ?? "") === start)?.searchParams.get("aggregation")).toBe("10");
+  // The prior day (the UTC day before the frozen clock) was read for the levels.
+  expect(profiles.some((url) => url.searchParams.get("end") === "2026-11-09T00:00:00.000Z")).toBe(true);
+  // Off the chart, so no hover tooltip covers the selected profile's summary.
+  await page.mouse.move(box.x + box.width / 2, box.y - 40);
+  await expect(chart).toHaveScreenshot("range-profile.png");
+});
+
 test("spot vs perp CVD pane", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await mockBackend(page, { settings: { panes: ["spot", "cvd"] } });

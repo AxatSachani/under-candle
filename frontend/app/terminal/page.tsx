@@ -15,6 +15,8 @@ import { Tour, tourSeen, type TourStep } from "../components/tour";
 import { WorkspaceMenu } from "../components/workspace-menu";
 import { Channel, type CrosshairEvent, type TradeBatch } from "../components/chart-link";
 import { SecondChart, type SplitChart } from "../components/second-chart";
+import { DAY_MS, parseRangeProfile, priorSessionLevels, sessionDayOf, type RangeProfile } from "../components/range-profiles";
+import { useRangeProfiles } from "../components/use-range-profiles";
 import { addPulledWalls, mergePulledWalls, parseLivePulledWall, parsePulledWalls, type PulledWall, type PulledWalls } from "../components/pulled-walls";
 import { addLiquidation, mergeLiquidations, mergeSpotPerp, openInterestSeries, parseDerivatives, parseLiquidations, parseLiveDerivatives, parseLiveLiquidation, parseSpotPerp, spotPerpSeries, type Derivatives, type LiquidationOrder, type Liquidations, type LiveDerivatives, type SpotPerp } from "../components/derivatives-data";
 import { FundingStat } from "../components/funding-stat";
@@ -164,6 +166,8 @@ type Settings = {
   showLiquidations: boolean;
   /** Pulled-wall markers on the chart. */
   showPulledWalls: boolean;
+  /** The prior session's POC and value area as lines. */
+  showPriorSession: boolean;
   /** The second chart beside the main one (null: one chart). */
   split: SplitChart | null;
   /** Saved layouts, and the one applied last (null: none). */
@@ -175,7 +179,7 @@ type Settings = {
 // per-market big-trade thresholds are preferences, kept outside layouts.
 const LAYOUT_KEYS = [
   "exchange", "symbol", "interval", "aggregation", "history", "view", "chartView", "brightness", "liquidityStyle", "liquidityFilter", "levelSwing",
-  "showSignals", "showAbsorption", "signalKinds", "panes", "statsTable", "showBook", "showProfile", "showVwap", "showNakedPocs", "showLiquidations", "showPulledWalls", "split",
+  "showSignals", "showAbsorption", "signalKinds", "panes", "statsTable", "showBook", "showProfile", "showVwap", "showNakedPocs", "showLiquidations", "showPulledWalls", "showPriorSession", "split",
 ] as const;
 type Layout = Pick<Settings, (typeof LAYOUT_KEYS)[number]>;
 const pickLayout = (settings: Settings): Layout => Object.fromEntries(LAYOUT_KEYS.map((key) => [key, settings[key]])) as Layout;
@@ -189,7 +193,7 @@ const describeLayout = (layout: Layout) =>
 const DEFAULT_SETTINGS: Settings = {
   exchange: DEFAULT_EXCHANGE, symbol: DEFAULT_SYMBOL, interval: "5m", aggregation: "10", history: "100", view: "cluster", chartView: "footprint", brightness: 25, liquidityStyle: "heat", liquidityFilter: 0, levelSwing: 3,
   bigTrades: {}, showSignals: true, showAbsorption: false, signalKinds: SIGNAL_KINDS, notify: { sound: true, desktop: false },
-  panes: ["delta", "cvd"], statsTable: false, showBook: true, showProfile: true, showVwap: true, showNakedPocs: true, showLiquidations: true, showPulledWalls: true,
+  panes: ["delta", "cvd"], statsTable: false, showBook: true, showProfile: true, showVwap: true, showNakedPocs: true, showLiquidations: true, showPulledWalls: true, showPriorSession: true,
   split: null, workspaces: [], workspace: null,
 };
 
@@ -242,6 +246,7 @@ function parseSettings(stored: Partial<Settings> | null): Settings {
       showNakedPocs: typeof stored.showNakedPocs === "boolean" ? stored.showNakedPocs : DEFAULT_SETTINGS.showNakedPocs,
       showLiquidations: typeof stored.showLiquidations === "boolean" ? stored.showLiquidations : DEFAULT_SETTINGS.showLiquidations,
       showPulledWalls: typeof stored.showPulledWalls === "boolean" ? stored.showPulledWalls : DEFAULT_SETTINGS.showPulledWalls,
+      showPriorSession: typeof stored.showPriorSession === "boolean" ? stored.showPriorSession : DEFAULT_SETTINGS.showPriorSession,
       split: parseSplit(stored.split),
       workspaces: parseWorkspaces(stored.workspaces, parseLayout),
       workspace: typeof stored.workspace === "string" ? stored.workspace : null,
@@ -360,6 +365,10 @@ export default function Home() {
   const [liquidations, setLiquidations] = useState<Liquidations | null>(null);
   const [showPulledWalls, setShowPulledWalls] = useState(DEFAULT_SETTINGS.showPulledWalls);
   const [pulledWalls, setPulledWalls] = useState<PulledWalls | null>(null);
+  const [showPriorSession, setShowPriorSession] = useState(DEFAULT_SETTINGS.showPriorSession);
+  const [priorSession, setPriorSession] = useState<RangeProfile | null>(null);
+  // The current session (UTC day), checked each minute; in a replay, the replay clock's day.
+  const [liveDay, setLiveDay] = useState(() => sessionDayOf(Date.now()));
   const [derivatives, setDerivatives] = useState<Derivatives | null>(null);
   const [spotPerp, setSpotPerp] = useState<SpotPerp | null>(null);
   // The stream's mark, funding and open interest, for the header cell only (once a second).
@@ -449,6 +458,8 @@ export default function Home() {
   // The user's chart drawings on this market; null until they have loaded, and drawing stays off
   // until then, so a failed load can never be followed by a save that wipes the stored ones.
   const [drawings, setDrawings] = useState<Drawing[] | null>(null);
+  // The profile of each range-profile drawing, at the chart's row size.
+  const rangeProfiles = useRangeProfiles(drawings, exchange, symbol, aggregation);
   const drawingSave = useRef<{ market: string; drawings: Drawing[]; timer: number } | null>(null);
   const saveDrawings = useCallback(() => {
     const pending = drawingSave.current;
@@ -504,8 +515,8 @@ export default function Home() {
   // Restore the viewer's last layout once on mount, then keep it saved. A link such as
   // /?exchange=…&interval=…&replay=<ISO time> (from the research page) opens a paused replay.
   const layout: Layout = useMemo(
-    () => ({ exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, showLiquidations, showPulledWalls, split }),
-    [exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, showLiquidations, showPulledWalls, split],
+    () => ({ exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, showLiquidations, showPulledWalls, showPriorSession, split }),
+    [exchange, symbol, interval, aggregation, history, view, chartView, brightness, liquidityStyle, liquidityFilter, levelSwing, showSignals, showAbsorption, signalKinds, panes, statsTable, showBook, showProfile, showVwap, showNakedPocs, showLiquidations, showPulledWalls, showPriorSession, split],
   );
 
   const applySettings = useCallback((saved: Settings) => {
@@ -533,6 +544,7 @@ export default function Home() {
     setShowNakedPocs(saved.showNakedPocs);
     setShowLiquidations(saved.showLiquidations);
     setShowPulledWalls(saved.showPulledWalls);
+    setShowPriorSession(saved.showPriorSession);
     setSplit(saved.split);
     setWorkspaces(saved.workspaces);
     setActiveWorkspace(saved.workspace);
@@ -566,6 +578,7 @@ export default function Home() {
     setShowNakedPocs(saved.showNakedPocs);
     setShowLiquidations(saved.showLiquidations);
     setShowPulledWalls(saved.showPulledWalls);
+    setShowPriorSession(saved.showPriorSession);
     setSplit(saved.split);
     setWorkspaces(saved.workspaces);
     setActiveWorkspace(saved.workspace);
@@ -1426,6 +1439,33 @@ export default function Home() {
   );
   const sessionRows = useMemo(() => indexProfile(profile, step), [profile, step]);
   const nakedPocs = useMemo(() => findNakedPocs(data?.session_profiles ?? [], bars, step), [data, bars, step]);
+  const sessionDay = mode === "replay" ? sessionDayOf(replay.clock) : liveDay;
+  // The prior session's levels; a naked POC on the same row is drawn once, as part of them.
+  const priorLevels = useMemo(
+    () => priorSessionLevels(showPriorSession ? priorSession : null, sessionDay, showNakedPocs ? nakedPocs : EMPTY_LEVELS),
+    [showPriorSession, priorSession, sessionDay, showNakedPocs, nakedPocs],
+  );
+  useEffect(() => {
+    const timer = window.setInterval(() => setLiveDay(sessionDayOf(Date.now())), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  // The prior session's profile at the chart's row size: read when the session, market or row size changes.
+  useEffect(() => {
+    setPriorSession(null);
+    if (!showPriorSession || !marketReady || sessionDay <= 0) return undefined;
+    let active = true;
+    const parameters = new URLSearchParams({ exchange, symbol, aggregation, start: new Date(sessionDay - DAY_MS).toISOString(), end: new Date(sessionDay).toISOString() });
+    apiJson(`/api/v1/profile?${parameters.toString()}`, { cache: "no-store" })
+      .then((body) => {
+        if (active) setPriorSession(parseRangeProfile(body));
+      })
+      .catch((error: unknown) => {
+        failureMessage(error, "Prior session profile");
+      });
+    return () => {
+      active = false;
+    };
+  }, [showPriorSession, marketReady, exchange, symbol, aggregation, sessionDay]);
   const openInterest = useMemo(() => (panes.includes("oi") ? openInterestSeries(bars.map((bar) => Date.parse(bar.time)), derivatives) : null), [panes, bars, derivatives]);
   const spotPerpLines = useMemo(() => (spotWanted ? spotPerpSeries(bars.map((bar) => Date.parse(bar.time)), spotPerp) : null), [spotWanted, bars, spotPerp]);
   // In a replay the header shows the readings at the replay clock (the last candle's).
@@ -1576,6 +1616,7 @@ export default function Home() {
     { id: "layer-vwap", group: "Layers", label: "VWAP", active: showVwap, run: () => setShowVwap((value) => !value) },
     { id: "layer-naked", group: "Layers", label: "Naked POCs", active: showNakedPocs, run: () => setShowNakedPocs((value) => !value) },
     { id: "layer-liquidations", group: "Layers", label: "Liquidations", keywords: "liqs forced orders longs shorts", active: showLiquidations, run: () => setShowLiquidations((value) => !value) },
+    { id: "layer-prior-session", group: "Layers", label: "Prior day POC and value area", keywords: "previous yesterday session poc vah val value area levels", active: showPriorSession, run: () => setShowPriorSession((value) => !value) },
     { id: "layer-pulled-walls", group: "Layers", label: "Pulled walls", keywords: "spoof spoofing pulled cancelled walls orders book", active: showPulledWalls, run: () => setShowPulledWalls((value) => !value) },
     { id: "layer-big", group: "Layers", label: "Big trades", keywords: "bubbles large", active: bigTrades !== "off", run: toggleBigTrades },
     { id: "layer-book", group: "Layers", label: "Live book", keywords: "depth", active: showBook, run: () => setShowBook((value) => !value) },
@@ -1597,7 +1638,7 @@ export default function Home() {
     { target: ".instrument", title: "Market and price", body: "Pick the coin here. The price is the latest trade on Binance futures; the change is since the first bar loaded. Quantities are always in the coin itself." },
     { target: ".view-switch", title: "Footprint or liquidity map", body: "The footprint shows what traded at each price inside every candle: sellers on the left, buyers on the right. The liquidity map shows the resting orders waiting in the book over time. Keys: F, L, and 1 to 6 for the interval." },
     { target: ".chart-wrap canvas", title: "Reading the chart", body: "Drag to pan, scroll to zoom time, and hold ⌘/Ctrl while scrolling to zoom price. Hover any cell for its numbers. Letters under or over a bar are order-flow signals; right-click a price to set an alert." },
-    { target: ".draw-tools", title: "Drawing tools", body: "Horizontal lines, trend lines and boxes. A selected trend line or box shows its price change, bars and time. Drawings are saved to your account for each coin and stay put when you change the interval or row size." },
+    { target: ".draw-tools", title: "Drawing tools", body: "Horizontal lines, trend lines, boxes and range profiles (the volume profile of any span you drag across). A selected trend line or box shows its price change, bars and time. Drawings are saved to your account for each coin and stay put when you change the interval or row size." },
     { target: ".side-tabs", title: "Tape, signals and alerts", body: "Time & sales lists every trade as it happens, with a filter for large orders. Signals lists everything the detector found; click one to jump to it. Alerts notify you here when price, a big order or a signal hits." },
     { target: ".health-button", title: "Live feed and commands", body: `This shows the delay from the exchange to your screen; click it for feed health. Press ${mod}K to search every setting by name, and ? for all the shortcuts. You can take this tour again from ${mod}K.` },
   ];
@@ -1755,11 +1796,12 @@ export default function Home() {
         <div className="chartbar-group" role="group" aria-label="Layers">
           <span className="chartbar-label">Layers</span>
           <Chip on={showSignals} onToggle={() => setShowSignals((value) => !value)} help={HELP.signals} count={visibleSignals.length - absorptionCount}>Signals</Chip>
-          <Chip on={showAbsorption} onToggle={() => setShowAbsorption((value) => !value)} help={HELP.absorption} count={absorptionCount}>Absorption</Chip>
+          <Chip on={showAbsorption} onToggle={() => setShowAbsorption((value) => !value)} help={HELP.absorption} count={absorptionCount} short="Absorb.">Absorption</Chip>
           <Chip on={showVwap} onToggle={() => setShowVwap((value) => !value)} help={HELP.vwap}>VWAP</Chip>
           <Chip on={showNakedPocs} onToggle={() => setShowNakedPocs((value) => !value)} help={HELP.nakedPocs} short="nPOCs">Naked POCs</Chip>
           <Chip on={showLiquidations} onToggle={() => setShowLiquidations((value) => !value)} help={HELP.liquidations} short="Liqs">Liquidations</Chip>
-          <Chip on={showPulledWalls} onToggle={() => setShowPulledWalls((value) => !value)} help={HELP.pulledWalls}>Pulled walls</Chip>
+          <Chip on={showPulledWalls} onToggle={() => setShowPulledWalls((value) => !value)} help={HELP.pulledWalls} short="Pulls">Pulled walls</Chip>
+          <Chip on={showPriorSession} onToggle={() => setShowPriorSession((value) => !value)} help={HELP.priorSession}>Prior day</Chip>
           {!(liquidityView && liquidityStyle === "levels") && (
             <span className={`chip-pair${bigTrades !== "off" ? " on" : ""}`}>
               <Chip on={bigTrades !== "off"} onToggle={toggleBigTrades} help={HELP.bigTrades}>Big trades</Chip>
@@ -1861,7 +1903,8 @@ export default function Home() {
             showBook={showBook}
             showProfile={showProfile}
             showVwap={showVwap}
-            nakedPocs={showNakedPocs ? nakedPocs : EMPTY_LEVELS}
+            nakedPocs={priorLevels.naked}
+            referenceLevels={priorLevels.levels}
             liquidations={liquidations}
             showLiquidations={showLiquidations}
             pulledWalls={pulledWalls}
@@ -1874,6 +1917,7 @@ export default function Home() {
             levelSwing={levelSwing}
             drawings={drawings}
             onDrawingsChange={changeDrawings}
+            rangeProfiles={rangeProfiles}
             crosshair={crosshair}
             chartId="main"
             market={marketKey}

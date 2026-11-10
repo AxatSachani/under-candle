@@ -44,6 +44,43 @@ const pulledWallsFixture = () => ({
     { event_time: minutesBeforeEnd(8), side: "ask", row_price: "74490", row_size: "1", size_before: "9.6", size_after: "0", rested_ms: 18_000, distance_bps: 1.4, formed_distance_bps: 6.2, traded: "0", mid_price: "74480.1", rules: "2" },
   ],
 });
+// A range profile from the recorded bars in [start, end), with the server's value-area rule (70%,
+// growing towards the larger neighbour, the lower one on a tie). The prior day lies outside the
+// recording, so it is made up at prices inside the window.
+const profileFixture = (start: number, end: number) => {
+  type Row = { price: number; bid: number; ask: number };
+  const bars = fixture<{ bars: { time: string; rows: { price: string; bid: string; ask: string }[] }[] }>("footprint-5m").bars;
+  const byPrice = new Map<number, Row>();
+  for (const bar of bars.filter((item) => Date.parse(item.time) >= start && Date.parse(item.time) < end)) {
+    for (const row of bar.rows) {
+      const entry = byPrice.get(Number(row.price)) ?? { price: Number(row.price), bid: 0, ask: 0 };
+      entry.bid += Number(row.bid);
+      entry.ask += Number(row.ask);
+      byPrice.set(entry.price, entry);
+    }
+  }
+  if (!byPrice.size && end <= Date.parse(bars[0].time)) {
+    for (const [price, bid, ask] of [[74410, 30, 22], [74420, 41, 38], [74430, 66, 59], [74440, 80, 92], [74450, 71, 64], [74460, 40, 52], [74470, 18, 21]]) byPrice.set(price, { price, bid, ask });
+  }
+  const rows = [...byPrice.values()].sort((left, right) => left.price - right.price);
+  const volume = (row: Row) => row.bid + row.ask;
+  const total = rows.reduce((sum, row) => sum + volume(row), 0);
+  const pocIndex = rows.reduce((best, row, index) => (volume(row) > volume(rows[best]) ? index : best), 0);
+  let [low, high, included] = [pocIndex, pocIndex, rows.length ? volume(rows[pocIndex]) : 0];
+  while (included < total * 0.7 && (low > 0 || high < rows.length - 1)) {
+    const below = low > 0 ? volume(rows[low - 1]) : -1;
+    const above = high < rows.length - 1 ? volume(rows[high + 1]) : -1;
+    if (below >= above) included += volume(rows[--low]);
+    else included += volume(rows[++high]);
+  }
+  const text = (value: number) => String(Math.round(value * 1000) / 1000);
+  return {
+    row_size: "10", range: { start: new Date(start).toISOString(), end: new Date(end).toISOString() }, complete: true,
+    volume: text(total), delta: text(rows.reduce((sum, row) => sum + row.ask - row.bid, 0)),
+    poc: rows.length ? String(rows[pocIndex].price) : null, vah: rows.length ? String(rows[high].price) : null, val: rows.length ? String(rows[low].price) : null,
+    rows: rows.map((row) => ({ price: String(row.price), bid: text(row.bid), ask: text(row.ask), volume: text(volume(row)), delta: text(row.ask - row.bid) })),
+  };
+};
 const derivativesFixture = () => ({
   open_interest_before: "81000",
   bars: Array.from({ length: 40 }, (_, index) => ({
@@ -141,6 +178,8 @@ export async function mockBackend(page: Page, options: MockOptions = {}): Promis
         return json(route, derivativesFixture());
       case "/api/v1/pulled-walls":
         return json(route, pulledWallsFixture());
+      case "/api/v1/profile":
+        return json(route, profileFixture(Date.parse(url.searchParams.get("start") ?? ""), Date.parse(url.searchParams.get("end") ?? "")));
       case "/api/v1/cvd/spot-perp":
         return json(route, spotPerpFixture());
       case "/api/v1/time":

@@ -8,6 +8,7 @@ const map: ChartMap = {
   timeOfX: (x) => x * 1_000,
   yOfPrice: (price) => 1_000 - price,
   priceOfY: (y) => 1_000 - y,
+  height: 1_000,
 };
 const hline: Drawing = { id: "h", kind: "hline", points: [{ time: 0, price: 900 }] };
 const trend: Drawing = { id: "t", kind: "trend", points: [{ time: 0, price: 900 }, { time: 100_000, price: 800 }] };
@@ -50,4 +51,15 @@ test("the measure label reads price change, percent, bars and time", () => {
   assert.equal(measureText({ time: 0, price: 3_000 }, { time: 60_000, price: 2_997.25 }, 60_000), "−2.75 (−0.09%) · 1 bar · 1m");
   // A box measures a range: no sign.
   assert.equal(measureText({ time: 0, price: 3_000 }, { time: 3 * 86_400_000, price: 3_150 }, 3_600_000, false), "150 (5.00%) · 72 bars · 3d");
+});
+
+test("a range profile is kept with its two points and grabbed by its time edges, at any height", () => {
+  const profile: Drawing = { id: "p", kind: "profile", points: [{ time: 400_000, price: 500 }, { time: 500_000, price: 500 }] };
+  assert.deepEqual(parseDrawings([profile, { ...profile, id: "q", points: profile.points.slice(0, 1) }]), [profile]);
+  assert.equal(hitDrawing([profile], map, 400, 20)?.part, "body"); // the left edge, far from its points' price
+  assert.equal(hitDrawing([profile], map, 503, 900)?.part, "body"); // the right edge
+  assert.equal(hitDrawing([profile], map, 450, 500), null); // inside: the chart still pans
+  assert.deepEqual(hitDrawing([profile], map, 500, 500, "p")?.part, { time: 1, price: 1 }); // a handle
+  const moved = moveDrawing(profile, { time: 1, price: 1 }, profile.points[1], { time: 560_000, price: 480 });
+  assert.equal(moved.points[1].time, 560_000);
 });
