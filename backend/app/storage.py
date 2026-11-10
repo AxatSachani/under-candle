@@ -11,6 +11,7 @@ import clickhouse_connect
 from redis.asyncio import Redis
 from .config import settings
 from .models import Liquidation, MarkPrice, OrderBookSnapshot, Trade
+from .providers.icebergs import ICEBERG_COLUMNS, IcebergCandidate
 from .providers.pulled_walls import PULLED_WALL_COLUMNS, PulledWall
 
 logger = logging.getLogger("orderflow.storage")
@@ -132,6 +133,8 @@ class Storage:
         self.funding = TableWriter("funding_settlements", FUNDING_COLUMNS, asyncio.Queue(maxsize=10_000), None, flush_seconds=5.0, client_factory=new_clickhouse_client)
         # Pulled walls (providers/pulled_walls.py): a few an hour.
         self.pulled_walls = TableWriter("pulled_walls", PULLED_WALL_COLUMNS, asyncio.Queue(maxsize=10_000), None, flush_seconds=5.0, client_factory=new_clickhouse_client)
+        # Iceberg candidates (providers/icebergs.py): stored for calibration, not published live yet.
+        self.iceberg_candidates = TableWriter("iceberg_candidates", ICEBERG_COLUMNS, asyncio.Queue(maxsize=20_000), None, flush_seconds=5.0, client_factory=new_clickhouse_client)
         self.marks_dropped = 0
         self.depth_dropped = 0
         # Kept as the trade queue for existing callers and tests.
@@ -276,7 +279,7 @@ class Storage:
 
     @property
     def writers(self) -> tuple[TableWriter, ...]:
-        return (self.trades, self.books, self.depth, self.liquidations, self.marks, self.open_interest, self.funding, self.pulled_walls)
+        return (self.trades, self.books, self.depth, self.liquidations, self.marks, self.open_interest, self.funding, self.pulled_walls, self.iceberg_candidates)
 
     async def _publish(self, channel: str, message: str) -> None:
         # Live fanout is best effort: rows are already queued for ClickHouse, so a
@@ -323,6 +326,9 @@ class Storage:
         """Queue a pulled wall for ClickHouse and publish it on pull:<exchange>:<symbol>."""
         await self.pulled_walls.queue.put(event.row(exchange, symbol))
         await self._publish(f"pull:{exchange}:{symbol}", orjson.dumps(event.wire(exchange, symbol)).decode())
+
+    async def save_iceberg_candidate(self, exchange: str, symbol: str, candidate: IcebergCandidate) -> None:
+        await self.iceberg_candidates.queue.put(candidate.row(exchange, symbol))
 
     async def save_mark(self, mark: MarkPrice, live: dict[str, object]) -> None:
         """Queue a mark price row; `live` (mark, index, funding and the latest open interest) goes
@@ -465,6 +471,7 @@ class Storage:
             "open_interest": self.open_interest.status(),
             "funding": self.funding.status(),
             "pulled_walls": self.pulled_walls.status(),
+            "iceberg_candidates": self.iceberg_candidates.status(),
         }
 
     async def close(self):

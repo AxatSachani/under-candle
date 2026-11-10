@@ -11,10 +11,11 @@ import pytest
 
 from app.config import settings
 from app.derivatives_api import query_derivatives, query_liquidations, query_pulled_walls
+from app.providers.icebergs import ICEBERG_COLUMNS, IcebergCandidate
 from app.providers.pulled_walls import PULLED_WALL_COLUMNS, RULES, PulledWall
 
 pytestmark = pytest.mark.skipif(os.environ.get("ORDERFLOW_INTEGRATION") != "1", reason="set ORDERFLOW_INTEGRATION=1")
-SCHEMAS = [Path(__file__).resolve().parents[1] / "sql" / name for name in ("009_derivatives.sql", "010_pulled_walls.sql")]
+SCHEMAS = [Path(__file__).resolve().parents[1] / "sql" / name for name in ("009_derivatives.sql", "010_pulled_walls.sql", "011_iceberg_candidates.sql")]
 T0 = datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc)
 
 
@@ -118,3 +119,13 @@ def test_pulled_walls_round_trip_from_the_detector_row_to_the_window_query(datab
     assert query_pulled_walls(exchange="BINANCE_USDM", symbol="BTCUSDT", start=T0, end=T0 + timedelta(minutes=10), limit=100, rules="0", ch=database) == []
     # The limit keeps the newest, still oldest first.
     assert [row[1] for row in query_pulled_walls(exchange="BINANCE_USDM", symbol="BTCUSDT", start=T0, end=T0 + timedelta(minutes=10), limit=1, ch=database)] == ["ask"]
+
+
+def test_iceberg_candidates_store_their_evidence(database) -> None:
+    U = 100_000_000
+    candidate = IcebergCandidate(time_ms=int((T0 + timedelta(seconds=40)).timestamp() * 1000), start_ms=int(T0.timestamp() * 1000), side="ask",
+                                 price_units=75_010 * U, traded_units=12 * U, hidden_units=9 * U, shown_max_units=U // 2, hidden_trades=6, trades=9, outcome="held")
+    database.insert("iceberg_candidates", [candidate.row("BINANCE_USDM", "BTCUSDT")], column_names=ICEBERG_COLUMNS)
+    [row] = database.query("SELECT event_time, start_time, side, price, traded, hidden, shown_max, hidden_trades, trades, outcome, rules FROM iceberg_candidates").result_rows
+    assert row[0].replace(tzinfo=timezone.utc) == T0 + timedelta(seconds=40) and row[1].replace(tzinfo=timezone.utc) == T0
+    assert row[2:] == ("ask", Decimal("75010"), Decimal("12"), Decimal("9"), Decimal("0.5"), 6, 9, "held", "c1")

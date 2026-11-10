@@ -32,6 +32,7 @@ from ..models import OrderBookSnapshot, Trade
 from ..storage import Storage
 from .binance_derivatives import BinanceDerivatives
 from .orderbook import UNIT, BookGap, LocalOrderBook
+from .icebergs import IcebergDetector
 from .pulled_walls import PulledWallDetector
 from .validation import book_problem
 
@@ -135,6 +136,8 @@ class BinanceFeed:
         # Large orders pulled as price approached them (providers/pulled_walls.py). None for a
         # feed without an order book.
         self.wall_detector: PulledWallDetector | None = PulledWallDetector(int(market.price_tick * UNIT))
+        # Fills beyond what the book showed (providers/icebergs.py). None without an order book.
+        self.iceberg_detector: IcebergDetector | None = IcebergDetector()
 
     # -- trades -----------------------------------------------------------------------
 
@@ -157,10 +160,12 @@ class BinanceFeed:
             if trade_id > self.last_id + 1:
                 self.gaps_detected += 1
                 self.queue_backfill(self.last_id + 1, trade_id - 1)
-                if self.wall_detector is not None:
-                    self.wall_detector.reset()  # the missing trades may have filled a wall
+                for detector in self._book_detectors():
+                    detector.reset()  # the missing trades may have filled a wall or a level
         if self.wall_detector is not None:
             self.wall_detector.on_trade(int(trade.price * UNIT), int(trade.quantity * UNIT), trade.aggressor_side)
+        if self.iceberg_detector is not None:
+            self.iceberg_detector.on_trade(int(trade.event_time.timestamp() * 1000), int(trade.price * UNIT), int(trade.quantity * UNIT), trade.aggressor_side)
         await self.storage.save_trade(trade, live=self.publish_live)
         self.last_id = trade_id
         self.accepted += 1
@@ -291,10 +296,13 @@ class BinanceFeed:
             # Waiting for a snapshot: keep events to replay on top of it.
             self.book_buffer.append(event)
             return
+        changes: list[tuple[str, int, int, int]] | None = [] if self.iceberg_detector is not None else None
         try:
-            if self.book.apply(event):
+            if self.book.apply(event, changes):
                 self.books_accepted += 1
                 self.book_changed = True
+                if self.iceberg_detector is not None:
+                    self.iceberg_detector.on_depth(self.book.event_time_ms, changes)
             else:
                 self.book_stale_events += 1
         except BookGap as exc:
@@ -309,8 +317,8 @@ class BinanceFeed:
         self.book.last_update_id = None
         self.book.synced = False
         self.book_buffer.clear()
-        if self.wall_detector is not None:
-            self.wall_detector.reset()
+        for detector in self._book_detectors():
+            detector.reset()
         if event is not None:
             self.book_buffer.append(event)
         self.book_resync.set()
@@ -405,18 +413,29 @@ class BinanceFeed:
                 [_amount(price) for price, _ in depth_asks], [_amount(quantity) for _, quantity in depth_asks],
             ])
 
+    def _book_detectors(self) -> list[PulledWallDetector | IcebergDetector]:
+        return [detector for detector in (self.wall_detector, self.iceberg_detector) if detector is not None]
+
     async def _detect_walls(self) -> None:
-        detector = self.wall_detector
-        if detector is None:
+        """Pulled walls and iceberg candidates from the book just emitted."""
+        if not self._book_detectors():
             return
         quiet = self.last_trade_message_at is None or (datetime.now(timezone.utc) - self.last_trade_message_at).total_seconds() > WALL_TRADES_FRESH_SECONDS
         if not self.trades_connected or quiet or not self.book.bids or not self.book.asks:
-            if detector.walls:
-                detector.reset()
+            if self.wall_detector is not None and self.wall_detector.walls:
+                self.wall_detector.reset()
+            if self.iceberg_detector is not None and (self.iceberg_detector.episodes or self.iceberg_detector.pending):
+                self.iceberg_detector.reset()
             return
-        bids, asks = self.book.grouped(detector.row_units, 1_000_000)
-        for event in detector.on_book(self.book.event_time_ms, dict(bids), dict(asks), min(self.book.bids), max(self.book.asks)):
-            await self.storage.save_pulled_wall(self.market.exchange, self.market.symbol, event)
+        detector = self.wall_detector
+        if detector is not None:
+            bids, asks = self.book.grouped(detector.row_units, 1_000_000)
+            for event in detector.on_book(self.book.event_time_ms, dict(bids), dict(asks), min(self.book.bids), max(self.book.asks)):
+                await self.storage.save_pulled_wall(self.market.exchange, self.market.symbol, event)
+        if self.iceberg_detector is not None:
+            best_bid, best_ask = self.book.best()
+            for candidate in self.iceberg_detector.on_book(self.book.bids, self.book.asks, best_bid, best_ask):
+                await self.storage.save_iceberg_candidate(self.market.exchange, self.market.symbol, candidate)
 
     async def _book_emitter(self) -> None:
         interval = settings.binance_book_ms / 1000
@@ -559,6 +578,10 @@ class BinanceFeed:
             "pulled_walls": {
                 "watching": len(self.wall_detector.walls), "detected": self.wall_detector.detected, "resets": self.wall_detector.resets,
             } if self.wall_detector is not None else None,
+            "iceberg_candidates": {
+                "open": len(self.iceberg_detector.episodes), "held_trades": len(self.iceberg_detector.pending),
+                "recorded": self.iceberg_detector.detected, "resets": self.iceberg_detector.resets,
+            } if self.iceberg_detector is not None else None,
             "backfill_missing_ids": self.backfill_missing_ids,
             "backfill_errors": self.backfill_errors,
             "price_tick_verified": self.tick_verified,

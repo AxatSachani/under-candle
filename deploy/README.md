@@ -124,6 +124,9 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
   the recorder is down or rebuilding its book, and only within the depth its book keeps. Events
   carry the rule version they were found under; to re-check thresholds against recorded history
   run `backend/scripts/pulled_walls_replay.py` (reads ClickHouse in small chunks).
+- **Iceberg candidates:** the recorder also stores, in `iceberg_candidates`, price levels where
+  taker orders filled more than the book showed just before (from its 100 ms depth updates).
+  These are calibration data for now: not shown in the terminal.
 
 ## 6. Security model
 

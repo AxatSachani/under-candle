@@ -31,6 +31,7 @@ class BinanceSpotTrades(BinanceFeed):
         self.perp = perp
         self.publish_live = False
         self.wall_detector = None  # no order book here
+        self.iceberg_detector = None
 
     @property
     def announce_as(self) -> tuple[str, str]:

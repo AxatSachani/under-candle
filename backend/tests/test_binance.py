@@ -210,6 +210,10 @@ class WallStorage(BookStorage):
     def __init__(self) -> None:
         super().__init__()
         self.pulled: list[tuple[str, str, object]] = []
+        self.icebergs: list[tuple[str, str, object]] = []
+
+    async def save_iceberg_candidate(self, exchange, symbol, candidate) -> None:
+        self.icebergs.append((exchange, symbol, candidate))
 
     async def save_pulled_wall(self, exchange, symbol, event) -> None:
         self.pulled.append((exchange, symbol, event))
@@ -282,3 +286,32 @@ def test_a_trade_gap_or_a_silent_trade_stream_makes_the_detector_start_over() ->
 
     asyncio.run(run())
     assert storage.pulled == []
+
+
+def test_the_feed_records_a_level_that_kept_filling_more_than_it_showed() -> None:
+    feed, storage = wall_feed()  # 1 BTC bid shown at 75,000.0
+    base = 1793970000000
+
+    async def run() -> None:
+        update = 101
+        for trade_id in range(1, 6):
+            at = base + trade_id * 1000
+            sell = agg(trade_id, maker=True, price="75000.0", quantity="2")
+            sell["T"] = at
+            await feed.handle_trade(sell)  # 2 BTC sold into 1 BTC shown...
+            refill = depth_event(update, update, update - 1, bids=[["75000.0", "1"]])  # ...and 1 BTC shown again
+            refill["T"] = at + 50
+            await feed.handle_depth(refill)
+            await feed.emit_book(store_depth=False)
+            update += 1
+        later = depth_event(update, update, update - 1, asks=[["75090.1", "3"]])
+        later["T"] = base + 12_000  # 7 s without a trade there: the episode ends
+        feed.last_trade_message_at = datetime.now(timezone.utc)
+        await feed.handle_depth(later)
+        await feed.emit_book(store_depth=False)
+
+    asyncio.run(run())
+    [(exchange, symbol, candidate)] = storage.icebergs
+    assert (exchange, symbol, candidate.side, candidate.price_units) == ("BINANCE_USDM", "BTCUSDT", "bid", 75_000 * 10**8)
+    assert (candidate.traded_units, candidate.hidden_units, candidate.hidden_trades, candidate.outcome) == (10 * 10**8, 5 * 10**8, 5, "held")
+    assert feed.status()["iceberg_candidates"]["recorded"] == 1
