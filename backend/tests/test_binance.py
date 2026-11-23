@@ -101,6 +101,46 @@ def test_backfill_stores_only_the_requested_ids_and_reports_unpublished_ones(mon
     assert storage.changed == [("BINANCE_USDM", "BTCUSDT", storage.trades[0].event_time, storage.trades[-1].event_time, "backfill")]
 
 
+def test_a_backfill_that_fails_midway_resumes_where_it_stopped_and_stores_nothing_twice(monkeypatch) -> None:
+    storage = FakeStorage()
+    feed = BinanceFeed(storage, MARKET)
+    attempts = {"count": 0}
+    requests = []
+
+    async def fake_fetch(**parameters):
+        start = parameters["fromId"]
+        requests.append(start)
+        # The connection drops after the first page of the first attempt (the host slept).
+        if start == 103 and attempts["count"] == 0:
+            attempts["count"] += 1
+            raise ConnectionError("Server disconnected")
+        return [agg(trade_id, rest=True) for trade_id in range(start, min(start + 3, 111))]
+
+    real_sleep = asyncio.sleep
+
+    async def no_sleep(_seconds):
+        await real_sleep(0)
+
+    monkeypatch.setattr(feed, "fetch_agg_trades", fake_fetch)
+    monkeypatch.setattr("app.providers.binance.asyncio.sleep", no_sleep)
+
+    async def run() -> None:
+        feed.queue_backfill(100, 110)
+        worker = asyncio.create_task(feed._backfill_worker())
+        for _ in range(200):
+            await real_sleep(0)
+            if not feed.backfill_ranges:
+                break
+        worker.cancel()
+
+    asyncio.run(run())
+    stored = [int(t.raw_payload.split('"a":')[1].split(",")[0]) for t in storage.trades]
+    assert stored == list(range(100, 111)), "every ID once, in order"
+    assert feed.backfill_errors == 1
+    assert requests == [100, 103, 103, 106, 109], "the retry starts at the first ID not yet stored"
+    assert not feed.backfill_ranges
+
+
 def book(time_ms: int, bids, asks) -> dict:
     return {"e": "depthUpdate", "E": time_ms + 1, "T": time_ms, "s": "BTCUSDT", "b": bids, "a": asks}
 
