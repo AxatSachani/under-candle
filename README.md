@@ -10,13 +10,16 @@ The authoritative scope, architecture, roadmap, current implementation status, a
 
 ```bash
 cp .env.example .env        # then set GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET
-docker compose -p order-flow-intelligence1 up -d --build
+docker compose up -d --build
 ```
+
+The compose project name is fixed in `docker-compose.yml` (`order-flow-intelligence1`), so every
+`docker compose` command finds the recorded data whatever the folder is called; no `-p` needed.
 
 Open http://localhost:3000 and sign in with Google. Register
 `http://localhost:3000/api/v1/auth/google/callback` as an authorized redirect URI of the OAuth
 web client in Google Cloud console. Without Google keys, a developer can sign in locally with
-a one-time link: `docker compose -p order-flow-intelligence1 exec backend python -m app.devtools login-link --email you@example.com`
+a one-time link: `docker compose exec api python -m app.devtools login-link --email you@example.com`
 (disabled in production). API docs (development only): http://localhost:8000/docs.
 
 The gateway (Caddy) serves the app and `/api` on one origin, so no API URL or CORS setting is
@@ -95,7 +98,7 @@ API: `GET /api/v1/research/signal-stats`, `POST /api/v1/research/backtest`, `GET
 Binance publishes every day's aggregate trades as a checksummed zip on [data.binance.vision](https://data.binance.vision/?prefix=data/futures/um/daily/aggTrades/BTCUSDT/), usually by the next morning (UTC). To load history for research and replay:
 
 ```bash
-docker compose -p order-flow-intelligence1 exec backend python -m app.archive_import --days 30
+docker compose exec ingester python -m app.archive_import --days 30
 # a specific range: --days 7 --end 2026-11-05
 ```
 

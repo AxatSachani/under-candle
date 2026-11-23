@@ -272,7 +272,7 @@ Phase 2 is committed: `5ffae68`, plus `040345a` for row sizes as tick multiples.
   - **Undo:** the original rows are kept in `orderflow.trades_backup_dup_20261106` and `orderflow.orderbook_snapshots_backup_dup_20261106`.
 - **Mac sleep:** the host machine slept from about 19:00 to 03:00 UTC, so the feed was mostly offline (8h 37m in 41 outages). Continuous data needs an always-on host or sleep disabled.
 
-**Deployment:** everything runs from Docker compose project `order-flow-intelligence1`, built from this repo: frontend :3000, backend :8000, ClickHouse :8123, Redis. Rebuild a service with `docker compose -p order-flow-intelligence1 up -d --build --no-deps <service>`. Run only one ingesting backend per ClickHouse.
+**Deployment:** everything runs from Docker compose project `order-flow-intelligence1`, built from this repo: frontend :3000, backend :8000, ClickHouse :8123, Redis. The name is pinned in `docker-compose.yml` (since 2026-11-23), so no `-p` flag is needed. Rebuild a service with `docker compose up -d --build --no-deps <service>`. Run only one ingesting backend per ClickHouse.
 
 ### 6.4 Phase 4 — Order Flow Intelligence (branch `codex/phase-4-intelligence`, 2026-11-06)
 
