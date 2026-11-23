@@ -98,6 +98,7 @@ class BinanceFeed:
         # it queues the missing range for backfill. Backfill ranges always lie below it.
         self.last_id: int | None = None
         self.backfill_ranges: deque[tuple[int, int]] = deque()
+        self.backfill_cursor = 0
         self.backfill_wakeup = asyncio.Event()
         self.tasks: list[asyncio.Task] = []
         self.tick_verified: bool | None = None
@@ -194,6 +195,10 @@ class BinanceFeed:
         """Store aggregate trades first_id..last_id (inclusive) from REST, in ID order. Once they
         are in ClickHouse, live clients are told which span of history changed."""
         cursor = first_id
+        # The next ID to store. The worker resumes a failed backfill from here: restarting at
+        # first_id stored every page it already had again (duplicates after each failed attempt,
+        # seen on 2026-11-10 and 2026-11-20..22 when the host slept mid-backfill).
+        self.backfill_cursor = cursor
         first_time: datetime | None = None
         last_time: datetime | None = None
         while cursor <= last_id:
@@ -219,6 +224,7 @@ class BinanceFeed:
                     first_time = trade.event_time if first_time is None else min(first_time, trade.event_time)
                     last_time = trade.event_time if last_time is None else max(last_time, trade.event_time)
                 cursor = trade_id + 1
+                self.backfill_cursor = cursor
             if int(page[-1]["a"]) >= last_id:
                 break
             await asyncio.sleep(REST_PAUSE_SECONDS)
@@ -254,7 +260,14 @@ class BinanceFeed:
                 except Exception as exc:
                     self.backfill_errors += 1
                     self.last_error = f"backfill error: {exc}"
-                    logger.exception("Binance backfill of %d..%d failed; retrying in 10s", first_id, last_id)
+                    # Trades before the cursor are already queued for storage: retry only the rest.
+                    resume_at = max(first_id, self.backfill_cursor)
+                    if resume_at > last_id:
+                        self.backfill_ranges.popleft()
+                        logger.exception("Binance backfill of %d..%d failed after storing every trade", first_id, last_id)
+                        continue
+                    self.backfill_ranges[0] = (resume_at, last_id)
+                    logger.exception("Binance backfill of %d..%d failed; retrying %d..%d in 10s", first_id, last_id, resume_at, last_id)
                     await asyncio.sleep(10)
 
     def _stored_resume_point(self) -> tuple[int | None, datetime | None]:
