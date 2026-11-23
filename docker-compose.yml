@@ -1,5 +1,9 @@
 # Local development stack. Open http://localhost:3000 (the gateway).
 # Production: see deploy/README.md (docker-compose.prod.yml overrides ports and secrets).
+# Pinned project name: without it, `docker compose up` uses the folder name and starts on new,
+# empty volumes (it happened on 2026-11-19: the recorded history is in the
+# order-flow-intelligence1_* volumes).
+name: order-flow-intelligence1
 services:
   gateway:
     image: caddy:2.8-alpine
