@@ -39,7 +39,7 @@ services:
       retries: 20
     restart: unless-stopped
   clickhouse:
-    image: clickhouse/clickhouse-server:24.8
+    image: clickhouse/clickhouse-server:26.9
     environment:
       CLICKHOUSE_DB: orderflow
       CLICKHOUSE_USER: default
