@@ -13,7 +13,7 @@ const COLORS = ["rgba(34,227,155,", "rgba(255,92,112,", "rgba(58,214,255,", "rgb
  * and swirl around it while the pointer pushes them away. Hovering the target turns up the
  * pull so the flow pours into it. Pauses off screen; nothing renders under reduced motion.
  */
-export function GravityField({ target, className }: { target: RefObject<HTMLElement>; className?: string }) {
+export function GravityField({ target, className }: { target: RefObject<HTMLElement | null>; className?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [wrapRef, onScreen] = useOnScreen<HTMLDivElement>("60px");
 
