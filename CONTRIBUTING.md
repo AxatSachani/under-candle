@@ -47,7 +47,7 @@ good summary.
 
 ## Local setup and checks
 
-Needs Docker, Python 3.12 and Node 24.
+Needs Docker, Python 3.12 and Node 26.
 
 ```sh
 cp .env.example .env              # Google keys are optional locally, see README
