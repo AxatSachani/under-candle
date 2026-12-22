@@ -29,7 +29,7 @@ services:
       retries: 20
     restart: unless-stopped
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     command: ["redis-server", "--appendonly", "yes"]
     volumes: [redis_data:/data]
     healthcheck:
