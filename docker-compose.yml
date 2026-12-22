@@ -6,7 +6,7 @@
 name: order-flow-intelligence1
 services:
   gateway:
-    image: caddy:2.8-alpine
+    image: caddy:2.11-alpine
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-:80}
     volumes:
