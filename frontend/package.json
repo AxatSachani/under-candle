@@ -16,13 +16,13 @@
     "next": "15.5.31",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "three": "0.169.0"
+    "three": "0.187.0"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",
     "@types/node": "^20.14.10",
     "@types/react": "^19.3.4",
-    "@types/three": "0.169.0",
+    "@types/three": "0.187.0",
     "typescript": "^5.5.4"
   },
   "overrides": {
