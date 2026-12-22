@@ -5,11 +5,11 @@ from __future__ import annotations
 import math
 from typing import Literal
 
-import orjson
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .auth import User, require_user
+from .db import encode_json
 from .markets import market_for
 
 router = APIRouter(prefix="/api/v1/me", dependencies=[Depends(require_user)])
@@ -21,6 +21,14 @@ MAX_DRAWINGS = 200
 MAX_DRAWING_TIME = 4_102_444_800_000
 
 
+def _json_size(value: object) -> int:
+    """Encoded size in bytes, the way the document will be stored (see db.encode_json)."""
+    try:
+        return len(encode_json(value).encode())
+    except ValueError as exc:  # NaN or infinity: not storable as JSON
+        raise HTTPException(status_code=422, detail="numbers must be finite") from exc
+
+
 @router.get("/settings")
 async def get_settings(request: Request, user: User = Depends(require_user)) -> dict[str, object]:
     row = await request.app.state.pg.fetchrow("SELECT settings, updated_at FROM user_settings WHERE user_id = $1", user.id)
@@ -29,7 +37,7 @@ async def get_settings(request: Request, user: User = Depends(require_user)) -> 
 
 @router.put("/settings")
 async def put_settings(request: Request, settings: dict = Body(...), user: User = Depends(require_user)) -> dict[str, object]:
-    if len(orjson.dumps(settings)) > MAX_SETTINGS_BYTES:
+    if _json_size(settings) > MAX_SETTINGS_BYTES:
         raise HTTPException(status_code=413, detail=f"settings larger than {MAX_SETTINGS_BYTES} bytes")
     updated = await request.app.state.pg.fetchval(
         """INSERT INTO user_settings (user_id, settings) VALUES ($1, $2)
@@ -123,7 +131,7 @@ async def list_backtests(request: Request, user: User = Depends(require_user)) -
 
 @router.post("/backtests", status_code=201)
 async def save_backtest(request: Request, run: SavedBacktest, user: User = Depends(require_user)) -> dict[str, object]:
-    if len(orjson.dumps(run.model_dump())) > 65_536:
+    if _json_size(run.model_dump()) > 65_536:
         raise HTTPException(status_code=413, detail="saved backtest too large")
     pool = request.app.state.pg
     if await pool.fetchval("SELECT count(*) FROM backtest_runs WHERE user_id = $1", user.id) >= MAX_SAVED_BACKTESTS:

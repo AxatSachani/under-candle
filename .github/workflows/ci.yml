@@ -27,8 +27,16 @@ jobs:
         run: python -m compileall -q app scripts
       # The ClickHouse integration tests skip themselves without ORDERFLOW_INTEGRATION=1.
       - run: python -m pytest -q
+      # orjson 3.13.0, the latest release, has four advisories with no fixed version yet
+      # (December 2026). User-supplied JSON no longer goes through orjson (app/db.py encode_json),
+      # so exactly these four are ignored. When orjson ships a fix: upgrade, then delete the flags.
+      # Dependabot alerts keep showing them in the Security tab until then.
       - name: pip-audit (runtime dependencies)
-        run: pip install pip-audit && pip-audit -r requirements.txt
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements.txt \
+            --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
 
   frontend:
     runs-on: ubuntu-latest
