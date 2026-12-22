@@ -3,14 +3,15 @@ import { NextResponse, type NextRequest } from "next/server";
 // The terminal and research pages need a session; without the cookie, go straight to sign-in
 // (the API still checks the session itself on every request; this only avoids rendering a
 // page that cannot load). The marketing site is public and prerendered, so it cannot read the
-// HttpOnly session cookie itself: this middleware mirrors "is there a session" into a readable
-// hint cookie (no token, no personal data) that the nav uses to pick "Sign in" or "Open terminal".
+// HttpOnly session cookie itself: this proxy (Next's request hook, called "middleware" before
+// Next 16) mirrors "is there a session" into a readable hint cookie (no token, no personal
+// data) that the nav uses to pick "Sign in" or "Open terminal".
 // Old terminal links pointed at "/" with chart parameters; they now open the terminal.
 
 const SESSION = "ofi_session";
 const SIGNED_IN_HINT = "ofi_signed_in";
 
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   const { pathname, search, searchParams } = request.nextUrl;
   if (pathname === "/" && (searchParams.has("exchange") || searchParams.has("replay") || searchParams.has("signal"))) {
     return NextResponse.redirect(new URL(`/terminal${search}`, request.url));

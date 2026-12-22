@@ -24,7 +24,7 @@ const ROWS = [
   { bid: 34, ask: 22, hue: "#ef4458" },
 ];
 
-const logo = `data:image/png;base64,${readFileSync(join(process.cwd(), BRAND.ogLogo)).toString("base64")}`;
+const logo = `data:image/png;base64,${readFileSync(join(/* turbopackIgnore: true */ process.cwd(), BRAND.ogLogo)).toString("base64")}`;
 
 export default function OpengraphImage() {
   return new ImageResponse(

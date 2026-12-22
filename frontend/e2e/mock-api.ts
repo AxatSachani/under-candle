@@ -123,7 +123,7 @@ export async function mockBackend(page: Page, options: MockOptions = {}): Promis
   const { end, exchange, symbol, rows } = windowInfo();
   const settings = { exchange, symbol, interval: "5m", aggregation: rows, history: "100", ...options.settings };
   await page.clock.setFixedTime(fixedNow());
-  // The page middleware sends visitors without a session cookie to sign-in; the API is mocked,
+  // The page proxy (proxy.ts) sends visitors without a session cookie to sign-in; the API is mocked,
   // so any placeholder value will do.
   await page.context().addCookies([{ name: "ofi_session", value: "e2e-placeholder", url: "http://127.0.0.1:3100" }]);
   if (options.tourSeen !== false) {
