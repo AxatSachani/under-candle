@@ -90,6 +90,9 @@ def test_footprint_response_serializes_decimals_and_calculation_flags(monkeypatc
             return Decimal("-2.5")
 
         monkeypatch.setattr(api, "query_delta", fake_delta)
+        # The raw-trade path. Unmocked, this asks ClickHouse whether rollups are ready, so the test
+        # only passed where a local ClickHouse happened to be running.
+        monkeypatch.setattr(api, "trade_rollups_ready", lambda: False)
         result = await api.footprint(
             symbol="BTCUSDT",
             exchange="BINANCE_USDM",
