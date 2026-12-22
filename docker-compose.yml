@@ -16,7 +16,7 @@ services:
     depends_on: [api, stream, research, frontend]
     restart: unless-stopped
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: orderflow
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orderflow_dev}
