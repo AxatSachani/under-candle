@@ -13,7 +13,7 @@ const DOCS = [
   { href: "/legal/terms", title: "Terms of service", text: "Accounts, acceptable use, market data and the limits of our liability." },
   { href: "/legal/privacy", title: "Privacy policy", text: "What we collect and why, how long we keep it and how to use your rights." },
   { href: "/legal/risk", title: "Risk disclosure", text: "Leveraged derivatives can lose you money fast. Read this before trading on any signal." },
-  { href: "/legal/cookies", title: "Cookie policy", text: "Two cookies for signing in. No analytics and no advertising cookies." },
+  { href: "/legal/cookies", title: "Cookie policy", text: "Three cookies for signing in. No analytics and no advertising cookies." },
 ];
 
 export default function LegalIndex() {
