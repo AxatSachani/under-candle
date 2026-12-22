@@ -8,11 +8,11 @@ must not change afterwards: its checksum is recorded and checked at every start.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from pathlib import Path
 
 import asyncpg
-import orjson
 
 from .config import settings
 
@@ -22,9 +22,17 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "pg"
 MIGRATION_LOCK = 0x0F1_0F1  # advisory lock key
 
 
+def encode_json(value) -> str:
+    """Compact JSON for the json/jsonb columns, which hold user-supplied documents (settings,
+    drawings, alert rules, saved backtests). Standard-library json rather than orjson: orjson 3.13.0,
+    the latest release, has unfixed memory-safety advisories in dumps() and loads() (PYSEC-2026-4403
+    to 4406) that crafted input can reach. Market data, which users do not supply, still uses orjson."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
 async def _init_connection(connection: asyncpg.Connection) -> None:
     for kind in ("json", "jsonb"):
-        await connection.set_type_codec(kind, encoder=lambda value: orjson.dumps(value).decode(), decoder=orjson.loads, schema="pg_catalog")
+        await connection.set_type_codec(kind, encoder=encode_json, decoder=json.loads, schema="pg_catalog")
 
 
 async def create_pool() -> asyncpg.Pool:

@@ -1,8 +1,10 @@
 """Sign-in with Google (OAuth 2.0 authorization code flow with PKCE) and server-side sessions.
 
 Flow: /auth/google/login stores a random state (with the PKCE verifier, a nonce and where to
-return) in Redis for 10 minutes and redirects to Google. Google redirects back to
-/auth/google/callback with a code, which is exchanged server-side (client secret + PKCE
+return) in Redis for 10 minutes, gives the same state to the browser in a short-lived HttpOnly
+cookie, and redirects to Google. Google redirects back to /auth/google/callback with a code;
+the callback only goes on if the state matches this browser's cookie (so a callback link made by
+someone else cannot sign a victim into their account). The code is exchanged server-side (client secret + PKCE
 verifier) for an ID token. The token's signature is checked against Google's published
 keys, along with issuer, audience (our client ID), expiry, nonce and a verified email.
 
@@ -34,6 +36,9 @@ from .config import settings
 logger = logging.getLogger("orderflow.auth")
 
 COOKIE = "ofi_session"
+# Binds a sign-in to the browser that started it (login CSRF); sent only to the Google routes.
+STATE_COOKIE = "ofi_oauth_state"
+STATE_COOKIE_PATH = "/api/v1/auth/google"
 GOOGLE_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 GOOGLE_KEYS = "https://www.googleapis.com/oauth2/v3/certs"
@@ -192,14 +197,31 @@ async def google_login(request: Request, return_to: str = "/") -> RedirectRespon
         "scope": "openid email profile", "state": state, "nonce": nonce,
         "code_challenge": pkce_challenge(verifier), "code_challenge_method": "S256", "prompt": "select_account",
     })
-    return RedirectResponse(f"{GOOGLE_AUTHORIZE}?{query}", status_code=303)
+    response = RedirectResponse(f"{GOOGLE_AUTHORIZE}?{query}", status_code=303)
+    # SameSite=Lax: sent on Google's top-level redirect back to the callback.
+    response.set_cookie(
+        STATE_COOKIE, state, max_age=STATE_SECONDS, httponly=True, secure=settings.secure_cookies, samesite="lax", path=STATE_COOKIE_PATH,
+    )
+    return response
 
 
 @router.get("/google/callback")
 async def google_callback(request: Request, code: str = "", state: str = "", error: str = "") -> RedirectResponse:
+    response = await _finish_google_login(request, code, state, error)
+    # The state cookie is single-use, whatever the outcome.
+    response.delete_cookie(STATE_COOKIE, path=STATE_COOKIE_PATH, secure=settings.secure_cookies, httponly=True, samesite="lax")
+    return response
+
+
+async def _finish_google_login(request: Request, code: str, state: str, error: str) -> RedirectResponse:
     if error:
         return _login_error("cancelled" if error == "access_denied" else "google")
-    stored = await request.app.state.redis.getdel(f"oauth:{state}") if state else None
+    # Without this check anyone could start a sign-in with their own Google account, stop at the
+    # callback link and send it to a victim, who would then work (and save drawings, alerts and
+    # settings) inside the attacker's account.
+    if not state or not secrets.compare_digest(request.cookies.get(STATE_COOKIE, "").encode(), state.encode()):
+        return _login_error("expired")
+    stored = await request.app.state.redis.getdel(f"oauth:{state}")
     if not stored or not code:
         return _login_error("expired")
     pending = orjson.loads(stored)

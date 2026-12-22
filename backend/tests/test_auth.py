@@ -74,3 +74,61 @@ def test_pkce_challenge_is_the_rfc7636_example() -> None:
 
 def test_only_a_hash_of_the_session_token_is_stored() -> None:
     assert auth.hash_token("abc") != b"abc" and len(auth.hash_token("abc")) == 32
+
+
+class FakeRedis:
+    def __init__(self) -> None:
+        self.values: dict[str, bytes] = {}
+        self.taken: list[str] = []
+
+    async def set(self, key: str, value: bytes, ex: int) -> None:
+        self.values[key] = value
+
+    async def getdel(self, key: str):
+        self.taken.append(key)
+        return self.values.pop(key, None)
+
+
+def google_client(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(auth.settings, "google_client_id", CLIENT_ID)
+    monkeypatch.setattr(auth.settings, "google_client_secret", "secret")
+    app = FastAPI()
+    app.include_router(auth.router)
+    app.state.redis = FakeRedis()
+    return TestClient(app, follow_redirects=False), app.state.redis
+
+
+def test_sign_in_gives_the_browser_its_state_in_a_cookie(monkeypatch) -> None:
+    http, redis = google_client(monkeypatch)
+    response = http.get("/api/v1/auth/google/login", params={"return_to": "/terminal"})
+    assert response.status_code == 303 and response.headers["location"].startswith(auth.GOOGLE_AUTHORIZE)
+    state = response.cookies[auth.STATE_COOKIE]
+    assert f"state={state}" in response.headers["location"] and f"oauth:{state}" in redis.values
+    cookie = response.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=lax" in cookie and f"path={auth.STATE_COOKIE_PATH}" in cookie
+
+
+def test_a_callback_link_from_someone_elses_sign_in_is_refused(monkeypatch) -> None:
+    """Login CSRF: the attacker's state is valid in Redis, but this browser never started it."""
+    http, redis = google_client(monkeypatch)
+    attacker = http.get("/api/v1/auth/google/login").cookies[auth.STATE_COOKIE]
+    http.cookies.clear()  # the victim's browser
+    response = http.get("/api/v1/auth/google/callback", params={"code": "attackers-code", "state": attacker})
+    assert response.headers["location"] == "/login?error=expired"
+    assert redis.taken == [] and f"oauth:{attacker}" in redis.values  # never looked up or used
+
+    http.cookies.set(auth.STATE_COOKIE, "some-other-state", path=auth.STATE_COOKIE_PATH)
+    response = http.get("/api/v1/auth/google/callback", params={"code": "attackers-code", "state": attacker})
+    assert response.headers["location"] == "/login?error=expired" and redis.taken == []
+
+
+def test_the_callback_uses_its_own_state_once_and_clears_the_cookie(monkeypatch) -> None:
+    http, redis = google_client(monkeypatch)
+    state = http.get("/api/v1/auth/google/login").cookies[auth.STATE_COOKIE]
+    redis.values.clear()  # expired in Redis: the flow stops before talking to Google
+    response = http.get("/api/v1/auth/google/callback", params={"code": "c", "state": state})
+    assert redis.taken == [f"oauth:{state}"] and response.headers["location"] == "/login?error=expired"
+    assert f'{auth.STATE_COOKIE}=""' in response.headers["set-cookie"] and "max-age=0" in response.headers["set-cookie"].lower()

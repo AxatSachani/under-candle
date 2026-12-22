@@ -1,0 +1,19 @@
+name: Wrong data
+description: A footprint, delta, CVD, order book or signal disagrees with the exchange's own data.
+labels: ["data-correctness"]
+body:
+  - type: input
+    id: where
+    attributes: { label: "Market, interval and row size", placeholder: "BINANCE_USDM BTCUSDT, 5m, $10" }
+    validations: { required: true }
+  - type: input
+    id: when
+    attributes: { label: "Candle or time (UTC)", placeholder: "2026-12-01 14:35 UTC" }
+    validations: { required: true }
+  - type: textarea
+    id: values
+    attributes: { label: "What Undercandle showed, and what the exchange shows", description: "Include the source you compared with (exchange UI, API response, archive file)." }
+    validations: { required: true }
+  - type: textarea
+    id: extra
+    attributes: { label: "Screenshots" }

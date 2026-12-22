@@ -33,7 +33,7 @@ export const SITE = {
   // TODO before launch: the legal entity that operates the service and its jurisdiction.
   legalEntity: "Undercandle (operator to be named before launch)",
   jurisdiction: "the jurisdiction named in the operator's registration",
-  legalUpdated: "8 November 2026",
+  legalUpdated: "22 December 2026",
   updatedIso: "2026-11-08",
   launchedIso: "2026-11-05",
 } as const;

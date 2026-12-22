@@ -135,7 +135,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
   cookies; only SHA-256 hashes are stored. Every data route and the WebSocket require a
   session; state-changing requests must come from `PUBLIC_URL`'s origin.
 - Only the gateway is published. Databases have no host ports in production.
-- Caddy sets HSTS (via HTTPS), CSP, frame denial and other security headers.
+- Caddy sets HSTS (honoured once the site is served over HTTPS), CSP, frame denial and other
+  security headers.
 - Per-user limits: research requests per minute, alert rules, saved runs, settings size.
 - The platform is analytics only: it never holds exchange keys and never places orders.
 

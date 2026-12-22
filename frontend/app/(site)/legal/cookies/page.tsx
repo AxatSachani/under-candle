@@ -2,11 +2,11 @@ import type { Metadata } from "next";
 import { pageMetadata } from "../../_components/seo";
 import { LegalPage } from "../legal-page";
 
-export const metadata: Metadata = pageMetadata({ title: "Cookie policy", description: "Undercandle sets two strictly necessary cookies for signing in. No analytics cookies and no advertising cookies.", path: "/legal/cookies" });
+export const metadata: Metadata = pageMetadata({ title: "Cookie policy", description: "Undercandle sets three strictly necessary cookies for signing in. No analytics cookies and no advertising cookies.", path: "/legal/cookies" });
 
 export default function CookiesPage() {
   return (
-    <LegalPage path="/legal/cookies" title="Cookie policy" intro="Two strictly necessary cookies for signing in. No tracking.">
+    <LegalPage path="/legal/cookies" title="Cookie policy" intro="Three strictly necessary cookies for signing in. No tracking.">
       <h2>Cookies we set</h2>
       <div className="s-table-wrap" style={{ marginTop: 12 }}>
         <table className="s-compare-table">
@@ -16,6 +16,7 @@ export default function CookiesPage() {
           <tbody>
             <tr><td><code>ofi_session</code></td><td>Keeps you signed in. HttpOnly, Secure, SameSite=Lax; it holds a random token. Only its hash is stored on our servers.</td><td>30 days or until you sign out</td><td>Strictly necessary</td></tr>
             <tr><td><code>ofi_signed_in</code></td><td>Tells the website you have a session, so the menu shows &ldquo;Open terminal&rdquo; instead of &ldquo;Sign in&rdquo;. It holds only the value 1: no token and no personal data.</td><td>30 days or until you sign out</td><td>Strictly necessary</td></tr>
+            <tr><td><code>ofi_oauth_state</code></td><td>Set only while you sign in with Google: a random value that proves the sign-in finishing is the one this browser started, so nobody can sign you into their account with a link. HttpOnly, SameSite=Lax, sent only to the sign-in address.</td><td>10 minutes; removed when sign-in finishes</td><td>Strictly necessary</td></tr>
           </tbody>
         </table>
       </div>
