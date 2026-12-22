@@ -1,0 +1,84 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Least privilege: read the code, nothing else. Fork PRs never see secrets.
+permissions:
+  contents: read
+
+# A newer push to the same PR cancels the older run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: "backend/requirements*.txt" }
+      - run: pip install -r requirements-dev.txt
+      - name: Syntax check
+        run: python -m compileall -q app scripts
+      # The ClickHouse integration tests skip themselves without ORDERFLOW_INTEGRATION=1.
+      - run: python -m pytest -q
+      - name: pip-audit (runtime dependencies)
+        run: pip install pip-audit && pip-audit -r requirements.txt
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: "24", cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: npm audit (production dependencies)
+        run: npm audit --omit=dev --audit-level=high
+      - run: npm run build
+        env: { NEXT_TELEMETRY_DISABLED: "1" }
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Development and production compose files
+        run: |
+          touch .env .env.production
+          docker compose config -q
+          SITE_ADDRESS=app.example.com POSTGRES_PASSWORD=ci CLICKHOUSE_PASSWORD=ci CLICKHOUSE_READ_PASSWORD=ci \
+            docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.production config -q
+      - name: Caddyfile
+        run: |
+          caddy_image=$(docker compose config --images | grep '^caddy')
+          docker run --rm -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" "$caddy_image" \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Backend image
+        run: docker build -t undercandle-backend:ci backend
+      - name: Frontend image
+        run: docker build -t undercandle-frontend:ci frontend
+
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

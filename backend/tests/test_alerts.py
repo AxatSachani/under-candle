@@ -151,3 +151,35 @@ def test_signal_rules_are_evaluated_under_their_own_tuning(monkeypatch) -> None:
     assert sorted(seen) == [D("2.5"), D("4")]
     [fired] = drained(engine)
     assert fired.rule.id == "0" and fired.details["signal_kind"] == "absorption"
+
+
+class FakePool:
+    """Stands in for asyncpg: alert_rules rows, filtered by user like the real query."""
+
+    def __init__(self, rows: list[dict]):
+        self.rows = rows
+
+    async def fetch(self, query: str, *args):
+        if "WHERE user_id" in query:
+            return sorted((row for row in self.rows if row["user_id"] == args[0]), key=lambda row: row["id"])
+        return list(self.rows)
+
+
+def test_rule_list_reads_the_database_not_a_stale_process_copy() -> None:
+    price = {"type": "price", "price": "100000", "direction": "above", "repeat": "once"}
+    pool = FakePool([
+        {"id": "b", "user_id": "user-1", "version": 1, "definition": price},
+        {"id": "c", "user_id": "user-2", "version": 1, "definition": price},
+        {"id": "d", "user_id": "user-1", "version": 1, "definition": {"type": "nonsense"}},
+    ])
+    # An API process: it loaded the rules at start and never evaluates, so it never refreshes.
+    engine = AlertEngine(storage=None, feeds={}, pg=pool, evaluate=False)
+    asyncio.run(engine.refresh())
+    # Afterwards the evaluator switches the "once" rule off, and another API copy adds a rule.
+    pool.rows[0] = {**pool.rows[0], "version": 2, "definition": {**price, "enabled": False}}
+    pool.rows.append({"id": "a", "user_id": "user-1", "version": 1, "definition": price})
+
+    rules = asyncio.run(engine.rules_of("user-1"))
+    assert [rule.id for rule in rules] == ["a", "b"]  # only this user's readable rules, in id order
+    assert rules[1].version == 2 and rules[1].definition.enabled is False
+    assert engine.rules["b"].definition.enabled is True  # the process copy is what was stale

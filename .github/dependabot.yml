@@ -1,0 +1,26 @@
+# Weekly dependency updates as PRs (they still need review and passing CI).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+    groups:
+      next-react: { patterns: ["next", "react", "react-dom", "@types/react", "@react-three/fiber"] }
+  - package-ecosystem: pip
+    directory: /backend
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directory: /backend
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directory: /frontend
+    schedule: { interval: weekly }
+  # Postgres, Redis, ClickHouse and Caddy images pinned in the compose file.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: { interval: weekly }

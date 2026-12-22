@@ -1,0 +1,4 @@
+# Every change needs the maintainer's review before it can reach main.
+# With the "Protect main" ruleset (.github/rulesets/main-protection.json) only
+# the code owner can approve, and only the repository admin can merge.
+* @AxatSachani

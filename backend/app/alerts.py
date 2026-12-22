@@ -174,18 +174,28 @@ class AlertEngine:
 
     # -- rules ------------------------------------------------------------------------
 
-    async def refresh(self) -> None:
-        rows = await self.pg.fetch("SELECT id::text, user_id::text, version, definition FROM alert_rules")
-        rules = {}
+    @staticmethod
+    def _stored(rows) -> list[StoredRule]:
+        rules = []
         for row in rows:
             try:
-                rules[row["id"]] = StoredRule(row["id"], row["user_id"], row["version"], RULE_ADAPTER.validate_python(row["definition"]))
+                rules.append(StoredRule(row["id"], row["user_id"], row["version"], RULE_ADAPTER.validate_python(row["definition"])))
             except Exception:
                 logger.exception("Ignoring unreadable alert rule %s", row["id"])
-        self.rules = rules
+        return rules
 
-    def rules_of(self, user_id: str) -> list[StoredRule]:
-        return sorted((rule for rule in self.rules.values() if rule.user_id == user_id), key=lambda rule: rule.id)
+    async def refresh(self) -> None:
+        rows = await self.pg.fetch("SELECT id::text, user_id::text, version, definition FROM alert_rules")
+        self.rules = {rule.id: rule for rule in self._stored(rows)}
+
+    async def rules_of(self, user_id: str) -> list[StoredRule]:
+        """A user's rules as stored now. Read from Postgres, not from `self.rules`: only the
+        evaluating process refreshes that copy, so an API process would miss rules saved through
+        another API copy, and a "once" rule the evaluator has since switched off."""
+        rows = await self.pg.fetch(
+            "SELECT id::text, user_id::text, version, definition FROM alert_rules WHERE user_id = $1 ORDER BY id", user_id,
+        )
+        return self._stored(rows)
 
     async def save(self, user_id: str, rule_id: str | None, definition: Any) -> StoredRule:
         document = definition.model_dump(mode="json")
@@ -434,7 +444,7 @@ def _rule_json(rule: StoredRule) -> dict[str, object]:
 @router.get("/api/v1/alerts/rules")
 async def list_rules(request: Request, user: User = Depends(require_user)) -> dict[str, object]:
     engine = _engine(request)
-    return {"status": engine.status(), "rules": [_rule_json(rule) for rule in engine.rules_of(user.id)]}
+    return {"status": engine.status(), "rules": [_rule_json(rule) for rule in await engine.rules_of(user.id)]}
 
 
 @router.post("/api/v1/alerts/rules", status_code=201)

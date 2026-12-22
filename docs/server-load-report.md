@@ -3,7 +3,7 @@
 Measured 2026-11-09 on the development machine. "Old" is `main` at `1faedd5` (before the
 speed and scalability work); "new" is `perf/speed-and-data` at `fdb42b9`. Both were run as
 the same kind of container, one after the other, against the same databases and the same live
-BTCUSDT feed. Raw results: [`loadtest/2026-11-09.jsonl`](loadtest/2026-11-09.jsonl). To run
+BTCUSDT feed. Raw results are not kept in the repository. To run
 it again: `backend/scripts/loadtest.sh` (see "How it was measured").
 
 ## Summary
@@ -197,7 +197,7 @@ Run 2026-11-09 08:48–09:32 UTC. Same method as part 1, with these differences:
 - A watchdog stops a run if the live recorder stores no BTC trade for 20 s.
 - The new build is the current one, which also reports its event-loop lag.
 - 1,000 users were also spread over 2 and 4 API copies.
-Raw results: [`loadtest/2026-11-09-highload.jsonl`](loadtest/2026-11-09-highload.jsonl).
+Raw results are not kept in the repository.
 
 ## Results
 
@@ -285,7 +285,7 @@ before/after load series against a **test copy of ClickHouse** (`backend/scripts
 the last 24 h of data, 2 CPUs), never the live one. The test servers were capped at 3 CPUs and the
 generator at 3, so the live services kept their cores, and the watchdog limit was 8 s. No run was
 stopped and no trades were lost (trade IDs verified for the whole period). Raw results:
-[`loadtest/2026-11-09-fixes.jsonl`](loadtest/2026-11-09-fixes.jsonl).
+`loadtest/2026-11-09-fixes.jsonl` (not kept in the repository).
 
 ## What was changed
 

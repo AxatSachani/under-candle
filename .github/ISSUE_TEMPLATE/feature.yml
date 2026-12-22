@@ -1,0 +1,15 @@
+name: Feature idea
+description: Suggest something new. Read the project rules in CONTRIBUTING.md first.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: "Who is it for, and what problem does it solve?" }
+    validations: { required: true }
+  - type: textarea
+    id: data
+    attributes: { label: "Which data would it use?", description: "Existing stored trades, order books or derivatives data, or a new public source (rate limits, terms)." }
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes: { label: "What it would look like" }

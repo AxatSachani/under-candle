@@ -4,7 +4,7 @@ Order-flow terminal for BTC perpetuals (website: https://undercandle.com). Forme
 
 This repository is an analytics platform for executed market trades. It records BTCUSDT perpetual futures trades and order books from Binance USD-M Futures (public market data, no API key), and provides a footprint and order flow terminal, signals, historical replay, a research/backtest page and alerts. It does not place trades.
 
-The authoritative scope, architecture, roadmap, current implementation status, and phase completion criteria are in [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md). The original five-phase sequence is preserved there. Work must finish and verify all Phase 2 footprint calculations before Phase 3 begins.
+Contributions are welcome: read [CONTRIBUTING.md](CONTRIBUTING.md) first. Security problems go through [SECURITY.md](SECURITY.md), never a public issue.
 
 ## Quick start
 
@@ -33,7 +33,10 @@ Extra API processes run with `INGEST_ENABLED=false`.
 ```bash
 cd backend && .venv312/bin/python -m pytest -q
 cd frontend && npm test && npm run typecheck && npm run build
+cd frontend && npm run e2e      # Playwright, against mocked API responses
 ```
+
+CI runs the backend tests, the frontend checks and build, dependency audits (`pip-audit`, `npm audit`), compose and Caddyfile checks, both Docker image builds and a secret scan on every pull request.
 
 ## Platform (accounts, security, data)
 
@@ -78,7 +81,7 @@ API: `GET /api/v1/orderbook/latest`, `GET /api/v1/trades/recent`, `GET /api/v1/t
 - **S**weep: a run beyond the 20-candle high or low that closes back inside.
 - **D**ivergence: a new extreme against a meaningful opposite delta.
 
-Each signal carries its evidence. Where possible it also carries the order book liquidity behind it, and whether the higher-timeframe order flow is with or against it. Signals only use data up to their candle (no look-ahead). Signals on the candle still forming are marked provisional. The exact rules are in `backend/app/signals.py` and `PROJECT_HANDOFF.md`. These are analytics, not trading advice or forecasts.
+Each signal carries its evidence. Where possible it also carries the order book liquidity behind it, and whether the higher-timeframe order flow is with or against it. Signals only use data up to their candle (no look-ahead). Signals on the candle still forming are marked provisional. The exact rules are in `backend/app/signals.py`. These are analytics, not trading advice or forecasts.
 
 ## Research, replay and alerts (Phase 5)
 
@@ -89,7 +92,7 @@ Each signal carries its evidence. Where possible it also carries the order book 
   - **Strategy backtest**: enter on chosen signals (side, higher-timeframe filter). Stop beyond the signal bar or at a fixed distance, target in R, time exit, fees and slippage. The exits are simulated on the stored trades tick by tick.
   - **Results**: win rate and expectancy with confidence intervals, profit factor, drawdown, breakdowns, an equity curve, and every trade with a link that opens the terminal replaying it.
   - **Gaps and fills**: data gaps are excluded. Wherever the order of trades within a millisecond would decide an outcome, the worse one is assumed.
-- **Alerts**: rules for a price cross, a large aggressive order, an order-flow signal on bar close, bar delta, or a silent feed. They are evaluated by the ingesting backend on live trades only and stored in ClickHouse. Alerts show as pop-ups (with optional sound and desktop notifications) and in the **Alerts** tab. Right-click the chart to set a price alert; armed levels are drawn as amber lines.
+- **Alerts**: rules for a price cross, a large aggressive order, an order-flow signal on bar close, bar delta, or a silent feed. They are evaluated by the ingesting backend on live trades only, stored in Postgres, and delivered only to the rule owner's open terminal (Redis channel `alerts:<user id>`). Alerts show as pop-ups (with optional sound and desktop notifications) and in the **Alerts** tab. Right-click the chart to set a price alert; armed levels are drawn as amber lines.
 
 API: `GET /api/v1/research/signal-stats`, `POST /api/v1/research/backtest`, `GET/POST/PUT/DELETE /api/v1/alerts/rules`, `GET /api/v1/alerts/events`; `trades/recent?end=` and `orderbook/latest?at=` serve the replay. `WS /ws/market?exchange=` also sends `alert` messages.
 
@@ -123,11 +126,17 @@ This is executed-trade data, not candle-direction inference or resting order-boo
 - Redis Pub/Sub live fanout
 - ClickHouse append-only raw trade store
 - Next.js, TypeScript, and Canvas footprint terminal
+- PostgreSQL for accounts, sessions and per-user data (settings, drawings, alert rules and events, saved backtests)
+- Caddy gateway: one origin for the app, the API and the WebSockets, with security headers
 - Docker Compose deployment configuration
 
-PostgreSQL and order execution are outside the project scope.
+Order execution is outside the project scope: the platform never holds exchange keys and never places orders.
 
 ## Provider documentation
 
 - [Binance USD-M futures WebSocket market streams](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams)
 - [Binance aggregate trades REST endpoint](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Compressed-Aggregate-Trades-List)
+
+## License
+
+[Apache License 2.0](LICENSE). The license does not grant rights to the Undercandle name or logo (section 6).
