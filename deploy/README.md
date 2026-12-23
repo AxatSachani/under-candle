@@ -107,7 +107,10 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
   also snapshot the `clickhouse_data` volume (stop the stack or use ClickHouse `BACKUP`).
 - **Upgrades:** `git pull`, then the `up -d --build` command above. Postgres migrations
   (`backend/pg`) and ClickHouse schema files (`backend/sql`) apply at startup; never edit
-  an applied Postgres migration, add a new one.
+  an applied Postgres migration, add a new one. Database images are the exception: a new
+  Postgres major version cannot open the old data directory (dump with `backup.sh`, start the
+  new version on an empty volume, restore), and a ClickHouse jump of more than a year or so
+  should go through its LTS releases one at a time, after a `clickhouse_data` snapshot.
 - **Restarts:** the feed resumes from the last stored trade and re-fetches missed trades by
   ID (up to `BINANCE_BACKFILL_MAX_HOURS`); order books missed while down stay missing.
 - **Derivatives data** (`BINANCE_DERIVATIVES_ENABLED`, default on): liquidations, mark price and

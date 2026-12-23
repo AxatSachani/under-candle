@@ -24,3 +24,8 @@ updates:
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      # A new Postgres major version cannot open the old one's data files, so it is a planned
+      # dump-and-restore (deploy/README.md, "Upgrades"), not a PR to merge. 16 is supported to Nov 2028.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
