@@ -5,8 +5,7 @@ import { test } from "node:test";
 
 /**
  * Guards for the public website (app/(site) and the SEO files at the app root): copy that reads
- * as written by people, and the SEO wiring every page needs. The rules are documented in
- * .claude/skills/undercandle-seo/SKILL.md.
+ * as written by people, and the SEO wiring every page needs. Each test below states its rule.
  */
 
 const APP = join(import.meta.dirname, "..", "app");

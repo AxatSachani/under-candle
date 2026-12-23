@@ -24,7 +24,7 @@
   --sell-2: #ff5c70;
   --radius: 18px;
   --radius-lg: 26px;
-  /* Design system tokens: design-system/undercandle/MASTER.md */
+  /* Design tokens: colours, type scale, spacing and motion for the public site. */
   --ease: cubic-bezier(0.25, 1, 0.5, 1);
   --dur-1: 150ms;
   --dur-2: 250ms;

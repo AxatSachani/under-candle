@@ -41,7 +41,7 @@ export const SITE = {
 /**
  * Brand files in /public: favicons at the root (RealFaviconGenerator layout), every logo version in
  * /brand. Metadata, the manifest, structured data and the share image read their paths from here.
- * How each version is used: design-system/undercandle/brand.md.
+ * How each version is made and used: design-system/undercandle/brand/README.md.
  */
 export const BRAND = {
   /** Wordmark ("under" + lens c + "andle"). `dark` is for dark backgrounds. */

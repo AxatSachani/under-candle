@@ -119,3 +119,15 @@ Thumbs.db
 
 # OAuth client files downloaded from Google Cloud console
 client_secret*.json
+
+# Local AI assistant files, generated design notes and private reports (never committed)
+.claude/
+.cursor/
+.codex/
+.aider*
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+design-system/*/MASTER.md
+design-system/*/pages/
+AUDIT-REPORT.md
