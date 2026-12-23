@@ -47,14 +47,14 @@ good summary.
 
 ## Local setup and checks
 
-Needs Docker, Python 3.12 and Node 26.
+Needs Docker, Python 3.13 and Node 26.
 
 ```sh
 cp .env.example .env              # Google keys are optional locally, see README
 docker compose up -d --build      # http://localhost:3000
 
 cd backend
-python3.12 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+python3.13 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q     # unit and API tests, no databases needed
 ORDERFLOW_INTEGRATION=1 .venv/bin/python -m pytest -q tests/test_integration_clickhouse.py   # against the running ClickHouse
 

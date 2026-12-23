@@ -206,7 +206,16 @@ def test_large_orders_match_raw_fills_grouped_by_time_and_side(window) -> None:
         (order["event_time"], order["aggressor_side"]): (Decimal(order["quantity"]), order["fills"], Decimal(order["low"]), Decimal(order["high"]))
         for order in result["orders"]
     }
-    assert actual == expected
+    if result["truncated"]:
+        # A busy half hour can hold more large orders than one response: the API keeps the newest
+        # `limit`. Every order it returns must still match the raw fills, and none newer may be missing.
+        assert len(actual) == 10000
+        assert actual.items() <= expected.items()
+        oldest_kept = min(datetime.fromisoformat(time) for time, _ in actual)
+        newer = {key: value for key, value in expected.items() if datetime.fromisoformat(key[0]) > oldest_kept}
+        assert newer.items() <= actual.items()
+    else:
+        assert actual == expected
     for order in result["orders"]:
         assert Decimal(order["low"]) <= Decimal(order["vwap"]) <= Decimal(order["high"])
 
