@@ -75,7 +75,7 @@ cd backend && python3.13 -m venv .venv && .venv/bin/pip install -r requirements-
 .venv/bin/python -m pytest -q                                   # unit and API tests, no databases needed
 ORDERFLOW_INTEGRATION=1 .venv/bin/python -m pytest -q tests/test_integration_clickhouse.py   # against stored data
 
-cd frontend && npm ci
+cd ../frontend && npm ci
 npm test && npm run typecheck && npm run build
 npm run e2e                                                     # Playwright, against mocked API responses
 ```
